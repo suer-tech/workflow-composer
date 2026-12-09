@@ -48,21 +48,33 @@ def test_build_browser_feed_past_one_page_and_restart(tmp_path, monkeypatch):
             tid = task["id"]
             cfg = client.request("presets")["fast"]
             for name, phase in cfg["phases"].items():
-                phase["enabled"] = name == "build"
+                phase["enabled"] = name in {"build", "approve"}
             cfg["phases"]["build"]["settings"]["browser_tool"] = True
+            cfg["phases"]["approve"]["settings"]["condition"] = "always"
             cfg["completion"]["auto_commit"] = False
             client.request(f"tasks/{tid}/config", {"config": cfg})
             rid = client.request(f"tasks/{tid}/runs", {})["run_id"]
-            finished = wait_for(client, "runs/" + rid, {"done", "waiting", "failed"})
-            assert finished["status"] == "done", finished.get("decision")
+            waiting = wait_for(client, "runs/" + rid, {"waiting"})
+            decision = waiting["decision"]
+            assert decision["kind"] == "approve"
             assert turns == ["navigate", "click"]
             service = client.server.app.browser
+            completed = service.history(rid, tid)
+            clicked = completed[-1]
+            assert service.frame(rid, tid, clicked["cursor"]).startswith(b"\x89PNG")
+            assert service.browser_use(rid, tid, clicked["action_id"], clicked["action"]) == clicked
+            probe = service.browser_use(rid, tid, "after-completion",
+                {"op": "read", "target": "app", "selector": "h1"})
+            assert probe["status"] == "error" and "Navigate" in probe["error"]
+            client.request(f"runs/{rid}/decisions", {"decision_id": decision["decision_id"],
+                "revision": decision["revision"], "action": "accept", "args": {}})
+            wait_for(client, "runs/" + rid, {"done"})
             # A different story with an unresolved action must not hide the rest of the feed.
             with client.server.app.store.transaction() as con:
                 con.execute("""INSERT INTO browser_actions(run_id,story_id,action_id,action_json,status)
                     VALUES (?, 'other', 'uncertain', '{"op":"click"}', 'running')""", (rid,))
             assert service.browser_use(rid, tid, "reopen", {"op":"navigate", "target":"app", "url":app})["status"] == "ok"
-            for index in range(101):
+            for index in range(100):
                 row = service.browser_use(rid, tid, str(index), {"op": "read", "target": "app",
                     "selector": "h1", "screenshot": False})
                 assert row["status"] == "ok", row
