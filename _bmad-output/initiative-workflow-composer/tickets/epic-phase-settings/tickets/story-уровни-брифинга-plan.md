@@ -1,7 +1,7 @@
 ---
 title: "Уровни брифинга"
 ticket: 1
-status: in-review
+status: built
 route: full
 covers: ["E02-REQ-01","E02-REQ-02"]
 ---

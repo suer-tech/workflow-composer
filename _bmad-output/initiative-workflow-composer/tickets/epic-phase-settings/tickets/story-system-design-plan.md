@@ -1,7 +1,7 @@
 ---
 title: "Фаза System Design"
 ticket: 3
-status: in-review
+status: built
 route: full
 covers: ["E02-REQ-06","E02-REQ-07","E02-REQ-08"]
 ---

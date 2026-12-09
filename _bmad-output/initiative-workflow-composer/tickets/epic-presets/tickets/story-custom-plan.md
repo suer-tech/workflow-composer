@@ -1,7 +1,7 @@
 ---
 title: "Кастом (Конструктор)"
 ticket: 4
-status: in-review
+status: built
 route: full
 covers: ["E01-REQ-21","E01-REQ-22","E01-REQ-23"]
 ---

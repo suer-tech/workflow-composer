@@ -1,7 +1,7 @@
 ---
 title: "Средний (Standard SDD)"
 ticket: 2
-status: in-review
+status: built
 route: full
 covers: ["E01-REQ-06","E01-REQ-07","E01-REQ-08","E01-REQ-09","E01-REQ-10","E01-REQ-11"]
 ---

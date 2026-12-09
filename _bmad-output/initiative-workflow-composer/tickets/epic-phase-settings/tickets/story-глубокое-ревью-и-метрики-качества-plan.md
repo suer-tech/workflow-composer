@@ -1,7 +1,7 @@
 ---
 title: "Глубокое ревью и метрики качества"
 ticket: 5
-status: in-review
+status: built
 route: full
 covers: ["E02-REQ-20","E02-REQ-21","E02-REQ-22","E02-REQ-23","E02-REQ-24","E02-REQ-25","E02-REQ-26","E02-REQ-27","E02-REQ-28","E02-REQ-29","E02-REQ-30","E02-REQ-31","E02-REQ-51","E02-REQ-52","E02-REQ-53","E02-REQ-54","E02-REQ-55","E02-REQ-56","E02-REQ-57","E02-REQ-58","E02-REQ-59","E02-REQ-60","E02-REQ-61"]
 ---

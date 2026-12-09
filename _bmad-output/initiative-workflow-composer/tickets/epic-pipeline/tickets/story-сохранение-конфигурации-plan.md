@@ -1,7 +1,7 @@
 ---
 title: "Сохранение конфигурации"
 ticket: 3
-status: in-review
+status: built
 route: full
 covers: ["E07-REQ-01","E07-REQ-27","E07-REQ-28","E07-REQ-29","E07-REQ-30"]
 ---

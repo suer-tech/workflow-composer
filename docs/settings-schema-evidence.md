@@ -56,3 +56,14 @@
 `python -m pytest -q tests/test_config_schema.py tests/test_config_router.py tests/test_config_storage.py tests/test_config_launch.py tests/test_ui_graph.py tests/test_analytics.py tests/test_analytics_ui.py` — 36 тестов и 86 подтестов прошли за 45,31 с при `GIT_CONFIG_COUNT=0`. Тесты запуска и интерфейса использовали Chromium и локальный HTTP-сервер. Расход и ответы модели в этих сценариях задавал управляемый адаптер. При первом запуске во время параллельных изменений проверка сохранения инструкций трёх судей получила «Не сохранено». На обновлённом дереве этот сценарий прошёл отдельно и в полном повторе указанной команды.
 
 В 13 планах из таблицы и в [плане исходной 3.4](../_bmad-output/initiative-workflow-composer/tickets/epic-usage/tickets/story-дашборд-токенов-и-отчетность-plan.md) записаны проверенные результаты. Планы находятся в `in-review`. Решение о приёмке карточек принимает владелец по общей матрице.
+
+
+## Финальная проверка участка Amelia, 09.12.2026
+
+При `GIT_CONFIG_COUNT=0` команда `python -m pytest -q tests/test_config_launch.py tests/test_ui_graph.py tests/test_config_storage.py tests/test_config_schema.py tests/test_config_router.py tests/test_browser_build.py` дала 28 passed, 76 subtests passed за 67,67 с.
+
+В Chromium после сохранения и перезагрузки у `Lead QA` и `Lead-QA` сохранились разные тексты версии 1. В запуске через Router каждый судья получил свой текст, у `Lead QA` сохранилась модель `plan-judge`. Проверено имя `__proto__`. Реализация и проверки зафиксированы в 8a7fcda и 07299fa.
+
+Перед Approve новый read потребовал навигации. PNG прежнего клика остался доступен по курсору, повторное действие с тем же ID вернуло сохранённый результат. Приложение зарегистрировало ровно один фактический клик. Исправление жизненного цикла и проверка зафиксированы в 39f997e и f936148.
+
+Дополнительно `tests/test_analytics.py tests/test_analytics_ui.py tests/test_browser.py tests/test_browser_rework.py` дали 23 passed, 8 subtests passed за 26,07 с. После уточнения примера частичной цены отдельный прогон `tests/test_analytics.py` дал 11 passed, 8 subtests passed за 1,78 с.

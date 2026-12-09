@@ -3,7 +3,7 @@ title: Встроенный браузерный агент (3.2)
 type: feature
 ticket: 1
 created: '2026-12-09'
-status: in-review
+status: built
 review: quick
 review_source: pinned
 baseline_revision: 'ec6a1b0f6bbb3c946664bebffd07c0176447152d'

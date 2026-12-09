@@ -1,7 +1,7 @@
 ---
 title: "Легкий (Fast Track)"
 ticket: 1
-status: in-review
+status: built
 route: full
 covers: ["E01-REQ-01","E01-REQ-02","E01-REQ-03","E01-REQ-04","E01-REQ-05"]
 ---

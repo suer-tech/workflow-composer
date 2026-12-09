@@ -1,7 +1,7 @@
 ---
 title: "Редактор промптов и Автокоммит"
 ticket: 7
-status: in-review
+status: built
 route: full
 covers: ["E02-REQ-42","E02-REQ-43","E02-REQ-44","E02-REQ-45","E02-REQ-46"]
 ---

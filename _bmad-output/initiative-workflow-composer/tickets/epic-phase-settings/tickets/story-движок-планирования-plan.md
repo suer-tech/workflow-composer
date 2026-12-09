@@ -1,7 +1,7 @@
 ---
 title: "Движок планирования"
 ticket: 2
-status: in-review
+status: built
 route: full
 covers: ["E02-REQ-03","E02-REQ-04","E02-REQ-05"]
 ---

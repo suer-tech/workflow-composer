@@ -1,7 +1,7 @@
 ---
 title: "Матрица эскалации"
 ticket: 6
-status: in-review
+status: built
 route: full
 covers: ["E02-REQ-32","E02-REQ-33","E02-REQ-34","E02-REQ-35","E02-REQ-36","E02-REQ-37","E02-REQ-38","E02-REQ-39","E02-REQ-40","E02-REQ-41"]
 ---

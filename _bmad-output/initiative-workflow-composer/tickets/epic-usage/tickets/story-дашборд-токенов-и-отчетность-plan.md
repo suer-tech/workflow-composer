@@ -3,7 +3,7 @@ title: "3.4 — Аналитика завершённых вызовов"
 type: feature
 ticket: 4
 created: 2026-12-09
-status: in-review
+status: built
 review: quick
 review_source: pinned
 baseline_revision: ec6a1b0f6bbb3c946664bebffd07c0176447152d
@@ -84,3 +84,5 @@ python -m unittest discover -s tests -p test_analytics*.py -v
 ## Повторная проверка участка
 
 `test_tariff_history_and_unknowns` и `test_cached_input_precision_and_partial_prices` проверили историю ставок, стоимость кешированных токенов и известный подытог. `test_fall_back_fold_and_spring_forward` проверил границы периода при переводе часов. В Chromium `test_enrich_plan_report_matches_dashboard` сопоставил журнал, отчёт и срезы панели для Enrich и Plan: 18 входных, 6 выходных и $0.030.
+
+Проверка 3.4: при неизвестном общем входе, 6 кэшированных токенах и 2 выходных известная часть стоимости равна 0.0005338 USD. `cost_complete=false`.

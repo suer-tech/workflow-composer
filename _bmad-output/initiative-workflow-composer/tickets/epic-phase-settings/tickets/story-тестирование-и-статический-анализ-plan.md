@@ -1,7 +1,7 @@
 ---
 title: "Тестирование и статический анализ"
 ticket: 4
-status: in-review
+status: built
 route: full
 covers: ["E02-REQ-09","E02-REQ-10","E02-REQ-11","E02-REQ-12","E02-REQ-13","E02-REQ-14","E02-REQ-15","E02-REQ-16","E02-REQ-17","E02-REQ-18","E02-REQ-19","E02-REQ-49","E02-REQ-50"]
 ---

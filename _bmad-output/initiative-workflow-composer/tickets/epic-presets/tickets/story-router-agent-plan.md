@@ -1,7 +1,7 @@
 ---
 title: Редактируемое предложение Auto
 ticket: 5
-status: in-review
+status: built
 risk: medium
 route: full
 baseline_revision: ec6a1b0f6bbb3c946664bebffd07c0176447152d

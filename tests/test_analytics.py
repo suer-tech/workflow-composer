@@ -113,7 +113,7 @@ class AnalyticsTests(unittest.TestCase):
         self.service.add_tariff("m", "2025-01-01", "1.20", ".23", cached_input_usd_per_1k=".0123")
         self.call("split", 13, 9, hits=6)
         self.call("unknown-cache", 17, 7, phase="verify", status="failed")
-        self.call("unknown-input", None, 2, phase="review", status="failed")
+        self.call("unknown-input", None, 2, hits=6, phase="review", status="failed")
         self.call("unknown-output", 0, None, phase="plan")
         result = self.service.summary()
         groups = {r["key"]: r for r in result["groups"]}
@@ -121,10 +121,12 @@ class AnalyticsTests(unittest.TestCase):
         self.assertTrue(groups["build"]["cost_complete"])
         self.assertFalse(groups["verify"]["cost_complete"])
         self.assertEqual(Decimal(groups["verify"]["known_cost_usd"]), Decimal(".00161"))
+        self.assertFalse(groups["review"]["cost_complete"])
+        self.assertEqual(Decimal(groups["review"]["known_cost_usd"]), Decimal(".0005338"))
         self.assertEqual(result["total"]["unknown_input_calls"], 1)
         self.assertEqual(result["total"]["unknown_output_calls"], 1)
         self.assertEqual(result["total"]["input_tokens"], 30)
-        self.assertEqual(Decimal(result["total"]["known_cost_usd"]), Decimal(".0126138"))
+        self.assertEqual(Decimal(result["total"]["known_cost_usd"]), Decimal(".0126876"))
 
     def test_only_enrich_and_plan_reconcile_with_journal(self):
         self.service.add_tariff("m", "2020-01-01", 1, 2)
