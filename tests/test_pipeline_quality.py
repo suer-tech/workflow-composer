@@ -184,11 +184,18 @@ class QualityTests(unittest.TestCase):
         ctx = self.ctx
         ctx.config["phases"]["verify"]["settings"].update(checks=[], post_code=True)
         ctx.config["phases"]["test_first"]["enabled"] = True
-        ctx.replies.extend(["graph: false/true", "tests written"])
-        execute_quality(ctx, "Test-First")
+        graph = "flowchart TD\nA --> B"
+        ctx.replies.extend([graph, "tests written"])
+        original_call = ctx.call
+        def generate(prompt, **kwargs):
+            if kwargs.get("writable"):
+                (ctx.workspace / "test_total.py").write_text("def test_total():\n    assert 1\n")
+            return original_call(prompt, **kwargs)
+        with patch.object(ctx, "call", side_effect=generate):
+            execute_quality(ctx, "Test-First")
         execute_quality(ctx, "Verify")
         self.assertEqual(len(ctx.calls), 2)
-        self.assertIn("graph: false/true", ctx.calls[1][0])
+        self.assertIn(graph, ctx.calls[1][0])
         ctx.config["phases"]["test_first"]["enabled"] = False
         ctx.replies.append("post-code tests")
         execute_quality(ctx, "Verify")

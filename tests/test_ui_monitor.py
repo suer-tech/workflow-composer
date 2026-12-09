@@ -43,8 +43,8 @@ class MonitorBrowserTests(unittest.TestCase):
         fragment = urlencode({"p": self.project["id"], "v": view, "t": self.task["id"]})
         self.page.goto(self.server.origin + "/#" + fragment)
 
-    def seed_waiting_run(self):
-        decision = {"decision_id": "d", "revision": 1, "kind": "brief_answer",
+    def seed_waiting_run(self, decision=None, phase="enrich"):
+        decision = decision or {"decision_id": "d", "revision": 1, "kind": "brief_answer",
                     "prompt": "Какой результат ожидается?", "actions": ["answer"], "details": {}}
         state = {"decision": decision, "stories": [], "artifacts": {},
                  "status": "waiting", "task": self.task}
@@ -52,11 +52,25 @@ class MonitorBrowserTests(unittest.TestCase):
         with self.store.transaction() as con:
             con.execute("""INSERT INTO runs (run_id,task_id,project_id,workspace,phase,status,revision,
                         config_json,state_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                        ("r", self.task["id"], self.project["id"], self.project["path"], "enrich", "waiting",
+                        ("r", self.task["id"], self.project["id"], self.project["path"], phase, "waiting",
                          1, dump(factory_preset("fast")), dump(state), stamp, stamp))
             for story, action, status in [("S1", "click", "running"), ("S2", "read", "ok")]:
                 con.execute("""INSERT INTO browser_actions (run_id,story_id,action_id,action_json,status)
                             VALUES ('r',?,?,?,?)""", (story, "same-local-id", dump({"op": action}), status))
+
+    def test_approve_shows_judges_before_the_single_human_decision(self):
+        self.seed_waiting_run({"decision_id": "d", "revision": 1, "kind": "approve",
+                               "prompt": "Approve?", "actions": ["accept", "rework"],
+                               "details": {"recommendations": [
+                                   {"reviewer": "QA", "model": "model-a", "verdict": "pass", "feedback": "Ready"},
+                                   {"reviewer": "Lead", "model": "model-b", "verdict": "reject", "feedback": "Missing case"}
+                               ]}}, phase="approve")
+        self.visit("monitor")
+        for _ in range(2):
+            expect(self.page.get_by_text("QA · model-a · Pass · Ready", exact=True)).to_be_visible()
+            expect(self.page.get_by_text("Lead · model-b · Reject · Missing case", exact=True)).to_be_visible()
+            expect(self.page.get_by_role("button", name="Подтвердить решение")).to_have_count(1)
+            self.page.reload()
 
     def test_running_browser_row_is_replaced_and_story_survives_reload(self):
         self.seed_waiting_run()

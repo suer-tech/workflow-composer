@@ -1,6 +1,7 @@
 """Story implementation, deterministic verification and independent quality reviews."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -10,6 +11,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+from . import static_javascript
 
 
 def _json(value):
@@ -79,16 +82,166 @@ def _story(ctx):
     return _json(ctx.story or ctx.task)
 
 
-def _tests(ctx, cfg):
+def _connected_paths(source):
+    # Replace complete node shapes with a marker so labels cannot masquerade as edges.
+    code = []
+    stack = []
+    quoted = False
+    for char in source:
+        if char == '"':
+            quoted = not quoted
+            if not stack:
+                code.append('"')
+        elif quoted:
+            continue
+        elif char in "[({":
+            stack.append(char)
+        elif char in "])}":
+            if not stack or stack.pop() != {"]": "[", ")": "(", "}": "{"}[char]:
+                return False
+            if not stack:
+                code.append("[]")
+        elif not stack:
+            code.append(char)
+    if quoted or stack:
+        return False
+
+    node = r"[\w]+(?:-[\w]+)*(?:\[\])?"
+    link = r"(?:-->|==>|-\.->|--[ \t]+[^;\n]+?[ \t]+-->)[ \t]*(?:\|[^|\n]+\|[ \t]*)?"
+    chain = re.compile(node + r"(?:[ \t]*" + link + node + r")+")
+    has_edge = False
+    for statement in re.split(r"[;\n]", "".join(code)):
+        statement = statement.strip()
+        if chain.fullmatch(statement):
+            has_edge = True
+        elif statement and not re.fullmatch(node, statement):
+            return False
+    return has_edge
+
+
+def _test_graph(reply):
+    blocks = re.findall(r"(?mis)^\s*```mermaid[ \t]*\r?\n(.*?)^\s*```[ \t]*$", reply)
+    if not blocks:
+        blocks = [reply]
+    for block in blocks:
+        body = re.sub(r"(?m)^[ \t]*%%[^\n]*", "", block).strip()
+        header = re.match(r"^(flowchart|graph)[ \t]+(TD|TB|BT|RL|LR)[ \t]*(?:;|\r?\n)", body)
+        if header and _connected_paths(body[header.end():]):
+            return block.strip()
+    raise ValueError("Test-First needs a Mermaid flowchart with connected test paths. Retry to generate the CFG.")
+
+
+_TEST_EXTENSIONS = {
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt",
+    ".rb", ".php", ".cs", ".cpp", ".cc", ".c", ".swift", ".sh", ".bats", ".feature",
+}
+
+
+def _test_snapshot(workspace):
+    root = workspace.resolve()
+    snapshot = {}
+    def fail(error):
+        raise error
+    for directory, folders, files in os.walk(root, onerror=fail):
+        base = Path(directory)
+        folders[:] = [name for name in folders if name not in {
+            ".git", ".wf-composer", ".venv", "node_modules", "__pycache__", ".tox", ".nox",
+        } and (base / name).resolve() == base / name]
+        for name in files:
+            path = base / name
+            if path.suffix.lower() in _TEST_EXTENSIONS and path.resolve() == path and path.is_file():
+                relative = path.relative_to(root)
+                signature = _test_signature(path, relative)
+                if signature:
+                    snapshot[relative.as_posix()] = hashlib.sha256(signature).hexdigest()
+    return snapshot
+
+
+def _test_signature(path, relative):
+    test_location = (any(part.lower() in {"test", "tests", "spec", "specs", "__tests__"}
+                         for part in relative.parts[:-1])
+                     or re.search(r"(?:^|[_.-])(?:test|tests|spec|cases)(?:$|[_.-])", path.stem.lower()))
+    if path.suffix.lower() == ".py":
+        try:
+            tree = ast.parse(path.read_bytes())
+        except (ValueError, SyntaxError, RecursionError):
+            return None
+        nodes = [node for node in ast.walk(tree)
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test")]
+        if test_location:
+            nodes.extend(node for node in tree.body if isinstance(node, ast.Assert))
+        if nodes:
+            return "\n".join(ast.dump(node) for node in nodes).encode()
+        return None
+
+    with path.open("rb") as stream:
+        sample = stream.read(256 * 1024)
+    if not sample.strip() or b"\0" in sample:
+        return None
+    if path.suffix.lower() in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}:
+        tokens = [match.group() for match in static_javascript.TOKEN.finditer(sample.decode("utf-8", "replace"))
+                  if match.lastgroup not in {"space", "comment"}]
+        calls = []
+        opens = []
+        closes = {}
+        for index, value in enumerate(tokens):
+            if value == "(":
+                opens.append(index)
+            elif value == ")" and opens:
+                closes[opens.pop()] = index
+        markers = {"test", "it", "describe"}
+        if test_location:
+            markers.update({"assert", "expect"})
+        captured_end = -1
+        for start, token in enumerate(tokens):
+            if start <= captured_end or token not in markers:
+                continue
+            at = start + 1
+            while at + 1 < len(tokens) and tokens[at] == "." and tokens[at + 1].isidentifier():
+                at += 2
+            if at in closes:
+                end = closes[at]
+                while (end + 3 in closes and tokens[end + 1] == "."
+                       and tokens[end + 2].isidentifier()):
+                    end = closes[end + 3]
+                calls.append(tokens[start:end + 1])
+                captured_end = end
+        return _json(calls).encode() if calls else None
+
+    pattern = rb"""//[^\n]*|/\*[\s\S]*?(?:\*/|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\w+|[^\s]"""
+    tokens = [token for token in re.findall(pattern, sample) if not token.startswith((b"//", b"/*"))]
+    code = b" ".join(tokens)
+    if re.search(rb"\bfunc Test\w+ \(|# \[ test \]|@ Test\b|\[ (?:Fact|Theory|Test) \]|\bTEST(?:_F|_P)? \("
+                 rb"|\bScenario(?: Outline)? :|@ test |\b(?:it|describe) [^\n]+? do\b", code):
+        return code
+    return None
+
+
+def _tests(ctx, cfg, *, require_files=False):
     brief = ("Write runnable tests for the story in this worktree. Exercise normal and boundary "
              "cases. Preserve existing behavior and install missing test prerequisites locally. "
              "Do not implement the story. Describe files and cases.\n" + _story(ctx))
     if cfg:
-        graph = ctx.call("Design tests for the story. Return a Mermaid flowchart mapping conditional paths "
-                         "and labeled outcomes to test cases.\n" + _story(ctx))
+        graph = _test_graph(ctx.call("Design tests for the story. Return a Mermaid flowchart mapping conditional paths "
+                                    "and labeled outcomes to test cases. Use simple node declarations and "
+                                    "directed edges, one statement per line.\n" + _story(ctx)))
         ctx.artifact("test_paths.md", graph)
         brief += "\nTest paths:\n" + graph
-    ctx.artifact("test_design.md", ctx.call(brief, writable=True))
+    if require_files and "before_tests" not in ctx.data:
+        ctx.data["before_tests"] = _test_snapshot(ctx.workspace)
+        _checkpoint(ctx)
+    summary = ctx.call(brief, writable=True)
+    if require_files:
+        before = ctx.data["before_tests"]
+        paths = [name for name, signature in _test_snapshot(ctx.workspace).items()
+                 if signature != before.get(name)]
+        if not paths:
+            if getattr(ctx, "last_call", None):
+                ctx.item["bad_call"] = ctx.last_call
+            raise ValueError("Test-First found no new or updated nonempty test files in the worktree. "
+                             "Retry test generation. Agent response: " + summary[:1000])
+        summary += "\n\nTest files:\n" + "\n".join("- " + name for name in sorted(paths))
+    ctx.artifact("test_design.md", summary)
 
 
 def _checkpoint(ctx):
@@ -185,7 +338,12 @@ def _prepared_check(ctx, purpose, language):
     workspace = ctx.workspace.resolve(strict=True)
     python_project = any((workspace / name).is_file() for name in
                          ("pyproject.toml", "setup.py", "requirements.txt"))
-    language = language or ("python" if python_project else "auto")
+    if not language or language.casefold() == "auto":
+        language = "python" if python_project else "auto"
+        if language == "auto" and ((workspace / "package.json").is_file()
+                                   or purpose == "sast" and next(static_javascript.sources(workspace), None)):
+            language = "javascript"
+    js_scanner = language.casefold() in {"js", "javascript"} and purpose == "sast"
     if language.casefold() == "python" and purpose == "test":
         test_root = workspace / "tests"
         # Standard-library discovery needs no additional project dependency.
@@ -206,14 +364,18 @@ def _prepared_check(ctx, purpose, language):
     elif language.casefold() == "python" and purpose == "sast":
         source = {"argv": [_python_tool(workspace, "bandit"), "-I", "-m", "bandit", "-r", ".",
                            "-x", "./.wf-composer,./.venv,./.git", "-f", "json"]}
+    elif js_scanner:
+        source = {"argv": [sys.executable, "-I", str(Path(__file__).with_name("static_javascript.py"))]}
     else:
         source = None
+    needs_registration = js_scanner or source is None
     if source is None:
         if purpose == "sast":
             raise ValueError("Select a registered local static scanner")
         source = _object(ctx.call("Propose the argv of a local foreground " + purpose +
             " check for language " + language + ". Inspect project manifests. Return only JSON "
             "with argv as a nonempty array. Do not execute the command."))
+    if needs_registration:
         argv = source.get("argv")
         if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and "\x00" not in arg for arg in argv):
             raise ValueError("Invalid proposed argv")
@@ -230,6 +392,8 @@ def _prepared_check(ctx, purpose, language):
         if executable.is_absolute() and executable.is_relative_to(workspace):
             argv[0] = executable.relative_to(workspace).as_posix()
         set_command(ctx.engine.store, project_id, language, purpose, argv)
+    if js_scanner:
+        ctx.commands.append(source)
     return source
 
 
@@ -374,7 +538,7 @@ def _review(ctx):
 def execute_quality(ctx, phase):
     """Execute one phase attempt. The caller owns transitions and clean-run counters."""
     if phase == "Test-First":
-        _tests(ctx, _phase(ctx, "test_first")["settings"]["cfg"])
+        _tests(ctx, _phase(ctx, "test_first")["settings"]["cfg"], require_files=True)
         return {}
     if phase == "Build":
         return _build(ctx)

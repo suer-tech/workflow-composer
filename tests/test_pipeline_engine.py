@@ -76,7 +76,8 @@ class EngineTests(unittest.TestCase):
     def test_exact_plan_edit_is_reviewed_after_rejection_and_restart(self):
         self.enable('plan','verify','review','approve')
         gate=self.cfg['phases']['plan']['gate']
-        gate.update(mode='hybrid',model='fallback',reviewer_models={'judge':'specific'},max_retries=0)
+        gate.update(mode='hybrid',human_condition='on_findings',model='fallback',
+                    reviewer_models={'judge':'specific'},max_retries=0)
         self.gates=[{'verdict':'reject','feedback':'Specify input'}]
         rid=self.start()
         pause=self.wait(rid,'waiting','attempt_limit')
@@ -204,9 +205,9 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(corrections(), 13)
         self.assertEqual(second["decision"]["details"]["default_attempts"], 10)
 
-    def test_hybrid_gate_requests_human_only_for_findings(self):
-        self.enable("plan")
-        gate = self.cfg["phases"]["plan"]["gate"]
+    def test_architect_hybrid_gate_requests_human_only_for_findings(self):
+        self.enable("architect")
+        gate = self.cfg["phases"]["architect"]["gate"]
         gate.update(mode="hybrid", human_condition="on_findings")
         self.gates = [{"verdict": "pass", "findings": False}]
         self.wait(self.start(), "done")

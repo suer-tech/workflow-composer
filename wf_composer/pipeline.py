@@ -333,31 +333,37 @@ class Engine:
         step['transition_event']='review_deferred'
         return []
 
-    def _gate(self,ctx,result):
+    def _review_output(self,ctx,result,reviewer):
         from .phase_content import architecture_rules
+        prompt=('Assess this phase output as '+reviewer+'. Return only JSON '
+                '{"verdict":"pass" or "reject","feedback":"...","findings":true or false}.\n'+dump(result))
+        if ctx.phase=='approve':
+            prompt+='\nGive an advisory verdict on all stories with a reason in feedback for the human decision.'
+        if ctx.phase=='architect' and ctx.config['phases']['architect']['settings']['use_kb']:
+            prompt+='\nArchitecture rules:\n'+architecture_rules(ctx)
+        answer=ctx.call(prompt,role='reviewer',reviewer=reviewer)
+        try:
+            verdict=json.loads(answer.strip().removeprefix('```json').removesuffix('```').strip())
+            if verdict['verdict'] not in ('pass','reject'):
+                raise ValueError()
+        except (KeyError,ValueError,TypeError):
+            raise ValueError('Reviewer returned an invalid verdict') from None
+        return verdict
+
+    def _gate(self,ctx,result):
         cfg=ctx.config['phases'][ctx.phase]['gate']
         mode=cfg['mode']
         feedback=None
         findings=False
         if mode in ('agent','hybrid'):
             for reviewer in cfg['reviewers'] or ['judge']:
-                prompt=('Assess this phase output as '+reviewer+'. Return only JSON '
-                        '{"verdict":"pass" or "reject","feedback":"...","findings":true or false}.\n'+dump(result))
-                if ctx.phase=='architect' and ctx.config['phases']['architect']['settings']['use_kb']:
-                    prompt+='\nArchitecture rules:\n'+architecture_rules(ctx)
-                answer=ctx.call(prompt,role='reviewer',reviewer=reviewer)
-                try:
-                    verdict=json.loads(answer.strip().removeprefix('```json').removesuffix('```').strip())
-                    if verdict['verdict'] not in ('pass','reject'):
-                        raise ValueError()
-                except (KeyError,ValueError,TypeError):
-                    raise ValueError('Reviewer returned an invalid verdict') from None
+                verdict=self._review_output(ctx,result,reviewer)
                 findings=findings or bool(verdict.get('findings'))
                 if verdict['verdict']=='reject':
                     feedback=str(verdict.get('feedback') or 'Reviewer rejected this output')
                     break
         if feedback is None and mode in ('human','hybrid') and (
-            cfg.get('human_condition','always')=='always' or findings or mode=='human'):
+            ctx.phase!='architect' or cfg.get('human_condition','always')=='always' or findings or mode=='human'):
             d=ctx.ask('gate','Accept output from '+ctx.phase+'?', ['accept','reject'],{'result':result})
             if d['action']=='reject':
                 feedback=d['args'].get('feedback') or 'Human rejected this output'
@@ -427,6 +433,23 @@ class Engine:
         phases=[p for p in s['phases'] if p in ('enrich','architect','plan','build')]
         ids=[story['id'] for story in s['stories']]
         details={'phases':phases,'stories':ids,'reasons':reasons,'results':s['results']}
+        gate=ctx.config['phases']['approve']['gate']
+        recommendations=[]
+        # A recorded final decision also covers approvals opened by older engines.
+        # Never dispatch a reviewer after the person has answered this attempt.
+        if gate['mode'] in ('agent','hybrid') and not ctx.item.get('answers'):
+            for reviewer in gate['reviewers'] or ['judge']:
+                verdict=self._review_output(ctx,details,reviewer)
+                reason=verdict.get('feedback')
+                if not isinstance(reason,str) or not reason.strip():
+                    raise ValueError('Approval recommendation from '+reviewer+' needs a reason in feedback')
+                recommendations.append({
+                    'reviewer':reviewer,
+                    'model':gate['reviewer_models'].get(reviewer) or gate['model'],
+                    'verdict':verdict['verdict'],
+                    'feedback':reason.strip(),
+                })
+        details['recommendations']=recommendations
         d=ctx.ask('approve','Accept the combined result of all stories?', ['accept','rework'],details)
         if d['action']=='accept':
             return []
