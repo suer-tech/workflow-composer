@@ -28,3 +28,9 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Workflow Composer
+- Keep the composer in the home route with URL-based inspector and story selection; secondary tools open as overlays to preserve task context.
+- Keep client-safe phase rules and demo fixtures in src/lib/workflow.ts and cover dependency and gate rules in src/test/workflow.test.ts.
+- Prototype operations use in-memory session state only and must be labeled as demonstrations; never imply local Git, files, or agents are connected.
+- Use semantic engineering palette tokens from src/styles.css; compact rectangular surfaces distinguish states without gradients or shadows.
