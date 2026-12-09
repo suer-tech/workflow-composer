@@ -20,10 +20,10 @@ refined: true
 
 ## Requirements
 
-- **E05-REQ-01** — The board shall present the seven workflow columns in the source order.
+- **E05-REQ-01** — The board shall present the eight phases in workflow order between Backlog and Done.
 - **E05-REQ-02** — WHEN a user selects a project, the board shall show only tasks belonging to that project.
 - **E05-REQ-03** — WHEN a run reports a phase transition, the task card shall show the actual phase of the current run.
-- **E05-REQ-04** — WHILE a task awaits a human decision, the board shall place its card in Human Action Needed.
+- **E05-REQ-04** — WHILE a task awaits a human decision, the board shall keep its card in its current phase and indicate the pending decision.
 - **E05-REQ-05** — WHEN task completion is reported, the board shall place the task in Done.
 - **E05-REQ-06** — WHEN a user opens a task with a worktree, the file browser shall display that worktree's file tree.
 - **E05-REQ-07** — The task diff shall compare the current worktree with the base commit recorded at run start.
@@ -40,16 +40,16 @@ INV-2 — пропуск фаз при выключенном Build. INV-3 — �
 
 | Требование | Вход или действие | Ожидаемый результат |
 | --- | --- | --- |
-| E05-REQ-01 | Открыть доску проекта. | Слева направо видны Backlog, Briefing/Design, Ready, In Progress, Testing/Review, Human Action Needed, Done. |
+| E05-REQ-01 | Открыть доску проекта. | Слева направо видны Backlog, Enrich, Architect, Plan, Test-First, Build, Verify, Review, Approve, Done. |
 | E05-REQ-02 | Создать в двух проектах задачи с одинаковым заголовком. Поочерёдно выбрать проекты. | На каждой доске виден ID задачи выбранного проекта. |
 | E05-REQ-03 | Провести одну задачу с двумя стори через Verify (сбой теста) → Build → Verify (успех) → Review, вторую оставить в Plan. | У первой задачи меняются колонка и фактическая фаза. Остаётся одна карточка на задачу. У второй остаётся Plan. |
-| E05-REQ-04 | Остановить Plan на согласовании и продолжить после решения. Повторить с общим Approve двух стори. | На паузе карточка в Human Action Needed с названием фазы, после решения отображает следующее фактическое состояние. На общей приёмке один запрос по задаче. |
-| E05-REQ-05 | Запустить только Enrich и Plan. Отдельно открыть задачу с ожидающей общей приёмкой и готовым отчётом. | Завершённая задача в Done без посещения пропущенных фаз. Задача на приёмке остаётся в Human Action Needed до согласия и события завершения. |
+| E05-REQ-04 | Остановить Plan на согласовании и продолжить после решения. Повторить с общим Approve двух стори. | На паузе карточка в своей фазе с отметкой ожидания, после решения отображает следующее фактическое состояние. На общей приёмке один запрос по задаче. |
+| E05-REQ-05 | Запустить только Enrich и Plan. Отдельно открыть задачу с ожидающей общей приёмкой и готовым отчётом. | Завершённая задача в Done без посещения пропущенных фаз. Задача на приёмке остаётся в Approve до согласия и события завершения. |
 | E05-REQ-06 | Создать в worktree двух задач разные файлы. Открыть каждую задачу. | В браузере показаны пути и содержимое файлов выбранной задачи. |
 | E05-REQ-07 | После старта с A изменить базовую ветку отдельным коммитом B. В worktree задачи изменить строку и закоммитить. | В браузере для выбранного файла показано изменение относительно A. Правки только из B отсутствуют. |
 | E05-REQ-08 | В worktree создать новый неиндексированный файл, изменить существующий, удалить третий. Открыть diff каждого. | Видны добавленные, заменённые и удалённые строки трёх файлов, включая удалённый путь. |
 | E05-REQ-09 | Выбрать задачу без Build и без worktree. | Видно, что у задачи нет рабочей папки. Изменения соседней задачи не открываются. |
 | E05-REQ-10 | Выбрать задачу с worktree, совпадающим с базовым коммитом. | Дерево доступно, рядом с diff видно, что изменений нет. |
-| E05-REQ-11 | Сохранить задачу, получить событие готовности, затем последовательно подать события активных фаз по таблице эпика. | Backlog сменяется Ready. Каждая активная фаза соответствует своей строке таблицы. Завершение первой из двух стори не закрывает задачу. |
+| E05-REQ-11 | Сохранить задачу, получить событие готовности, затем последовательно подать события активных фаз по таблице эпика. | До начала фаз карточка остаётся в Backlog. Каждая активная фаза соответствует своей строке таблицы. Завершение первой из двух стори не закрывает задачу. |
 
 [Эпик и сквозной сценарий](../epic-kanban.md#done-when)

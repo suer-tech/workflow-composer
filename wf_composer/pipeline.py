@@ -42,6 +42,7 @@ class Engine:
                             {'pending_write':state['queue'][0].get('pending_write')})
                 db.execute("UPDATE calls SET status='interrupted',finished_at=? WHERE run_id=? AND status='running'",
                            (now(),row['run_id']))
+                self._resolve_waiting_request(db, row['run_id'], state)
         from .engine_hierarchy import HierarchyService
         self.hierarchy = HierarchyService(store, self.runner)
 
@@ -87,7 +88,9 @@ class Engine:
             if Path(workspace).resolve() != Path(project['path']).resolve():
                 raise ValueError('Planning requires the selected project workspace')
         hierarchical = bool(stories)
-        stories = stories or [{'id':task_id,'title':task['prompt'],'description':task['prompt']}]
+        waits_for_stories = 'plan' in phases and cfg['phases']['plan']['settings'].get('decomposition_mode') == 'manual'
+        if not stories and not waits_for_stories:
+            stories = [{'id':task_id,'title':task['prompt'],'description':task['prompt']}]
         queue = [item(p) for p in phases if p in ('enrich','architect','plan')]
         queue += [entry for s in stories for entry in cycle(phases,s['id'])]
         if 'approve' in phases:
@@ -111,11 +114,54 @@ class Engine:
     def state(self,run_id):
         with closing(self.store.connect()) as db:
             row,s = load_run(db,run_id)
+            request = db.execute("SELECT action FROM run_requests WHERE run_id=?", (run_id,)).fetchone()
+            binding = db.execute("SELECT branch FROM task_worktrees WHERE run_id=? AND task_id=?",
+                                 (run_id, row['task_id'])).fetchone()
         result = {k:row[k] for k in row.keys() if k not in ('state_json','config_json')}
-        result.update(decision=s.get('decision'), stories=s['stories'], config=json.loads(row['config_json']),
+        result.update(pending_control=request[0] if request else None, git_branch=binding[0] if binding else None,
+                      worktree_count=int(bool(binding) and row['status'] in ('running','waiting')),
+                      decision=s.get('decision'), stories=s['stories'], config=json.loads(row['config_json']),
                       artifacts=[{'story_id':sid or None,'name':k,'path':v} for sid,a in s['artifacts'].items()
                                  for k,v in a.items()],delivery=s.get('delivery'))
         return result
+
+    def request_control(self, run_id, action):
+        if action not in ('stop', 'pause'):
+            raise ValueError('Неизвестное действие запуска')
+        with tx(self.store) as db:
+            row, state = load_run(db, run_id)
+            if row['status'] == 'waiting':
+                if action == 'stop':
+                    self._stop(db, run_id, state)
+            elif row['status'] == 'running':
+                if row['phase'] == 'complete':
+                    raise DecisionConflict('Поставка уже выполняется')
+                # A later pause must never undo an accepted stop request.
+                db.execute("""INSERT INTO run_requests VALUES(?,?) ON CONFLICT(run_id)
+                              DO UPDATE SET action=excluded.action WHERE action!='stop'""", (run_id, action))
+            elif row['status'] != 'stopped' or action != 'stop':
+                raise DecisionConflict('Запуск уже завершён')
+        if state['status'] == 'stopped':
+            self._close_browsers(run_id, state)
+        return self.state(run_id)
+
+    def _close_browsers(self, run_id, state):
+        if self.browser:
+            for story in state['stories']:
+                self.browser.close_story(run_id, story['id'])
+
+    @staticmethod
+    def _stop(db, run_id, state):
+        state.update(status='stopped')
+        state.pop('decision', None)
+        state.pop('answer_key', None)
+        record(db, run_id, state, 'stopped')
+
+    def _resolve_waiting_request(self, db, run_id, state):
+        # A real gate already provides the requested pause and must retain its answers.
+        request = db.execute("DELETE FROM run_requests WHERE run_id=? RETURNING action", (run_id,)).fetchone()
+        if request and request[0] == 'stop':
+            self._stop(db, run_id, state)
 
     def events(self,run_id,after=0):
         with closing(self.store.connect()) as db:
@@ -138,6 +184,9 @@ class Engine:
                 db.execute("UPDATE calls SET status='interrupted',finished_at=? WHERE run_id=? AND status='running'",
                            (now(),ctx.run_id))
             self._pause(db,row,ctx.state,key,kind,prompt,actions,details)
+            self._resolve_waiting_request(db, ctx.run_id, ctx.state)
+        if ctx.state['status'] == 'stopped':
+            self._close_browsers(ctx.run_id, ctx.state)
 
     def decide(self,run_id,decision_id,revision,action,args=None):
         args = {} if args is None else args
@@ -159,7 +208,9 @@ class Engine:
             key = s.pop('answer_key')
             s.pop('decision')
             step = s['queue'][0]
-            if key == 'recovery':
+            if key == 'manual_pause':
+                s['status'] = 'running'
+            elif key == 'recovery':
                 if action == 'stop':
                     s['status']='failed'
                 else:
@@ -175,11 +226,21 @@ class Engine:
                             if k==prefix or k.startswith(prefix+'/'):
                                 del cache[k]
             else:
-                if d['kind']=='hierarchy':
+                if d['kind']=='manual_hierarchy':
+                    if not isinstance(args.get('epics'), list):
+                        raise ValueError('Требуется список эпиков.')
+                    if type(args.get('hierarchy_revision')) is not int:
+                        raise ValueError('Требуется версия иерархии.')
+                    changed = self.hierarchy.update_in_transaction(db, row['task_id'], 'accept',
+                                                                 args['epics'], args['hierarchy_revision'])
+                    if not flatten(changed['accepted']):
+                        raise ValueError('Добавьте хотя бы одну стори для продолжения Plan.')
+                    step['resolved_hierarchy'] = changed['accepted']
+                elif d['kind']=='hierarchy':
                     tree = json.loads(args['text']) if action=='edit_accept' else step['proposal']
                     changed = self.hierarchy.update_in_transaction(db, row['task_id'],
                         'discard' if action=='skip' else 'accept', tree, step['hierarchy_revision'])
-                    step['resolved_hierarchy'] = changed['accepted']
+                    step['resolved_hierarchy'] = [] if action == 'skip' else changed['accepted']
                 step.setdefault('answers',{})[key]={'action':action,'args':args}
                 if d['kind'].startswith('register_') and action=='reject':
                     step['rejected_registration'] = key
@@ -197,9 +258,18 @@ class Engine:
 
     def _drive(self,run_id):
         while True:
-            with closing(self.store.connect()) as db:
+            with tx(self.store) as db:
                 row,state=load_run(db,run_id)
+                request = db.execute("DELETE FROM run_requests WHERE run_id=? RETURNING action", (run_id,)).fetchone()
+                if state['status'] == 'running' and request:
+                    if request[0] == 'stop':
+                        self._stop(db, run_id, state)
+                    else:
+                        self._pause(db, row, state, 'manual_pause', 'manual_pause',
+                                    'Запуск приостановлен перед следующей фазой.', ['resume'], {})
             if state['status'] != 'running':
+                if state['status'] == 'stopped':
+                    self._close_browsers(run_id, state)
                 return
             ctx=RunContext(self,row,state)
             try:
@@ -218,6 +288,7 @@ class Engine:
                     state['queue'][:1]=next_steps
                     if not state['queue']:
                         state['status']='done'
+                        db.execute("DELETE FROM run_requests WHERE run_id=?", (run_id,))
                     record(db,run_id,state,'transition' if state['queue'] else 'done')
                 if not state['queue']:
                     return
@@ -273,21 +344,22 @@ class Engine:
                 if retry is not None:
                     return retry
             step['gate_accepted']=True
-        if p=='plan' and not ctx.sid and ctx.config['phases'][p]['settings']['auto_slice'] and not s['hierarchical']:
-            if 'proposal' not in step:
-                revision=self.hierarchy.get(ctx.task['id'])['revision']
-                proposal=propose_hierarchy(ctx)
-                with tx(self.store) as db:
-                    draft=self.hierarchy.update_in_transaction(db,ctx.task['id'],'draft',proposal,revision)
-                    step.update(proposal=proposal,hierarchy_revision=draft['revision'])
-                    record(db,ctx.run_id,s,'hierarchy_proposed')
-            d=ctx.ask('hierarchy','Accept the proposed stories or edit the proposal.', ['accept','edit_accept','skip'],
-                      {'epics':step['proposal'],'text':dump(step['proposal'])})
-            if d['action']!='skip':
-                epics=step['resolved_hierarchy']
-                stories=flatten(epics)
-                if not stories:
-                    return []
+        if p=='plan' and not ctx.sid and not s['hierarchical']:
+            settings = ctx.config['phases']['plan']['settings']
+            if settings.get('decomposition_mode') == 'manual':
+                ctx.ask('manual_hierarchy', 'Введите эпики и стори, затем утвердите иерархию.', ['accept'])
+            elif settings['auto_slice']:
+                if 'proposal' not in step:
+                    revision=self.hierarchy.get(ctx.task['id'])['revision']
+                    proposal=propose_hierarchy(ctx)
+                    with tx(self.store) as db:
+                        draft=self.hierarchy.update_in_transaction(db,ctx.task['id'],'draft',proposal,revision)
+                        step.update(proposal=proposal,hierarchy_revision=draft['revision'])
+                        record(db,ctx.run_id,s,'hierarchy_proposed')
+                ctx.ask('hierarchy','Accept the proposed stories or edit the proposal.', ['accept','edit_accept','skip'],
+                        {'epics':step['proposal'],'text':dump(step['proposal'])})
+            stories = flatten(step.get('resolved_hierarchy', []))
+            if stories:
                 s['stories']=stories
                 s['hierarchical']=True
                 s['queue'][1:]=[x for x in s['queue'][1:] if x['phase'] in ('approve','complete')]

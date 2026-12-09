@@ -1,11 +1,45 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Workflow Composer</title><link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/graph.css"><link rel="stylesheet" href="/static/monitor.css"></head>
-<body><a class="skip" href="#main">К содержимому</a>
-<header class="topbar"><a href="#" class="brand"><span class="mark" aria-hidden="true">⌘</span>Workflow Composer</a><span class="local"><i></i>Локальное пространство</span></header>
-<div id="layout"><aside class="sidebar"><div class="section-title"><h2>Проекты</h2><label class="mobile-project" hidden>Проект<select id="project-picker" aria-label="Проект"></select></label><button id="open-project" class="icon" title="Открыть или создать проект" aria-label="Открыть или создать проект">+</button></div><div id="projects"></div>
-<nav id="nav" aria-label="Разделы проекта"></nav></aside>
-<main id="main" tabindex="-1"><div id="notice" role="status" hidden></div><div id="content" aria-live="off"><p>Загрузка проектов…</p></div></main></div>
-<dialog id="dialog"><form id="dialog-form"><h2 id="dialog-title"></h2><div id="fields"></div><p id="dialog-error" role="alert"></p><footer><button type="button" id="cancel">Отмена</button><button type="submit" class="primary" id="submit">Сохранить</button></footer></form></dialog>
-<script type="module" src="/static/app.js"></script></body></html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Workflow Composer</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/graph.css">
+  <link rel="stylesheet" href="/static/monitor.css">
+  <link rel="stylesheet" href="/static/project-workspace.css">
+</head>
+<body>
+<a class="skip" href="#main">К содержимому</a>
+<div class="composer">
+  <aside class="sidebar">
+    <a class="brand-mark" href="#" title="Рабочее пространство" aria-label="Рабочее пространство">w_</a>
+    <nav id="nav" aria-label="Разделы проекта"></nav>
+    <div class="side-bottom">
+      <button id="theme" class="rail-button" type="button" aria-label="Сменить тему"></button>
+    </div>
+  </aside>
+  <div class="app-main">
+    <header class="topbar">
+      <div class="brand-name">WORKFLOW<span> COMPOSER</span></div>
+      <div class="top-project">
+        <label class="project-choice" hidden><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg><select id="project-picker" aria-label="Проект"></select></label>
+        <button id="open-project" class="icon-button" title="Открыть папку или создать проект"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"></use></svg>Добавить проект</button>
+      </div>
+      <div class="top-right"><span class="local"><i></i> LOCAL SESSION</span><button class="shortcut-button" id="open-commands" aria-label="Палитра команд" title="Палитра команд"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#search"></use></svg><kbd>Ctrl K</kbd></button><button type="button" id="open-help" aria-label="Горячие клавиши" title="Горячие клавиши">?</button></div>
+    </header>
+    <main id="main" tabindex="-1">
+      <div id="notice" role="status" hidden></div>
+      <div id="content"><p>Загрузка проектов…</p></div>
+    </main>
+    <footer class="command-bar"><span class="mode-badge" id="input-mode">[ NORMAL ]</span><span id="route-status">Рабочее пространство</span><span class="key-hint" hidden>h / l · фазы　 j / k · шаги и стори　 g · гейт　 d / b · панели</span><button id="footer-commands" type="button"><kbd>Ctrl K</kbd> команды</button></footer>
+  </div>
+</div>
+<dialog id="dialog" aria-labelledby="dialog-title"><form id="dialog-form"><h2 id="dialog-title"></h2><div id="fields"></div><p id="dialog-error" role="alert"></p><footer><button type="button" id="cancel">Отмена</button><button type="submit" class="primary" id="submit">Сохранить</button></footer></form></dialog>
+<dialog id="command-dialog" aria-labelledby="command-title"><div class="row"><h2 id="command-title">Палитра команд</h2><button id="close-commands" type="button" class="icon-button" aria-label="Закрыть палитру">×</button></div><input id="command-search" type="search" placeholder="Найти команду…" aria-label="Поиск команд"><div id="command-results"></div></dialog>
+<dialog id="help-dialog" aria-labelledby="help-title"><div class="row"><h2 id="help-title">Горячие клавиши</h2><button type="button" id="close-help" aria-label="Закрыть справку">×</button></div><dl id="shortcut-list"></dl></dialog>
+<dialog id="project-tool" aria-label="Инструменты проекта"><button type="button" id="close-project-tool" aria-label="Вернуться в пульт">Закрыть ×</button><div id="project-tool-body"></div></dialog>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

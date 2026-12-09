@@ -1,8 +1,15 @@
+import {icon, setupCommands, setupTheme, setupShortcuts} from "./shell.js";
+
 const $ = id => document.getElementById(id);
 const esc = encodeURIComponent;
 let token, projects = [], current, graph, cleanup, generation = 0;
-const nav = {tasks:"Задачи",board:"Канбан",analytics:"Аналитика",settings:"Настройки проекта"};
-const taskTabs = {graph:"Конструктор",hierarchy:"Иерархия",monitor:"Запуски"};
+const nav = {tasks:"Задачи",analytics:"Аналитика",settings:"Настройки проекта"};
+const taskViews = new Set(["graph","hierarchy","monitor"]);
+const navIcons = {tasks:"layout-grid",analytics:"chart-no-axes-column",settings:"settings-2"};
+const recentTasks = new Map();
+const overviewHashes = new Map();
+let taskCommands = () => [];
+let releaseTool;
 const phases = {enrich:"Enrich",architect:"Architect",plan:"Plan",test_first:"Test-First",build:"Build",verify:"Verify",review:"Review",approve:"Approve"};
 
 function el(tag, text, cls) {
@@ -70,11 +77,44 @@ document.querySelector(".skip").onclick=e=>{
   $("main").focus();
 };
 function projectDialog(){
-  const path=field("Папка проекта","text",{required:true,hint:"Укажите полный путь. Если папки ещё нет, Composer создаст её."});
-  const key=field("Ключ проекта","text",{placeholder:"Например, SHOP",hint:"Используется в ID задач. Можно оставить пустым."});
-  dialog("Открыть или создать проект",[path.wrap,key.wrap],"Открыть",async()=>{
+  const path=field("Папка проекта","text",{hint:"Если папки ещё нет, Composer создаст её."});
+  const manual=el("details",undefined,"folder-manual");
+  manual.append(el("summary","Ввести путь вручную"),path.wrap);
+  const title=el("strong"), subtitle=el("small");
+  const text=el("span",undefined,"folder-copy");
+  text.append(title,subtitle);
+  function showSelection() {
+    const value=path.input.value.trim();
+    title.textContent=value ? value.split(/[\\/]/).filter(Boolean).pop() || value : "Выбрать папку";
+    subtitle.textContent=value || "Открыть системный проводник";
+    browse.dataset.selected=String(Boolean(value));
+    browse.setAttribute("aria-label",value ? "Изменить папку: "+value : "Выбрать папку");
+  }
+  const browse=btn("",async()=>{
+    $("dialog-error").textContent="";
+    try {
+      const selected=await api("/project-folder",{});
+      if (selected.path) {
+        path.input.value=selected.path;
+        manual.open=false;
+        showSelection();
+      }
+    } catch (error) {
+      if (browse.isConnected) $("dialog-error").textContent=error.message;
+    }
+  },"folder-picker");
+  const folderIcon=icon("folder-open");
+  folderIcon.classList.add("folder-icon");
+  browse.append(folderIcon,text);
+  path.input.addEventListener("input",showSelection);
+  showSelection();
+  dialog("Открыть или создать проект",[browse,manual],"Открыть",async()=>{
+    if (!path.input.value.trim()) {
+      browse.focus();
+      throw new Error("Выберите папку проекта или введите путь вручную.");
+    }
     const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    const p=await api("/projects",{path:path.input.value.trim(),key:key.input.value.trim()||null,timezone:timeZone});
+    const p=await api("/projects",{path:path.input.value.trim(),timezone:timeZone});
     return async()=>{projects=await api("/projects"); await go(p.id,"tasks");
       if(p.needs_git_init) gitDialog(p);};
   });
@@ -97,37 +137,103 @@ function hashFor(p,view,t="",r="") {
 }
 async function go(p,view,t="",r="") {
   if(graph) await graph.flush();
-  const hash=hashFor(p,view,t,r);
+  const before=new URLSearchParams(location.hash.slice(1));
+  if(before.get("v")==="tasks" && before.get("p")) overviewHashes.set(before.get("p"),before.toString());
+  const hash=view==="tasks" && !t && overviewHashes.has(p) ? overviewHashes.get(p) : hashFor(p,view,t,r);
   if(location.hash.slice(1)!==hash) history.pushState(null,"","#"+hash);
   await render();
 }
-function sidebar(p, view) {
+function sidebar(p, view, tid) {
   const picker=$("project-picker");
   picker.replaceChildren(...projects.map(proj=>new Option(proj.name,proj.id)));
   if(p) picker.value=p.id;
   picker.parentElement.hidden=!p;
   picker.onchange=()=>go(picker.value,"tasks").catch(e=>{picker.value=p.id;notice(e.message);});
-  $("projects").replaceChildren(...projects.map(proj=>btn(proj.name,()=>go(proj.id,"tasks"),"side-btn"+(proj.id===p?.id?" active":""))));
-  $("nav").replaceChildren(...(p?Object.entries(nav).map(([v,label])=>btn(label,()=>go(p.id,v),"nav-btn"+(v===view||(v==="tasks"&&taskTabs[view])?" active":""))):[]));
+  const rail=$("nav");
+  rail.replaceChildren();
+  const commands=[{label:"Открыть или создать проект",action:projectDialog}];
+  function section(label, glyph, action, active) {
+    const button=btn("",action,"rail-button"+(active?" active":""));
+    button.title=label; button.setAttribute("aria-label",label);
+    if(active) button.setAttribute("aria-current","page");
+    button.append(icon(glyph)); rail.append(button);
+    commands.push({label,action});
+  }
+  if(p){
+    section("Командный центр","layers",async()=>{
+      const last=recentTasks.get(p.id) ?? (await api("/projects/"+esc(p.id)+"/tasks")).at(-1)?.id;
+      await go(p.id,last?"graph":"tasks",last);
+    },Boolean(taskViews.has(view) && tid));
+    for(const [key,label] of Object.entries(nav)) {
+      const overlay=tid && taskViews.has(view) && ["analytics","settings"].includes(key);
+      section(label,navIcons[key],overlay?()=>projectTool(p,key):()=>go(p.id,key),view===key || (key==="tasks" && view==="board"));
+    }
+    commands.push({label:"Новая задача",action:()=>taskDialog(p)});
+    commands.push({label:"Доска задач проекта",action:()=>go(p.id,"board")});
+  }
+  commands.push({label:"Сменить тему",action:()=>$("theme").click()});
+  updateCommands(()=>[...commands,...taskCommands()]);
+  $("route-status").textContent=p ? (taskViews.has(view)?"Пульт задачи":nav[view] || "Доска задач")+" / "+p.name : "Рабочее пространство";
+}
+const updateCommands=setupCommands(notice);
+setupTheme();
+setupShortcuts();
+$("close-project-tool").onclick=()=>$("project-tool").close();
+$("project-tool").addEventListener("close",()=>{
+  releaseTool?.(); releaseTool=null; $("project-tool-body").replaceChildren();
+});
+async function projectTool(project,view){
+  if(graph) await graph.flush();
+  const panel=$("project-tool"), body=el("div");
+  $("project-tool-body").replaceChildren(body);
+  panel.setAttribute("aria-label",nav[view]); panel.showModal();
+  try {
+    if(view==="settings") await settingsView(body,project);
+    else {
+      head(body,nav[view],project.name);
+      const {mountMonitor}=await import("./monitor.js");
+      if(!body.isConnected || !panel.open) return;
+      const host=el("div"); body.append(host);
+      releaseTool=mountMonitor(host,{api,projectId:project.id,view});
+    }
+  } catch(error){body.append(el("p",error.message));}
 }
 async function render() {
   const id=++generation;
   if(graph) {try{await graph.flush();}catch(e){if(current) history.replaceState(null,"","#"+current); notice(e.message); return;}}
   if(id!==generation) return;
-  if(typeof cleanup==="function") cleanup(); cleanup=null; graph=null;
+  if($("project-tool").open) $("project-tool").close();
+  if(typeof cleanup==="function") cleanup(); cleanup=null; graph=null; taskCommands=()=>[];
   notice(""); const params=new URLSearchParams(location.hash.slice(1));
   const p=projects.find(x=>x.id===params.get("p")) || projects[0];
-  const view=params.get("v") || "tasks",tid=params.get("t"),rid=params.get("r");
+  const view=params.get("v") || "tasks", tid=params.get("t");
+  const rid=params.get("r");
   current=hashFor(p?.id,view,tid,rid);
-  sidebar(p,view); const root=el("div");
+  sidebar(p,view,tid); const root=el("div");
   $("content").replaceChildren(root);
   try{
-    if(!p) {head(root,"Рабочее пространство");
-      empty(root,"Откройте первый проект","Выберите каталог с кодом или укажите путь для нового проекта.",btn("Открыть проект",projectDialog,"primary")); return;}
+    if(!p) {
+      const welcome=el("section",undefined,"welcome"),intro=el("div");
+      intro.append(el("h1","Рабочее пространство"),
+        el("p","Откройте папку проекта, чтобы создать задачу и настроить её фазы."));
+      const open=btn("Открыть проект",projectDialog,"primary welcome-actions"); open.prepend(icon("folder-open"));
+      welcome.append(intro,open); root.append(welcome);
+      const [{mountGraph},presets]=await Promise.all([import("./graph.js"),api("/presets")]);
+      if(id!==generation) return;
+      const canvas=el("section"); root.append(canvas);
+      graph=mountGraph(canvas,{config:presets.standard,api,preview:true});
+      cleanup=graph.destroy;
+      return;
+    }
     if(view==="settings"){ await settingsView(root,p); return; }
-    if(view==="tasks" || (!tid && taskTabs[view])) { await taskList(root,p); return;}
+    if(view==="tasks" || (!tid && taskViews.has(view))) {
+      const release=await taskList(root,p);
+      if(id===generation) cleanup=release; else release();
+      return;
+    }
     if(view==="board"||view==="analytics"){
-      head(root,nav[view],p.name);
+      if(view==="board") root.append(btn("← В задачи",()=>go(p.id,"tasks")));
+      head(root,nav[view] || "Доска задач",p.name);
       const {mountMonitor}=await import("./monitor.js");
       if(id!==generation) return;
       const boardBody=el("div"); root.append(boardBody);
@@ -137,53 +243,34 @@ async function render() {
     const task=await api("/tasks/"+esc(tid));
     if(id!==generation) return;
     if(task.project_id!==p.id) throw new Error("Задача относится к другому проекту.");
-    root.append(el("div",p.name+" / "+task.id,"eyebrow"));
+    recentTasks.set(p.id,task.id);
+    const crumb=el("nav",undefined,"breadcrumb"), back=btn("← Все задачи",()=>go(p.id,"tasks",overviewHashes.has(p.id)?"":tid));
+    crumb.setAttribute("aria-label","Путь к задаче");
+    crumb.append(back,el("span","/"),el("span",p.path)); root.append(crumb,el("div",task.id,"task-id"));
     const firstLine=task.prompt.split("\n")[0];
     head(root, firstLine.length>100?firstLine.slice(0,100)+"…":firstLine);
-    const details=el("details");details.append(el("summary","Постановка задачи"),el("p",task.prompt));root.append(details);
-    const tabs=el("nav",undefined,"tabs");tabs.setAttribute("aria-label","Разделы задачи");
-    for(const [v,label] of Object.entries(taskTabs)) tabs.append(btn(label,()=>go(p.id,v,tid),v===view?"active":""));
-    root.append(tabs);
-    const body=el("div");root.append(body);
-    if(view==="graph"){
-      const [{mountGraph},config,models]=await Promise.all([import("./graph.js"),api("/tasks/"+esc(tid)+"/config"),api("/models")]);
-      if(id!==generation)return;
-      const controls=el("div",undefined,"actions launch");
-      controls.append(btn("Запустить задачу",()=>launchDialog(p,task),"primary")); tabs.before(controls);
-      graph=mountGraph(body,{task,config,api,projectId:p.id,run:null,models,onSave:()=>{}});
-    } else {
-      let run=null;
-      if(view==="monitor"){
-        const runs=await api("/tasks/"+esc(tid)+"/runs");
-        if(!runs.length){empty(body,"Запусков пока нет","Настройте фазы в конструкторе и запустите задачу.",btn("В конструктор",()=>go(p.id,"graph",tid)));return;}
-        const picker=field("История запусков","select",{items:runs.map(x=>[x.run_id,[x.created_at,x.run_id].filter(Boolean).join(" · ")])});
-        picker.input.value=runs.some(x=>x.run_id===rid)?rid:runs[0].run_id;
-        picker.input.onchange=()=>go(p.id,"monitor",tid,picker.input.value).catch(e=>notice(e.message));
-        body.before(picker.wrap);run=await api("/runs/"+esc(picker.input.value));
-      }
-      const {mountMonitor}=await import("./monitor.js");
-      if(id!==generation)return;
-      const release=await mountMonitor(body,{api,projectId:p.id,task,run,view,onTask:(t,projectId)=>go(projectId||p.id,"monitor",t),onChange:()=>{}});
-      if(id===generation) cleanup=release; else if(typeof release==="function") release();
+    if(task.prompt!==firstLine || firstLine.length>100){
+      const details=el("details");details.append(el("summary","Постановка задачи"),el("p",task.prompt));root.append(details);
     }
+    const {mountCommandCenter}=await import("./command-center.js");
+    if(id!==generation) return;
+    const release=await mountCommandCenter(root,{
+      project:p,task,view,runId:rid,api,el,btn,field,notice,
+      live:()=>id===generation && root.isConnected,
+      selectRun:run=>go(p.id,"graph",tid,run),
+      launch:()=>launchDialog(p,task),
+      setGraph:editor=>{if(id===generation) graph=editor;},
+      setCommands:commands=>{if(id===generation) taskCommands=commands;},
+    });
+    if(id===generation) cleanup=release; else release?.();
   }catch(e){if(id===generation){notice(e.message); root.append(btn("Повторить загрузку",render));}}
 }
 async function taskList(root,p){
-  const tasks=await api("/projects/"+esc(p.id)+"/tasks");
-  head(root,"Задачи",p.path,btn("Новая задача",()=>taskDialog(p),"primary"));
-  if(!p.available) root.append(el("p","Папка проекта недоступна. Восстановите её по указанному пути, чтобы запускать задачи.","path-warning"));
-  else if(p.git_error) root.append(el("p","Ошибка чтения Git: "+p.git_error,"path-warning"));
-  if(!tasks.length){empty(root,"В проекте ещё нет задач","Создайте задачу с постановкой, затем выберите фазы и условия проверки.");return;}
-  const search=el("input",undefined,"search"); search.type="search";search.placeholder="Поиск по ID или постановке";search.setAttribute("aria-label",search.placeholder);
-  const items=el("div",undefined,"items"); root.append(search,items);
-  const filter=()=>{
-    items.replaceChildren();
-    for(const t of tasks.filter(x=>(x.id+" "+x.prompt).toLocaleLowerCase().includes(search.value.toLocaleLowerCase()))){
-      const b=btn("",()=>go(p.id,"graph",t.id),"item"); b.append(el("small",t.id),el("strong",t.prompt.slice(0,180))); items.append(b);
-    }
-    if(!items.children.length)items.append(el("p","Совпадений нет.","muted"));
-  };
-  search.oninput=filter;filter();
+  const {mountProjectWorkspace}=await import("./project-workspace.js");
+  if(!location.hash && root.isConnected) history.replaceState(null,"","#"+hashFor(p.id,"tasks"));
+  return mountProjectWorkspace(root,p,{el,btn,api,dialog,field,openBoard:()=>go(p.id,"board"),openTask:(task,view)=>go(p.id,view,task.id),
+    onSelect:task=>recentTasks.set(p.id,task.id),
+    createTask:()=>taskDialog(p)});
 }
 async function launchDialog(p,t){
   const editor=graph;
@@ -201,7 +288,7 @@ async function launchDialog(p,t){
   dialog("Запуск задачи",nodes,init?"Инициализировать Git и запустить":first?"Создать коммит и запустить":"Запустить",async()=>{
     await editor.flush();
     const res=await api("/tasks/"+esc(t.id)+"/runs",{config:editor.getConfig(),base_branch:branch.input.value||null,merge:merge.input.checked,init_git:init,allow_empty_commit:first});
-    return ()=>go(p.id,"monitor",t.id,res.run_id);
+    return ()=>go(p.id,"graph",t.id,res.run_id);
   });
 }
 

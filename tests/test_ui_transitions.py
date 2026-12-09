@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 import test_acceptance_flow as flow
+from test_ui_graph import assert_map_geometry
 
 
 class CorrectionRunner(flow.ScriptedCodex):
@@ -83,6 +84,12 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                 expect(page.locator(".graph-map")).to_contain_text(f"Последний возврат · {return_phase} → Build · S2")
                 expect(page.locator(f".graph-node[data-phase={return_phase.lower()}]")).to_contain_text("↩ Возврат в Build")
                 expect(waiting).to_contain_text("Ожидает решения")
+                assert_map_geometry(page)
+                expect(page.locator(".command-telemetry .metric span")).to_have_text([
+                    "ТОКЕНЫ · ВХОД / ВЫХОД", "АКТИВНЫЕ WORKTREE", "ВРЕМЯ"])
+                prior_engine = config["phases"]["plan"]["settings"]["engine"]
+                config["phases"]["plan"]["settings"].update(engine="openspec", decomposition_mode="manual")
+                client.request(route + "/config", {"config": config})
                 client.request(prompts, {**first_instruction, "text": "Вторая версия плана"})
                 page.reload()
                 verdict = "Pass" if return_phase == "Verify" else "Reject"
@@ -90,7 +97,14 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                 expect(page.get_by_text(recommendation, exact=True)).to_have_count(1)
                 assert runner.advisory_models == ["acceptance-judge"]
                 expect(page.locator(".graph-map")).to_contain_text(f"Последний возврат · {return_phase} → Build · S2")
-                page.locator(".graph-node[data-phase=plan]").click()
+                page.get_by_role("button", name="Развернуть шаги").click()
+                assert_map_geometry(page)
+                historical_plan = page.locator(".graph-node[data-phase=plan]")
+                expect(historical_plan.get_by_label("Движок SDD")).to_have_value(prior_engine)
+                expect(historical_plan.get_by_label("Декомпозиция")).to_have_value("existing")
+                expect(historical_plan.get_by_label("Движок SDD")).to_be_disabled()
+                expect(page.get_by_role("button", name="Commit · автокоммит")).to_be_disabled()
+                page.locator(".graph-node[data-phase=plan]").locator(".phase-title").click()
                 historical = page.get_by_label("Промпт исполнителя")
                 expect(historical).to_be_disabled()
                 expect(historical).to_have_value(first_instruction["text"])
@@ -104,7 +118,7 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                     expect(waiting).to_have_attribute("data-state", "waiting", timeout=15000)
                 page.get_by_label("Действие", exact=True).select_option("accept")
                 page.get_by_role("button", name="Подтвердить решение").click()
-                expect(waiting).to_have_attribute("data-state", "on", timeout=15000)
+                expect(waiting).to_have_attribute("data-state", "past", timeout=15000)
                 assert runner.builds == ["first", "second", "second", "second"]
                 assert runner.advisory_models == ["acceptance-judge"] * (2 if return_phase == "Verify" else 1)
             finally:

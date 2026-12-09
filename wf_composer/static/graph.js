@@ -63,12 +63,12 @@ function inputFor(parent, object, key, title, options, changed) {
     input.value = value ?? "";
   }
   input.addEventListener(input.tagName === "SELECT" || input.type === "checkbox" ? "change" : "input", () => {
-    if (input.type === "number" && (input.value === "" || !Number.isFinite(input.valueAsNumber))) {
-      input.setCustomValidity("Введите число");
+    input.setCustomValidity("");
+    if (!input.validity.valid || (input.type === "number" && input.value === "")) {
+      if (input.type === "number" && input.value === "") input.setCustomValidity("Введите число");
       changed(false);
       return;
     }
-    input.setCustomValidity("");
     object[key] = input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value || (options?.nullable ? null : "");
     changed(true);
   });
@@ -79,7 +79,7 @@ const labels = {
   depth: "Глубина брифинга", respondent: "Кто отвечает", code_research: "Исследовать код проекта",
   use_glossary: "Сверяться с глоссарием", use_kb: "Использовать базу знаний",
   enrichment: "Обогащение контекста", mermaid: "Создавать диаграммы Mermaid",
-  engine: "Движок планирования", auto_slice: "Предлагать декомпозицию на эпики и стори",
+  engine: "Движок SDD", decomposition_mode: "Декомпозиция",
   cfg: "Строить карту ветвлений (CFG)", browser_tool: "Доступ к браузеру",
   max_corrections: "Лимит исправлений Build", post_code: "Создавать тесты после реализации",
   language: "Язык команд проекта", checks: "Команды проверки", trigger: "Когда проводить ревью",
@@ -94,6 +94,7 @@ const choices = {
   respondent: {human: "Человек", ai_panel: "AI-консилиум"},
   enrichment: {auto: "Автоматически", human_edit: "Черновик с правкой человеком"},
   engine: {"plan.md": "plan.md", bmad: "BMAD", openspec: "OpenSpec", speckit: "SpecKit", superpowers: "Superpowers"},
+  decomposition_mode: {existing: "Готовая иерархия или задача целиком", manual: "Вручную · подтвердить эпики и стори", auto: "Автоматически · предложить разбиение"},
   trigger: {immediate: "После реализации", pre_commit: "Перед коммитом", manual: "Вручную"},
   threshold_verdict: {pass: "Продолжить", reject: "Вернуть на исправление"},
   condition: {always: "Всегда", any_trigger: "При срабатывании условия"},
@@ -106,6 +107,35 @@ const lists = {
   checks: {test: "Тесты", lint: "Линтер", mutation: "Мутационные тесты", sast: "SAST", dast: "DAST", complexity: "Метрики сложности", coverage: "Покрытие"},
 };
 const presetNames = {fast: "Лёгкий · Fast Track", standard: "Средний · Standard SDD", deep: "Сложный · Deep Engineering"};
+const decompositionMode = settings => settings.decomposition_mode ?? (settings.auto_slice ? "auto" : "existing");
+const cardOptions = {
+  enrich: [["code_research", "Исследование кода"], ["use_glossary", "Глоссарий"], ["use_kb", "База знаний"]],
+  architect: [["mermaid", "Диаграммы Mermaid"], ["use_kb", "База знаний"]],
+  test_first: [["cfg", "Карта ветвлений"]],
+  build: [["browser_tool", "Доступ к браузеру"]],
+  verify: [["post_code", "Тесты после реализации"]],
+  review: [["adversarial", "Перепроверка Adversarial"]],
+};
+const shortStepLabels = {
+  adversarial:"Adversarial", "roles-test_completeness":"Полнота тестов", "roles-architecture_compliance":"Архитектура",
+  "checks-mutation":"Мутации", "checks-complexity":"Сложность", post_code:"Пост-тесты",
+};
+
+function phaseSteps(id, settings) {
+  const steps = (cardOptions[id] || []).map(([key, label]) => ({
+    key, label, enabled: settings[key], toggle() { settings[key] = !settings[key]; },
+  }));
+  const listKey = {verify: "checks", review: "roles", approve: "triggers"}[id];
+  if (listKey && (id !== "approve" || settings.condition === "any_trigger")) {
+    for (const [value, label] of Object.entries(lists[listKey])) {
+      steps.push({key: listKey + "-" + value, label, enabled: settings[listKey].includes(value), toggle() {
+        settings[listKey] = settings[listKey].includes(value) ?
+          settings[listKey].filter(item => item !== value) : [...settings[listKey], value];
+      }});
+    }
+  }
+  return steps;
+}
 
 function listField(parent, object, key, title, source, onChange) {
   const box = group(title);
@@ -134,12 +164,15 @@ function modelChoices(models) {
   return result;
 }
 
-export function mountGraph(container, {task, config, api, onSave, projectId, run = null, models = []}) {
+export function mountGraph(container, {task, config, api, onSave, projectId, run = null, models = [], preview = false,
+  storiesPanel = null, inspectorHost = null, presetHost = null, onInspect = null, onEditHierarchy = null}) {
   let draft = clone(config);
   let currentRun = run;
   let returned = null;
   const repeated = new Set();
-  const readOnly = Boolean(run);
+  const passed = new Map();
+  const pendingRework = new Map();
+  const readOnly = preview || Boolean(run);
   const taskId = typeof task === "string" ? task : task?.id;
   const path = "/tasks/" + idPath(taskId) + "/config";
   const projectPath = "/projects/" + idPath(projectId ?? task?.project_id);
@@ -151,34 +184,136 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   let saving = null;
   let timer;
   let routerRevision = 0;
-  let snapshotPrompts = null;
+  let snapshotPrompts = run?.prompts ?? run?.prompt_snapshot ?? null;
   let promptError = "";
   let pendingPrompts = new Map();
   let activeCatalog = modelChoices(models);
   const editor = el("section", null, "graph-editor");
+  editor.dataset.mode = run ? "run" : preview ? "preview" : "edit";
   const toolbar = el("div", null, "graph-toolbar");
   const saveStatus = el("span", null, "graph-note");
   saveStatus.setAttribute("role", "status");
   const error = el("div");
   error.setAttribute("role", "alert");
-  const layout = el("div", null, "graph-layout");
+  const layout = el("div", null, storiesPanel ? "graph-layout has-stories" : "graph-layout");
   const map = el("section", null, "graph-map");
   map.setAttribute("aria-label", "Карта фаз");
   const inspector = el("section", null, "graph-inspector");
   const extra = el("details", null, "graph-extra");
   const tools = el("details", null, "graph-extra");
-  const list = el("ol");
+  const list = el("div", null, "pipeline-viewport");
+  const pipeline = el("div", null, "pipeline-content");
+  const svg = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+  const links = svg("svg"), defs = svg("defs"), arrow = svg("marker"), tip = svg("path");
+  const arrowId = "phase-arrow-" + crypto.randomUUID();
+  arrow.id = arrowId;
+  for (const [key, value] of Object.entries({viewBox:"0 0 6 6", refX:6, refY:3,
+    markerWidth:6, markerHeight:6, orient:"auto", markerUnits:"userSpaceOnUse"})) arrow.setAttribute(key, value);
+  tip.setAttribute("d", "M0 0 L6 3 L0 6 Z");
+  arrow.append(tip); defs.append(arrow);
+  links.classList.add("graph-links");
+  links.setAttribute("aria-hidden", "true");
+  links.setAttribute("preserveAspectRatio", "none");
+  let linkFrame = 0;
+  function updateLinks() {
+    linkFrame = 0;
+    const box = links.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    links.setAttribute("viewBox", [0, 0, box.width, box.height].join(" "));
+    const nodes = [...pipeline.querySelectorAll(".graph-node,.graph-delivery")];
+    const paths = [];
+    for (let i = 1; i < nodes.length; i++) {
+      const from = nodes[i-1].getBoundingClientRect(), to = nodes[i].getBoundingClientRect();
+      const sameRow = Math.min(from.bottom, to.bottom) > Math.max(from.top, to.top);
+      const startX = (sameRow ? from.right : from.left + from.width / 2) - box.left;
+      const endX = (sameRow ? to.left : to.left + to.width / 2) - box.left;
+      const startY = (sameRow ? from.top + from.height / 2 : from.bottom) - box.top;
+      const endY = (sameRow ? to.top + to.height / 2 : to.top) - box.top;
+      const midY = (startY + endY) / 2;
+      const path = svg("path");
+      let route = `M ${startX} ${startY}`;
+      if (sameRow) route += ` L ${endX} ${endY}`;
+      else if (nodes[i-1].closest("ol") !== nodes[i].closest("ol")) {
+        route += ` V ${startY + 5 * zoom} H ${box.width - 2 * zoom} V ${endY - 5 * zoom} H ${endX} V ${endY}`;
+      } else route += ` V ${midY} H ${endX} V ${endY}`;
+      path.setAttribute("d", route);
+      path.setAttribute("marker-end", "url(#" + arrowId + ")");
+      path.classList.toggle("skipped", nodes[i].dataset.state === "off");
+      paths.push(path);
+    }
+    links.replaceChildren(defs, ...paths);
+  }
+  function queueLinks() {
+    if (!linkFrame) linkFrame = requestAnimationFrame(updateLinks);
+  }
+  const layoutObserver = new ResizeObserver(queueLinks);
+  layoutObserver.observe(pipeline);
+  const contextRow = el("div", null, "graph-context-row");
+  const contextTier = el("ol", null, "context-tier");
+  const storyFlow = el("div", null, "fanout-info");
+  const flowTitle = el("strong");
+  const flowDetail = el("small");
+  const flowIcon = el("span", "⑂", "flow-icon");
+  flowIcon.setAttribute("aria-hidden", "true");
+  storyFlow.append(flowIcon, flowTitle, flowDetail);
+  contextRow.append(contextTier);
+  const executionTier = el("ol", null, "execution-tier");
+  executionTier.start = 4;
+  pipeline.append(links, el("h4", "Общий контекст", "tier-label"), contextRow,
+    el("h4", "Исполнение и приёмка", "tier-label"), executionTier);
+  list.append(pipeline);
+  const mapHeading = el("div", null, "graph-heading");
+  const phaseCount = el("span", null, "graph-note");
+  const mapTools = el("div", null, "graph-map-tools");
+  let zoom = 1;
+  let naturalHeight;
+  const resetZoom = button("100%", () => scaleMap(1));
+  resetZoom.setAttribute("aria-label", "Сбросить масштаб карты");
+  resetZoom.title = "Ctrl/⌘ + колесо — масштаб. Нажмите для возврата к 100%.";
+  function scaleMap(next, cursorX = 0, cursorY = 0) {
+    if (next === zoom) return;
+    if (zoom === 1) naturalHeight = list.offsetHeight;
+    const ratio = next / zoom;
+    const anchorX = (list.scrollLeft + cursorX) * ratio - cursorX;
+    const anchorY = (list.scrollTop + cursorY) * ratio - cursorY;
+    zoom = next;
+    pipeline.style.zoom = String(next);
+    pipeline.style.width = next === 1 ? "" : Math.round(next * 100) + "%";
+    list.style.maxHeight = next > 1 ? "min(75vh, " + naturalHeight + "px)" : "";
+    list.scrollTo(anchorX, anchorY);
+    resetZoom.textContent = Math.round(next * 100) + "%";
+    queueLinks();
+  }
+  list.addEventListener("wheel", event => {
+    if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+    event.preventDefault();
+    const rect = list.getBoundingClientRect();
+    const next = Math.max(.6, Math.min(1.8, Math.round((zoom - Math.sign(event.deltaY) * .1) * 10) / 10));
+    scaleMap(next, event.clientX - rect.left, event.clientY - rect.top);
+  }, {passive:false});
+  mapTools.append(phaseCount, resetZoom);
+  mapHeading.append(el("h3", "Карта фаз"), mapTools);
   const recentTransition = el("p", null, "graph-note");
   recentTransition.hidden = true;
-  map.append(el("h3", "Карта фаз"), recentTransition, list);
-  layout.append(map, inspector);
-  toolbar.append(el("h3", readOnly ? "Граф запуска" : "Граф задачи"), saveStatus);
-  editor.append(toolbar, error);
-  if (!readOnly) editor.append(tools);
-  editor.append(layout, extra);
+  map.append(mapHeading, list, storyFlow, recentTransition);
+  layout.append(map);
+  if (storiesPanel) layout.append(storiesPanel);
+  (inspectorHost || layout).append(inspector);
+  if (preview) {
+    const presetTitle = presetNames[draft.preset_name]?.split(" · ").at(-1) ?? draft.preset_name;
+    toolbar.append(el("h2", "Предпросмотр · " + presetTitle));
+    editor.append(toolbar);
+  } else {
+    toolbar.append(saveStatus);
+    mapTools.prepend(toolbar);
+  }
+  const settingsBar = el("div", null, "graph-settings-bar");
+  settingsBar.append(extra);
+  if (!readOnly) settingsBar.append(tools);
+  editor.append(error, layout, settingsBar);
   container.replaceChildren(editor);
 
-  const invalidField = () => editor.querySelector(".graph-inspector :is(input,textarea):invalid");
+  const invalidField = () => list.querySelector(":is(input,textarea):invalid") || inspector.querySelector(":is(input,textarea):invalid");
   const valid = () => !invalidField();
   function beforeUnload(event) {
     event.preventDefault();
@@ -196,7 +331,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     clearTimeout(timer);
     if (readOnly) return;
     if (!valid()) {
-      error.textContent = "Исправьте значение в инспекторе.";
+      error.textContent = "Исправьте значение в настройках фазы.";
       invalidField()?.reportValidity();
       throw Error(error.textContent);
     }
@@ -211,6 +346,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
           snapshotPrompts[record.phase] ??= {};
           snapshotPrompts[record.phase][record.role] = saved;
           if (pendingPrompts.get(key) === record) pendingPrompts.delete(key);
+          syncPrompts(record.phase);
         }
         const saved = await api(path, {config: submitted});
         written = version;
@@ -228,74 +364,297 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     } finally { saving = null; }
   }
 
+  function selectPhase(id, inspect = true) {
+    if (!PHASES.some(([key]) => key === id)) return;
+    if (!valid()) { invalidField()?.reportValidity(); return; }
+    selected = id;
+    drawMap();
+    drawInspector();
+    if (!inspect) return;
+    onInspect?.(id);
+    if (inspectorHost || window.matchMedia("(max-width: 850px)").matches || inspector.getBoundingClientRect().top > window.innerHeight - 100) {
+      inspector.tabIndex = -1;
+      inspector.focus({preventScroll:true});
+      inspector.scrollIntoView({block:"start"});
+    }
+  }
+  function editCard(id, edit) {
+    if (readOnly) return;
+    if (!valid()) { invalidField()?.reportValidity(); return; }
+    selected = id;
+    edit();
+    changed();
+    drawInspector();
+  }
+  function cycleGate(id) {
+    const gate = draft.phases[id].gate;
+    const modes = Object.keys(GATES);
+    editCard(id, () => {
+      gate.mode = modes[(modes.indexOf(gate.mode) + 1) % modes.length];
+      if (["agent", "hybrid"].includes(gate.mode) && !gate.reviewers.length) gate.reviewers = ["judge"];
+    });
+  }
+  function isPassed(id) {
+    const finished = passed.get(id);
+    if (!finished?.size || pendingRework.get(id)?.size) return false;
+    if (["enrich", "architect", "plan", "approve"].includes(id)) return finished.has(null);
+    return Boolean(currentRun?.stories?.length) && currentRun.stories.every(story => finished.has(story.id));
+  }
+  function deliveryNode() {
+    const result = currentRun?.delivery;
+    const build = draft.phases.build.enabled, checked = draft.completion.auto_commit;
+    const node = button("", () => {
+      if (readOnly || !build || !valid()) { invalidField()?.reportValidity(); return; }
+      draft.completion.auto_commit = !draft.completion.auto_commit;
+      changed();
+    });
+    node.className = "graph-delivery";
+    node.dataset.focusKey = "delivery";
+    const title = el("strong", "Commit");
+    const state = result?.merged ? "Слито" : result?.commit ? "Коммит " + result.commit.slice(0, 8) :
+      result?.status === "empty" ? "Без изменений" : !build ? "Build выключен" : checked ? "Включён" : "Выключен";
+    const marker = el("span", checked ? "×" : "", "check-mark");
+    marker.setAttribute("aria-hidden","true");
+    node.append(marker, title, el("small", state));
+    node.setAttribute("aria-label", "Commit · автокоммит");
+    node.setAttribute("aria-pressed", String(checked));
+    node.setAttribute("aria-disabled", String(readOnly || !build));
+    node.title = "Автокоммит сохраняет изменения задачи одним коммитом после успешного завершения. Для него нужен Build. Слияние в базовую ветку выбирается при запуске.";
+    node.dataset.state = build && checked ? "on" : "off";
+    return node;
+  }
   function drawMap() {
-    const focus = list.contains(document.activeElement) ? document.activeElement?.dataset.phase : null;
-    list.replaceChildren();
+    const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+    const offsets = [...list.querySelectorAll(".phase-steps")].map(node => node.scrollTop);
+    const openPrompts = new Set([...list.querySelectorAll(".phase-prompts[open]")].map(node => node.dataset.phasePrompts));
+    contextTier.replaceChildren();
+    executionTier.replaceChildren();
     const enabledPhases = PHASES.filter(([id]) => draft.phases[id].enabled && (!dependants.has(id) || draft.phases.build.enabled));
-    for (const [id, title, name] of PHASES) {
+    phaseCount.textContent = "Включено фаз · " + enabledPhases.length + " / " + PHASES.length;
+    const buildEnabled = draft.phases.build.enabled;
+    flowTitle.textContent = buildEnabled ? (draft.phases.plan.enabled ? "Общий план → стори" : "Задача → стори") : "Build выключен";
+    flowDetail.textContent = buildEnabled ? "Стори выполняются последовательно в одном рабочем дереве задачи." :
+      "Фазы Verify, Review и Approve зависят от Build и будут пропущены.";
+    for (const [index, [id, title, name]] of PHASES.entries()) {
       const phase = draft.phases[id];
       const gatedByBuild = dependants.has(id) && !draft.phases.build.enabled;
       const enabled = phase.enabled && !gatedByBuild;
       const current = currentRun?.phase === id && ["running", "waiting"].includes(currentRun.status);
-      const state = current ? currentRun.status : enabled ? "on" : "off";
+      const state = current ? currentRun.status : !enabled ? "off" : isPassed(id) ? "past" : "on";
       const caption = state === "running" ? "Выполняется" : state === "waiting" ? "Ожидает решения" :
-        gatedByBuild ? "Пропуск · Build выключен" : enabled ? "Включена" : "Выключена";
-      const btn = button("", () => {
-        if (!valid()) { invalidField()?.reportValidity(); return; }
-        selected = id;
-        drawMap();
-        drawInspector();
-        if (window.matchMedia("(max-width: 850px)").matches) {
-          inspector.tabIndex = -1;
-          inspector.focus({preventScroll:true});
-          inspector.scrollIntoView({block:"start"});
-        }
-      });
-      btn.className = "graph-node";
+        state === "past" ? "Пройдена" : gatedByBuild ? "Пропуск · Build выключен" : enabled ? "Включена" : "Выключена";
+      const btn = el("article", null, "graph-node");
+      btn.tabIndex = 0;
+      btn.setAttribute("aria-label", title + " · " + name);
       btn.dataset.phase = id;
       btn.dataset.state = state;
-      btn.setAttribute("aria-pressed", String(selected === id));
-      btn.append(el("strong", title + " · " + name), el("small", caption));
-      if (enabled) {
-        if (id === "plan") btn.append(el("small", "Движок · " + (choices.engine[phase.settings.engine] ?? phase.settings.engine)));
-        if (id === "review") {
-          btn.append(el("small", "Чистых раундов подряд · " + phase.settings.clean_runs_required));
-          if (phase.settings.adversarial) btn.append(el("small", "Перепроверка · Adversarial"));
+      btn.dataset.selected = String(selected === id);
+      btn.dataset.focusKey = id;
+      btn.addEventListener("click", event => {
+        if (!event.target.closest("button,input,select,label,summary,details")) selectPhase(id);
+      });
+      const header = el("span", null, "phase-top");
+      if (readOnly) {
+        const indicator = el("span", enabled ? "×" : "", "phase-indicator check-mark");
+        indicator.setAttribute("aria-hidden", "true");
+        header.append(indicator);
+      } else {
+        const toggle = button(enabled ? "×" : "", () => editCard(id, () => { phase.enabled = !phase.enabled; }));
+        toggle.className = "square-switch";
+        toggle.dataset.togglePhase = id;
+        toggle.dataset.focusKey = id + "/toggle";
+        toggle.setAttribute("aria-label", "Включить фазу " + title);
+        toggle.setAttribute("aria-pressed", String(enabled));
+        toggle.disabled = gatedByBuild;
+        header.append(toggle);
+      }
+      const inspect = button(title, () => selectPhase(id));
+      inspect.className = "phase-title";
+      inspect.title = name;
+      inspect.setAttribute("aria-label", "Открыть настройки " + title);
+      inspect.dataset.focusKey = id + "/title";
+      header.append(el("span", String(index + 1).padStart(2, "0"), "phase-number"), inspect);
+      const model = readOnly ? el("small", phase.model || "env", "model-badge") : el("select", null, "model-badge");
+      if (!readOnly) {
+        for (const [slug, label] of Object.entries(activeCatalog)) model.append(option(slug, slug ? label : "env"));
+        if (phase.model && !Object.hasOwn(activeCatalog, phase.model)) model.append(option(phase.model, phase.model));
+        model.value = phase.model ?? "";
+        model.disabled = !enabled;
+        model.dataset.focusKey = id + "/model";
+        model.setAttribute("aria-label", "Модель фазы " + title);
+        model.onchange = () => editCard(id, () => { phase.model = model.value || null; });
+      }
+      model.title = phase.model ? "Модель исполнителя · " + phase.model : "Модель окружения";
+      header.append(model);
+      const steps = el("div", null, "phase-steps");
+      steps.append(el("span", name, "phase-name"));
+      if (id === "plan" && currentRun) {
+        const mode = decompositionMode(phase.settings);
+        steps.append(el("small", "SDD · " + (choices.engine[phase.settings.engine] ?? phase.settings.engine) +
+          " · " + choices.decomposition_mode[mode], "phase-overview"));
+      }
+      for (const step of phaseSteps(id, phase.settings)) {
+        const row = button("", () => editCard(id, step.toggle));
+        row.className = "phase-option";
+        row.dataset.focusKey = id + "/" + step.key;
+        row.disabled = readOnly || !enabled;
+        const marker = el("span", step.enabled ? "×" : "");
+        marker.setAttribute("aria-hidden", "true");
+        row.setAttribute("aria-label", title + " · " + step.label);
+        row.setAttribute("aria-pressed", String(step.enabled));
+        row.title = step.label;
+        row.append(marker, shortStepLabels[step.key] || step.label);
+        steps.append(row);
+      }
+      const fields = el("fieldset", null, "card-fields");
+      fields.disabled = readOnly || !enabled;
+      const cardChanged = (ok = true, rebuild = false) => {
+        if (ok) selected = id;
+        changed(ok, rebuild);
+        if (ok && !rebuild) {
+          for (const card of list.querySelectorAll(".graph-node")) card.dataset.selected = String(card.dataset.phase === id);
+          for (const count of list.querySelectorAll("[data-limit]")) {
+            count.textContent = count.dataset.limit === "build-corrections" ?
+              draft.phases.build.settings.max_corrections : draft.phases[count.dataset.limit].gate.max_retries;
+          }
         }
+        if (ok && valid()) drawInspector();
+      };
+      renderSettings(fields, id, true, cardChanged);
+      if (phase.gate.mode !== "off") {
+        const gateFields = group("Проверка результата");
+        renderGate(gateFields, id, true, cardChanged);
+        if (gateFields.children.length > 1) fields.append(gateFields);
+      }
+      steps.append(fields);
+      for (const [i, input] of fields.querySelectorAll("input,select,button").entries()) {
+        input.dataset.focusKey = id + "/field/" + (input.getAttribute("aria-label") || i);
+      }
+      if (!preview) {
+        const details = el("details", null, "phase-prompts");
+        const summary = el("summary", "Инструкции");
+        summary.dataset.focusKey = id + "/instructions";
+        details.dataset.phasePrompts = id;
+        details.append(summary);
+        const showPrompts = () => {
+          if (!details.open) { details.querySelector("fieldset")?.remove(); return; }
+          if (details.querySelector("fieldset")) return;
+          const inputs = el("fieldset", null, "card-fields");
+          inputs.disabled = readOnly;
+          const participants = new Set(id === "review" ? phase.settings.roles : []);
+          if (id === "review" && phase.settings.adversarial) participants.add("adversarial");
+          const judges = ["agent", "hybrid"].includes(phase.gate.mode);
+          if (judges) for (const role of phase.gate.reviewers) participants.add(role);
+          promptField(inputs, id, "executor");
+          if (judges || id === "review") promptField(inputs, id, "reviewer");
+          for (const role of participants) promptField(inputs, id, "reviewer:" + role);
+          details.append(inputs);
+        };
+        details.open = openPrompts.has(id);
+        showPrompts();
+        details.ontoggle = showPrompts;
+        steps.append(details);
+      }
+      if (enabled) {
         const gate = phase.gate;
         const judges = ["agent", "hybrid"].includes(gate.mode) ? " · " + gate.reviewers.join(", ") : "";
         if (id === "approve") {
-          if (judges) btn.append(el("small", "Рекомендации" + judges));
-          btn.append(el("small", "Общее решение человека · " + choices.condition[phase.settings.condition]));
+          if (judges) steps.append(el("small", "Рекомендации" + judges));
+          steps.append(el("small", "Общее решение человека · " + choices.condition[phase.settings.condition]));
         } else {
-          btn.append(el("small", GATES[gate.mode] + judges));
-          if (gate.mode !== "off") btn.append(el("small", "↺ " + title + " · лимит " + gate.max_retries));
+          if (judges) steps.append(el("small", GATES[gate.mode] + judges));
+          if (gate.mode !== "off") {
+            const note = el("small", "↺ " + title + " · лимит "), count = el("span", gate.max_retries);
+            count.dataset.limit = id;
+            note.append(count); steps.append(note);
+          }
         }
-        if (["verify", "review"].includes(id)) btn.append(el("small", "↳ Build · лимит " + draft.phases.build.settings.max_corrections));
+        if (["verify", "review"].includes(id)) {
+          const note = el("small", "↳ Build · лимит "), count = el("span", draft.phases.build.settings.max_corrections);
+          count.dataset.limit = "build-corrections";
+          note.append(count); steps.append(note);
+        }
       }
-      if (repeated.has(id)) btn.append(el("small", "↺ Повтор фазы в этом запуске", "graph-actual-repeat"));
+      if (repeated.has(id)) steps.append(el("small", "↺ Повтор фазы в этом запуске", "graph-actual-repeat"));
       if (returned?.from[0] === id) {
-        btn.append(el("small", "↩ Возврат в " + returned.to[1], "graph-actual-return"));
+        steps.append(el("small", "↩ Возврат в " + returned.to[1], "graph-actual-return"));
       }
+      const footer = el("span", null, "phase-bottom");
+      const gateBadge = button(phase.gate.mode.toUpperCase(), () => cycleGate(id));
+      gateBadge.className = "gate gate-" + phase.gate.mode;
+      gateBadge.title = (id === "approve" ? APPROVE_GATES : GATES)[phase.gate.mode];
+      gateBadge.setAttribute("aria-label", "Гейт " + title + " · " + phase.gate.mode);
+      gateBadge.disabled = readOnly || !enabled;
+      gateBadge.dataset.focusKey = id + "/gate";
+      footer.append(gateBadge, el("small", caption));
+      btn.append(header, steps, footer);
       const li = el("li");
       li.append(btn);
       if (!enabled) li.className = "graph-skipped";
-      const index = enabledPhases.findIndex(([phaseId]) => phaseId === id);
-      const next = index >= 0 ? enabledPhases[index + 1] : null;
-      if (next && PHASES.indexOf(next) > PHASES.findIndex(([phaseId]) => phaseId === id) + 1) {
-        li.append(el("small", "↓ Далее · " + next[1], "graph-bypass"));
+      const enabledIndex = enabledPhases.findIndex(([phaseId]) => phaseId === id);
+      const next = enabledIndex >= 0 ? enabledPhases[enabledIndex + 1] : null;
+      if (next && PHASES.indexOf(next) > index + 1) {
+        steps.append(el("small", "↳ " + title + " → " + next[1], "graph-bypass"));
       }
-      list.append(li);
-      if (focus === id) btn.focus({preventScroll:true});
+      (index < 3 ? contextTier : executionTier).append(li);
+    }
+    const delivery = el("li", null, "graph-merge");
+    delivery.append(deliveryNode());
+    executionTier.append(delivery);
+    list.querySelectorAll(".phase-steps").forEach((node, index) => { node.scrollTop = offsets[index] || 0; });
+    if (focusKey) list.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]')?.focus({preventScroll:true});
+    queueLinks();
+  }
+  function handleMapKey(event) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest("input,textarea,select,[contenteditable=true]")) return;
+    const zone = event.target === container || event.target === map;
+    const card = zone ? list.querySelector('.graph-node[data-selected="true"]') : event.target.closest(".graph-node");
+    if (!card) return;
+    const key = event.key.toLowerCase();
+    const id = card.dataset.phase;
+    if (["h","l","arrowleft","arrowright"].includes(key)) {
+      event.preventDefault();
+      const delta = key === "h" || key === "arrowleft" ? -1 : 1;
+      const idx = PHASES.findIndex(([phase]) => phase === id);
+      const next = PHASES[Math.max(0, Math.min(PHASES.length - 1, idx + delta))][0];
+      selectPhase(next, false);
+      list.querySelector('[data-phase="' + next + '"]').focus();
+    } else if (["j","k","arrowup","arrowdown"].includes(key)) {
+      event.preventDefault();
+      const options = Array.from(card.querySelectorAll(".phase-option:enabled"));
+      const index = options.indexOf(event.target);
+      const delta = key === "j" || key === "arrowdown" ? 1 : -1;
+      const next = Math.max(-1, Math.min(options.length - 1, index + delta));
+      (options[next] || card).focus();
+    } else if (key === "g") {
+      event.preventDefault();
+      card.querySelector(".gate:enabled")?.click();
+    } else if (key === " " && (zone || event.target === card)) {
+      event.preventDefault();
+      card.querySelector(".square-switch:enabled")?.click();
+    } else if (key === "enter" && (zone || event.target === card)) {
+      event.preventDefault();
+      selectPhase(id);
     }
   }
-  function changed(ok = true) {
-    if (ok) { schedule(); drawMap(); }
+  container.addEventListener("keydown", handleMapKey);
+  function changed(ok = true, rebuild = true) {
+    if (ok) {
+      draft.preset_name = "custom";
+      activeSource = "";
+      if (quick) quick.value = "";
+      schedule();
+      if (rebuild) drawMap();
+    }
     else { clearTimeout(timer); saveStatus.textContent = "Нужно исправление"; }
   }
-  function renderSettings(parent, object) {
+  function renderSettings(parent, id, compact, update) {
+    const phase = draft.phases[id], object = phase.settings;
     for (const [key, value] of Object.entries(object)) {
-      const onChange = key === "roles" || key === "adversarial" ? () => { changed(); drawInspector(); } : changed;
+      if (key === "auto_slice" || key === "decomposition_mode") continue;
+      if (key === "triggers" && object.condition !== "any_trigger") continue;
+      if (compact && (Array.isArray(value) || typeof value === "boolean")) continue;
+      const onChange = ok => update(ok, ["roles","adversarial","condition"].includes(key));
       if (Array.isArray(value)) {
         listField(parent, object, key, labels[key] ?? key, lists[key], onChange);
       } else if (key === "thresholds") {
@@ -308,77 +667,127 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
           if (k === "duplication") input.max = "100";
           input.addEventListener("input", () => {
             if (input.validity.valid) value[k] = input.value === "" ? null : input.valueAsNumber;
-            changed(input.validity.valid);
+            update(input.validity.valid);
           });
           field(box, labels[k] ?? k, input);
         }
         parent.append(box);
       } else {
         const input = inputFor(parent, object, key, labels[key] ?? key, {choices: choices[key]}, onChange);
+        if (key === "language") input.required = true;
         if (typeof value === "number") {
           input.min = key === "clean_runs_required" ? "1" : "0";
           input.step = "1";
         }
       }
     }
+    if (id === "plan") {
+      const mode = decompositionMode(object);
+      const select = el("select");
+      for (const [key, label] of Object.entries(choices.decomposition_mode)) select.append(option(key, label));
+      select.value = mode;
+      select.onchange = () => {
+        object.decomposition_mode = select.value;
+        object.auto_slice = select.value === "auto";
+        update(true, true);
+      };
+      field(parent, labels.decomposition_mode, select);
+      if (mode === "manual" && onEditHierarchy && !readOnly) {
+        parent.append(button("Открыть эпики и стори", onEditHierarchy));
+      }
+    }
+    if (id === "review") {
+      const participants = [...object.roles];
+      if (object.adversarial) participants.push("adversarial");
+      for (const role of participants) reviewerModel(parent, phase.gate, role, update);
+    }
   }
   function reviewerName(role) {
     if (Object.hasOwn(lists.reviewers, role)) return lists.reviewers[role];
     return role === "adversarial" ? "Adversarial" : role;
   }
-  function reviewerModel(parent, gate, role) {
+  function reviewerModel(parent, gate, role, update) {
     gate.reviewer_models ??= {};
     if (role in gate.reviewer_models && !Object.hasOwn(gate.reviewer_models, role)) {
       Object.defineProperty(gate.reviewer_models, role, {value: null, writable: true, enumerable: true});
     }
     inputFor(parent, gate.reviewer_models, role, "Модель · " + reviewerName(role),
-      {choices:{...activeCatalog, "":"Наследовать общую модель"}, nullable:true}, changed);
+      {choices:{...activeCatalog, "":"Наследовать общую модель"}, nullable:true}, update);
   }
-  function promptField(parent, role) {
-    const currentPhase = selected;
+  function promptField(parent, phase, role) {
+    if (preview) return;
+    const box = el("div", null, "prompt-record");
+    box.dataset.promptPhase = phase;
+    box.dataset.promptRole = role;
+    parent.append(box);
+    renderPrompt(box);
+  }
+  function syncPrompts(phase, edited = null) {
+    for (const host of [map, inspector]) {
+      for (const box of host.querySelectorAll('[data-prompt-phase="' + phase + '"]')) {
+        const input = box.querySelector("textarea");
+        if (!input) continue;
+        const role = box.dataset.promptRole;
+        const record = snapshotPrompts?.[phase]?.[role];
+        const sameRole = edited && edited.closest(".prompt-record").dataset.promptRole === role;
+        if (input !== edited && (sameRole || input !== document.activeElement)) {
+          input.value = sameRole ? edited.value : pendingPrompts.get(phase + "/" + role)?.text ?? record?.text ?? "";
+        }
+        promptInfo(box, phase, role, record);
+      }
+    }
+  }
+  function promptInfo(box, phase, role, record) {
+    const info = readOnly ? "Инструкция на момент старта" : "Инструкция проекта для следующих запусков";
+    box.querySelector(".prompt-version").textContent = info + (record?.version ? " · версия " + record.version : "");
+    if (role.startsWith("reviewer:") && !record) {
+      box.querySelector("textarea").placeholder = pendingPrompts.get(phase + "/reviewer")?.text ||
+        snapshotPrompts?.[phase]?.reviewer?.text || "Общий промпт ревьюера";
+    }
+  }
+  function renderPrompt(box) {
+    const {promptPhase:phase, promptRole:role} = box.dataset;
     const reviewer = role.startsWith("reviewer:") ? role.slice("reviewer:".length) : null;
     const label = reviewer ? "Промпт · " + (reviewerName(reviewer)) :
       role === "executor" ? "Промпт исполнителя" : "Промпт ревьюера";
-    const key = currentPhase + "/" + role;
-    const record = snapshotPrompts?.[currentPhase]?.[role];
+    const key = phase + "/" + role;
+    const record = snapshotPrompts?.[phase]?.[role];
     if (!snapshotPrompts) {
-      parent.append(el("small", promptError || (readOnly ? "Снимок инструкций недоступен." : "Загрузка инструкций…"), "graph-note"));
+      box.replaceChildren(el("small", promptError || (readOnly ? "Снимок инструкций недоступен." : "Загрузка инструкций…"), "graph-note"));
       return;
     }
+    box.replaceChildren();
     const input = el("textarea");
+    input.dataset.focusKey = "prompt/" + key;
     input.value = pendingPrompts.get(key)?.text ?? record?.text ?? "";
-    if (reviewer && !record) {
-      input.placeholder = pendingPrompts.get(currentPhase + "/reviewer")?.text ||
-        snapshotPrompts[currentPhase]?.reviewer?.text || "Общий промпт ревьюера";
-    }
     const hint = el("small", null, "graph-note");
     hint.setAttribute("role", "status");
     input.addEventListener("input", () => {
       if (input.value.trim()) {
-        pendingPrompts.set(key, {phase: currentPhase, role, text: input.value});
+        pendingPrompts.set(key, {phase, role, text: input.value});
         hint.textContent = "";
       } else {
         pendingPrompts.delete(key);
         hint.textContent = "Пустая версия не сохраняется. При выходе из поля восстановится последняя сохранённая инструкция.";
       }
+      syncPrompts(phase, input);
       schedule();
     });
     input.addEventListener("blur", () => {
-      if (!input.value.trim()) input.value = snapshotPrompts?.[currentPhase]?.[role]?.text ?? "";
+      if (!input.value.trim()) input.value = snapshotPrompts?.[phase]?.[role]?.text ?? "";
       hint.textContent = "";
+      syncPrompts(phase, input);
     });
-    field(parent, label, input);
-    parent.append(hint);
-    parent.append(el("small", readOnly ? "Инструкция на момент старта" :
-      "Инструкция проекта для следующих запусков" + (record ? " · версия " + record.version : ""), "graph-note"));
+    field(box, label, input);
+    box.append(hint, el("small", null, "graph-note prompt-version"));
+    promptInfo(box, phase, role, record);
   }
 
   function drawInspector() {
     const phase = draft.phases[selected];
-    const gate = phase.gate;
     const title = PHASES.find(([id]) => id === selected)[1];
     inspector.replaceChildren(el("h3", title + " · Инспектор"));
-    const back = button("К карте фаз", () => list.querySelector('[aria-pressed="true"]').focus());
+    const back = button("К карте фаз", () => list.querySelector('.graph-node[data-selected="true"]').focus());
     back.className = "graph-back";
     inspector.append(back);
     const tabs = el("div", null, "graph-tabs");
@@ -395,45 +804,59 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     const fields = group(tab === "phase" ? "Исполнение" : "Проверка на выходе");
     fields.disabled = readOnly;
     inspector.append(tabs, fields);
+    const update = (ok = true, rebuildInspector = false) => {
+      changed(ok);
+      if (ok && rebuildInspector) drawInspector();
+    };
     if (tab === "phase") {
       inputFor(fields, phase, "enabled", "Фаза включена", {}, changed);
       inputFor(fields, phase, "model", "Модель исполнителя", {choices:activeCatalog, nullable:true}, changed);
-      renderSettings(fields, phase.settings);
-      promptField(fields, "executor");
+      renderSettings(fields, selected, false, update);
+      promptField(fields, selected, "executor");
       if (selected === "review") {
-        promptField(fields, "reviewer");
+        promptField(fields, selected, "reviewer");
         const participants = [...phase.settings.roles];
         if (phase.settings.adversarial) participants.push("adversarial");
         for (const role of participants) {
-          reviewerModel(fields, gate, role);
-          promptField(fields, "reviewer:" + role);
+          promptField(fields, selected, "reviewer:" + role);
         }
       }
-    } else {
-      inputFor(fields, gate, "mode", "Режим проверки", {choices:selected === "approve" ? APPROVE_GATES : GATES}, () => { changed(); drawInspector(); });
+    } else renderGate(fields, selected, false, update);
+  }
+  function renderGate(fields, id, compact, update) {
+    const gate = draft.phases[id].gate;
+    if (!compact) inputFor(fields, gate, "mode", "Режим проверки", {choices:id === "approve" ? APPROVE_GATES : GATES}, () => {
+      if (["agent", "hybrid"].includes(gate.mode) && !gate.reviewers.length) gate.reviewers = ["judge"];
+      update(true, true);
+    });
+    if (["agent", "hybrid"].includes(gate.mode)) {
+      listField(fields, gate, "reviewers", "Ревьюеры", lists.reviewers, () => update(true, true));
+      inputFor(fields, gate, "model", "Общая модель ревьюеров", {choices:activeCatalog, nullable:true}, update);
+      for (const role of gate.reviewers) {
+        const settings = draft.phases[id].settings;
+        if (compact && id === "review" && (settings.roles.includes(role) || (settings.adversarial && role === "adversarial"))) continue;
+        reviewerModel(fields, gate, role, update);
+      }
+      if (!compact) {
+        promptField(fields, id, "reviewer");
+        for (const role of gate.reviewers) promptField(fields, id, "reviewer:" + role);
+      }
+    }
+    if (id === "approve" && !compact) {
+      fields.append(el("p", "Когда приёмка требуется, человек принимает одно общее решение по всем стори: принять результат или вернуть выбранные стори на доработку.", "graph-note"));
       if (["agent", "hybrid"].includes(gate.mode)) {
-        listField(fields, gate, "reviewers", "Ревьюеры", lists.reviewers, () => { changed(); drawInspector(); });
-        inputFor(fields, gate, "model", "Общая модель ревьюеров", {choices:activeCatalog, nullable:true}, changed);
-        for (const role of gate.reviewers) reviewerModel(fields, gate, role);
-        promptField(fields, "reviewer");
-        for (const role of gate.reviewers) promptField(fields, "reviewer:" + role);
+        fields.append(el("p", "Заключения Pass и Reject — рекомендации. Даже при Reject человек может принять результат.", "graph-note"));
       }
-      if (selected === "approve") {
-        fields.append(el("p", "Когда приёмка требуется, человек принимает одно общее решение по всем стори: принять результат или вернуть выбранные стори на доработку.", "graph-note"));
-        if (["agent", "hybrid"].includes(gate.mode)) {
-          fields.append(el("p", "Заключения Pass и Reject — рекомендации. Даже при Reject человек может принять результат.", "graph-note"));
-        }
-      } else if (selected === "architect" && gate.mode === "hybrid") {
-        inputFor(fields, gate, "human_condition", "Когда запрашивать решение", {choices:choices.human_condition}, changed);
-      } else if (gate.mode === "hybrid") {
-        fields.append(el("p", "После Pass решение человека обязательно.", "graph-note"));
-      } else if (gate.mode === "human") {
-        fields.append(el("p", "Решение человека запрашивается всегда.", "graph-note"));
-      }
-      if (selected !== "approve" && gate.mode !== "off") {
-        const input = inputFor(fields, gate, "max_retries", "Лимит повторов при отклонении", {}, changed);
-        input.min = "0"; input.step = "1";
-      }
+    } else if (id === "architect" && gate.mode === "hybrid") {
+      inputFor(fields, gate, "human_condition", "Когда запрашивать решение", {choices:choices.human_condition}, update);
+    } else if (gate.mode === "hybrid" && !compact) {
+      fields.append(el("p", "После Pass решение человека обязательно.", "graph-note"));
+    } else if (gate.mode === "human" && !compact) {
+      fields.append(el("p", "Решение человека запрашивается всегда.", "graph-note"));
+    }
+    if (id !== "approve" && gate.mode !== "off") {
+      const input = inputFor(fields, gate, "max_retries", "Лимит повторов при отклонении", {}, update);
+      input.min = "0"; input.step = "1";
     }
   }
 
@@ -441,8 +864,14 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     extra.replaceChildren(el("summary", "Завершение и отчёт"));
     const fields = group("После последней фазы");
     fields.disabled = readOnly;
-    inputFor(fields, draft.completion, "auto_commit", labels.auto_commit, {}, changed);
     fields.append(el("p", "Отчёт summary_report.md и учёт расходов включены.", "graph-note"));
+    const delivery = currentRun?.delivery;
+    if (delivery?.commit) fields.append(el("p", "Итоговый коммит · " + delivery.commit, "graph-note"));
+    const mergeInfo = delivery?.merged ? "Изменения задачи слиты в базовую ветку." :
+      delivery?.status === "empty" ? "Изменений для коммита нет." :
+      delivery?.status === "disabled" ? "Для этого запуска автокоммит выключен." :
+      "При включённых Build и автокоммите можно выбрать слияние рабочего дерева задачи в базовую ветку при запуске.";
+    fields.append(el("p", mergeInfo, "graph-note"));
     extra.append(fields);
   }
 
@@ -451,11 +880,22 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   let templates = [];
   let proposal = null;
   let selectedSource = "";
+  let activeSource = "p/" + draft.preset_name;
+  const quick = presetHost && !readOnly ? el("select") : null;
+  if (quick) {
+    quick.setAttribute("aria-label", "Пресет пайплайна");
+    presetHost.append(quick);
+  }
+  function syncQuick() {
+    if (quick) quick.value = Array.from(quick.options).some(o => o.value === activeSource) ? activeSource : "";
+  }
   const proposalBox = el("div");
   function sourceError(e) { error.textContent = e.message; }
-  function applyConfig(value) {
+  function applyConfig(value, source) {
     if (!value?.phases || !PHASES.every(([id]) => value.phases[id])) throw Error("Получен неполный граф");
     draft = clone(value);
+    activeSource = source ?? "p/" + draft.preset_name;
+    syncQuick();
     proposal = null;
     proposalBox.replaceChildren();
     schedule();
@@ -464,6 +904,27 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   async function loadTemplates() {
     templates = await api(templatePath);
     renderSources();
+  }
+  async function applySource(selection) {
+    const generation = ++sourceGeneration;
+    const value = selection.startsWith("p/") ? presets[selection.slice(2)] :
+      await api(templatePath + "&name=" + idPath(selection.slice(2)));
+    if (generation !== sourceGeneration) return;
+    selectedSource = selection;
+    routerRevision++;
+    applyConfig(value, selection);
+    renderSources();
+  }
+  const phaseCommands = () => PHASES.map(([id, name]) => ({label:"Фаза · " + name, action:() => selectPhase(id)}));
+  function presetCommands() {
+    if (readOnly) return [];
+    return [...Object.keys(presets).map(key => ({value:"p/" + key,label:presetNames[key] || key, action:() => applySource("p/" + key)})),
+      ...templates.map(name => ({value:"t/" + name,label:"Шаблон · " + name, action:() => applySource("t/" + name)})),
+      {value:"auto",label:"Auto · подобрать граф", action:() => {
+        tools.open = true;
+        tools.querySelector("[data-suggest]").click();
+        tools.scrollIntoView({block:"nearest"});
+      }}];
   }
   function renderSources() {
     const wasOpen = tools.open;
@@ -474,13 +935,10 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     for (const name of templates) selector.append(option("t/" + name, "Шаблон · " + name));
     selector.value = selectedSource;
     const apply = button("Применить к задаче", async () => {
-      const generation = ++sourceGeneration;
       const selection = selector.value;
       if (!selection) return;
       try {
-        const value = selection.startsWith("p/") ? presets[selection.slice(2)] :
-          await api(templatePath + "&name=" + idPath(selection.slice(2)));
-        if (generation === sourceGeneration) applyConfig(value);
+        await applySource(selection);
       } catch (e) { sourceError(e); }
     });
     selector.addEventListener("change", () => { selectedSource = selector.value; sourceGeneration++; apply.disabled = !selector.value; });
@@ -499,6 +957,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         await flush();
         await api("/templates", {name:title, project_id:projectId ?? task?.project_id, config:clone(draft)});
         selectedSource = "t/" + title;
+        activeSource = selectedSource;
         await loadTemplates();
         saveStatus.textContent = "Шаблон сохранён";
       } catch (e) { sourceError(e); }
@@ -525,33 +984,79 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       } catch (e) { proposalBox.replaceChildren(); sourceError(e); }
       finally { suggest.disabled = false; }
     });
+    suggest.dataset.suggest = "";
     router.append(suggest, proposalBox);
     tools.replaceChildren(summary, pool, save, router);
     tools.open = wasOpen;
+    if (quick) {
+      const custom = option("", "Свой граф");
+      custom.disabled = true;
+      const commands = presetCommands();
+      quick.replaceChildren(custom, ...commands.map(({value,label}) => option(value, label)));
+      syncQuick();
+      quick.onchange = async () => {
+        const choice = commands.find(command => command.value === quick.value);
+        if (!choice) return;
+        if (choice.value === "auto") syncQuick();
+        try { await choice.action(); } catch (e) {
+          syncQuick();
+          sourceError(e);
+        }
+      };
+    }
   }
 
   drawMap(); drawCompletion();
-  if (readOnly) snapshotPrompts = currentRun?.prompts ?? currentRun?.prompt_snapshot ?? null;
   drawInspector();
   if (!readOnly) {
     renderSources();
     api("/presets").then(result => { presets = result; renderSources(); }).catch(sourceError);
     loadTemplates().catch(sourceError);
-    api(projectPath + "/prompts").then(result => {
-      snapshotPrompts = result;
-      drawInspector();
-    }).catch(e => { promptError = e.message; drawInspector(); });
+    api(projectPath + "/prompts").then(result => { snapshotPrompts = result; })
+      .catch(e => { promptError = e.message; })
+      .finally(() => {
+        for (const host of [map, inspector]) host.querySelectorAll(".prompt-record").forEach(renderPrompt);
+      });
   }
   return {
-    flush,
+    flush, phaseCommands, presetCommands, selectPhase,
+    destroy() {
+      cancelAnimationFrame(linkFrame);
+      layoutObserver.disconnect();
+      sourceGeneration++;
+      routerRevision++;
+      container.removeEventListener("keydown", handleMapKey);
+    },
     getConfig: () => clone(draft),
     updateRun(value, events = []) {
+      const deliveryChanged = JSON.stringify(currentRun?.delivery) !== JSON.stringify(value?.delivery);
       currentRun = value;
+      if (deliveryChanged) drawCompletion();
       let completed;
       returned = null;
       repeated.clear();
+      passed.clear();
+      pendingRework.clear();
       for (const event of events) {
-        if (event.kind === "phase_completed") completed = event;
+        if (event.phase === "approve" && event.kind === "decision" && event.payload?.action === "rework") {
+          const args = event.payload.args ?? {};
+          for (const storyId of args.story_ids ?? currentRun.stories.map(story => story.id)) {
+            const start = args.return_phases?.[storyId] ?? args.phase ?? "build";
+            const index = PHASES.findIndex(([phase]) => phase === start);
+            if (index < 0) continue;
+            for (const [phase] of PHASES.slice(index, -1)) {
+              if (!pendingRework.has(phase)) pendingRework.set(phase, new Set());
+              pendingRework.get(phase).add(storyId);
+            }
+          }
+        }
+        if (event.kind === "phase_completed") {
+          completed = event;
+          if (!passed.has(event.phase)) passed.set(event.phase, new Set());
+          passed.get(event.phase).add(event.story_id ?? null);
+          pendingRework.get(event.phase)?.delete(event.story_id);
+        }
+        if (event.kind === "transition") passed.get(event.phase)?.delete(event.story_id ?? null);
         if (event.kind !== "transition" || !completed) continue;
         const sameStory = event.story_id === completed.story_id;
         const approvalRework = completed.phase === "approve" && completed.story_id == null;
@@ -559,7 +1064,12 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         const from = PHASES.findIndex(([id]) => id === completed.phase);
         const to = PHASES.findIndex(([id]) => id === event.phase);
         if (to >= 0 && to === from) repeated.add(event.phase);
-        if (to >= 0 && to < from) returned = {from:PHASES[from], to:PHASES[to], story:event.story_id};
+        if (to >= 0 && to < from) {
+          returned = {from:PHASES[from], to:PHASES[to], story:event.story_id};
+          for (const [phase] of PHASES.slice(to, from + 1)) {
+            passed.get(phase)?.delete(phase === "approve" ? null : event.story_id ?? null);
+          }
+        }
         completed = null;
       }
       recentTransition.hidden = !returned;

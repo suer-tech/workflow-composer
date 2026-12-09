@@ -21,4 +21,4 @@ packages = ["wf_composer"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-wf_composer = ["static/*"]
+wf_composer = ["static/*", "static/fonts/*"]

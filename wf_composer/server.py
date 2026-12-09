@@ -272,6 +272,9 @@ class Application:
     def route(self, path, query, body, write):
         from . import config, projects
         match path:
+            case ["project-folder"] if write:
+                from .folder_picker import choose_folder
+                return {"path": choose_folder()}
             case ["projects"]:
                 if write:
                     return projects.open_project(self.store, required(body, "path"),
@@ -311,6 +314,9 @@ class Application:
         from . import git_ops, projects
         pid = project["id"]
         match endpoint, write:
+            case "workspace", False:
+                from .project_workspace import project_workspace
+                return project_workspace(self.store, pid)
             case "branches", False:
                 return git_ops.repo_status(project["path"])
             case "git", True:
@@ -376,6 +382,8 @@ class Application:
                 return state
             case "events", False:
                 return self.engine.events(rid, after=num(query, "after"))
+            case "control", True:
+                return self.engine.request_control(rid, required(body, "action"))
             case "browser", False:
                 return self.history(rid, query)
             case "frame", False:
@@ -408,8 +416,9 @@ class Application:
 
     def board(self, project_id):
         from contextlib import closing
-        names = ["Backlog", "Briefing/Design", "Ready", "In Progress", "Testing/Review", "Human Action Needed", "Done"]
-        cols = {name: [] for name in names}
+        from .config import PHASES
+        phase_names = {phase: phase.replace("_", "-").title() for phase in PHASES}
+        cols = {name: [] for name in ("Backlog", *phase_names.values(), "Done")}
         sql = """SELECT t.*,p.name AS project_name,r.run_id,r.status,r.phase,r.story_id,
                         (SELECT e.phase FROM events e WHERE e.run_id=r.run_id
                          AND e.kind='phase_started' AND e.phase!='complete'
@@ -423,20 +432,8 @@ class Application:
             params = (project_id,)
         with closing(self.store.connect()) as con:
             for row in con.execute(sql + " ORDER BY p.name,t.number", params):
-                if not row["run_id"]:
-                    name = "Backlog"
-                elif row["status"] == "waiting":
-                    name = "Human Action Needed"
-                elif row["status"] == "done":
-                    name = "Done"
-                elif row["active_phase"] in ("enrich", "architect", "plan"):
-                    name = "Briefing/Design"
-                elif row["active_phase"] in ("test_first", "verify", "review", "approve"):
-                    name = "Testing/Review"
-                elif row["active_phase"] == "build":
-                    name = "In Progress"
-                else:
-                    name = "Ready"
+                phase = row["active_phase"] or row["phase"]
+                name = "Done" if row["status"] == "done" else phase_names.get(phase, "Backlog")
                 cols[name].append(dict(row))
         return {"columns": [{"name": name, "tasks": rows} for name, rows in cols.items()]}
 

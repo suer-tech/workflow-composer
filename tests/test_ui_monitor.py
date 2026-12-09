@@ -72,6 +72,38 @@ class MonitorBrowserTests(unittest.TestCase):
             expect(self.page.get_by_role("button", name="Подтвердить решение")).to_have_count(1)
             self.page.reload()
 
+    def test_plan_manual_editor_reloads_draft_and_approves_in_run(self):
+        engine = self.server.app.engine
+        engine.runner = lambda **kwargs: dict(status="ok", text="Plan", session_id="test")
+        config = factory_preset("fast")
+        for phase, settings in config["phases"].items():
+            settings["enabled"] = phase == "plan"
+        self.server.app.settings.save_workflow(self.task["id"], config)
+        self.visit("graph")
+        page = self.page
+        page.locator('[data-phase="plan"]').get_by_label("Декомпозиция", exact=True).select_option("manual")
+        page.get_by_role("button", name="Запустить задачу").click()
+        page.get_by_role("dialog").get_by_role("button", name="Запустить", exact=True).click()
+        decision = page.locator(".mon-decisions")
+        confirm = decision.get_by_role("button", name="Утвердить и продолжить Plan")
+        confirm.click()
+        expect(decision).to_contain_text("Добавьте хотя бы одну стори")
+        decision.get_by_role("button", name="Добавить эпик").click()
+        decision.get_by_label("ID эпика").fill("E1")
+        decision.get_by_label("Название эпика").fill("Импорт")
+        decision.get_by_role("button", name="Добавить стори").click()
+        decision.get_by_label("ID стори").fill("S1")
+        decision.get_by_label("Название стори").fill("Загрузить файл")
+        decision.get_by_role("button", name="Сохранить черновик").click()
+        expect(decision).to_contain_text("Черновик сохранён.")
+        page.reload()
+        expect(decision.get_by_label("Название стори")).to_have_value("Загрузить файл")
+        confirm.click()
+        expect(page.locator(".run-indicator")).to_have_text("Завершён", timeout=10000)
+        run = page.evaluate("new URLSearchParams(location.hash.slice(1)).get('r')")
+        self.assertEqual([s["id"] for s in engine.state(run)["stories"]], ["S1"])
+        self.assertEqual(self.errors, [])
+
     def test_running_browser_row_is_replaced_and_story_survives_reload(self):
         self.seed_waiting_run()
         self.visit("monitor")
@@ -98,9 +130,10 @@ class MonitorBrowserTests(unittest.TestCase):
         self.seed_waiting_run()
         self.visit("board")
         columns = self.page.locator(".mon-column")
-        expect(columns).to_have_count(7)
-        waiting = self.page.locator('[data-column="Human Action Needed"]')
+        expect(columns).to_have_count(10)
+        waiting = self.page.locator('[data-column="Enrich"]')
         expect(waiting).to_contain_text(self.task["id"])
+        expect(waiting).to_contain_text("Ожидает решения")
         waiting.get_by_role("button", name="Файлы и diff").click()
         expect(self.page.get_by_text("Для этой задачи рабочее дерево недоступно.")).to_be_visible()
         self.assertEqual(self.errors, [])
@@ -118,6 +151,63 @@ class MonitorBrowserTests(unittest.TestCase):
             con.execute("UPDATE browser_actions SET status='error',error='Прервано' WHERE story_id='S1'")
         expect(feed).to_contain_text("Прервано", timeout=10000)
         expect(feed.locator("li")).to_have_count(107)
+
+    def test_command_inspector_shares_story_selection_and_scopes_diff_to_run(self):
+        self.seed_waiting_run()
+        with self.store.transaction() as con:
+            state = json.loads(con.execute("SELECT state_json FROM runs WHERE run_id='r'").fetchone()[0])
+            state["stories"] = [{"id": s, "title": "Работа " + s} for s in ("S1", "S2")]
+            con.execute("UPDATE runs SET state_json=?,story_id='S1' WHERE run_id='r'", (dump(state),))
+            con.executemany("""INSERT INTO events(run_id,story_id,phase,kind,payload,created_at)
+                VALUES ('r',?,'build','phase_started','{}',?)""", [(s, now()) for s in ("S1", "S2")])
+            con.executemany("""INSERT INTO events(run_id,story_id,phase,kind,payload,created_at)
+                VALUES ('r','S2','build',?,?,?)""", [
+                    ("agent_message", dump({"text":"Проверяю <script> как текст"}), now()),
+                    ("command_started", dump({"command":"python -m pytest"}), now()),
+                    ("command_finished", dump({"command":"python -m pytest", "output":"7 passed\n", "exit_code":0}), now()),
+                ])
+        binding = git_ops.prepare_worktree(self.store, self.task["id"], init_git=True,
+                                           allow_empty_commit=True, run_id="r")
+        (Path(binding["worktree"]) / "result.txt").write_text("shared task change\n", encoding="utf-8")
+        self.visit("monitor")
+        page = self.page
+        page.get_by_role("button", name="Развернуть шаги").click()
+        expect(page.locator('[data-phase="enrich"] .phase-option').first).to_be_visible()
+        page.get_by_role("button", name="Свернуть шаги").click()
+        expect(page.locator('[data-phase="enrich"] .phase-option').first).to_be_hidden()
+        page.get_by_role("button",name="К решению · Enrich").click()
+        expect(page.locator(".mon-decisions :focus")).to_have_count(1)
+        stories = page.locator("[data-command-zone=stories]")
+        expect(stories).to_contain_text(binding["branch"])
+        stories.locator("[data-story=S1]").click()
+        stories.locator("[data-story=S1]").press("j")
+        expect(stories.locator("[data-story=S2]")).to_have_attribute("aria-pressed","true")
+        expect(page.locator(".mon-list li")).to_have_count(4)
+        expect(page.locator(".mon-list")).to_contain_text("Проверяю <script> как текст")
+        expect(page.locator(".mon-list .mon-log-entry pre")).to_have_text("7 passed\n")
+        expect(page.locator(".mon-list .mon-exit")).to_have_text("exit 0")
+        event_details = page.locator(".mon-list details").first
+        event_details.locator("summary").click()
+        with self.store.transaction() as con:
+            con.execute("""INSERT INTO events(run_id,story_id,phase,kind,payload,created_at)
+                VALUES ('r','S2','build','agent_message',?,?)""",(dump({"text":"Обновление журнала"}),now()))
+        expect(page.locator(".mon-list")).to_contain_text("Обновление журнала",timeout=8000)
+        expect(event_details).to_have_attribute("open","")
+        page.get_by_role("tab", name="Browser", exact=True).click()
+        expect(page.locator(".mon-feed")).to_be_visible()
+        expect(page.locator(".mon-feed")).to_contain_text("read")
+        page.reload()
+        expect(page.get_by_role("tab", name="Browser", exact=True)).to_have_attribute("aria-selected","true")
+        expect(stories.locator("[data-story=S2]")).to_have_attribute("aria-pressed","true")
+        page.get_by_role("tab",name="Diff",exact=True).click()
+        expect(page.locator(".mon-command-diff")).to_contain_text("Рабочее дерево задачи")
+        expect(page.locator(".mon-command-diff pre")).to_contain_text("+shared task change")
+        page.get_by_role("button",name="Открыть настройки Plan",exact=True).click()
+        pane = page.get_by_role("tabpanel",name="Phase Config")
+        expect(pane).to_be_visible()
+        expect(pane.get_by_label("Фаза включена")).to_be_disabled()
+        expect(page.get_by_role("button",name="Подтвердить решение")).to_have_count(1)
+        self.assertEqual(self.errors, [])
 
     def test_hierarchy_draft_reopens_then_accepts(self):
         self.visit("hierarchy")
@@ -237,8 +327,11 @@ class MonitorBrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="Запустить задачу").click()
         self.page.get_by_role("dialog").get_by_role("button", name="Запустить", exact=True).click()
         expect(self.page.get_by_text("Какой формат результата нужен?", exact=True).first).to_be_visible()
-        self.page.get_by_label("Ответ", exact=True).fill("Отчёт Markdown")
-        self.page.get_by_role("button", name="Подтвердить решение").click()
+        answer = self.page.get_by_label("Ответ", exact=True)
+        answer.press("Control+Enter")
+        self.assertFalse(answer.evaluate("input => input.checkValidity()"))
+        answer.fill("Отчёт Markdown")
+        answer.press("Control+Enter")
         action = self.page.get_by_label("Действие", exact=True)
         action.select_option("edit_review")
         edit = self.page.get_by_label("Исправленный текст")

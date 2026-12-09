@@ -1,8 +1,6 @@
 import {mountGraph} from './graph.js';
 const PHASE = {enrich:"Enrich", architect:"Architect", plan:"Plan", test_first:"Test-First", build:"Build", verify:"Verify", review:"Review", approve:"Approve"};
-const STATES = {running:"В работе", waiting:"Ожидает решения", done:"Завершён", failed:"Ошибка"};
-const COLUMNS = ["Backlog", "Briefing/Design", "Ready", "In Progress", "Testing/Review", "Human Action Needed", "Done"];
-const COLUMN_NAMES = ["Бэклог", "Бриф и дизайн", "Готово к работе", "В работе", "Проверка", "Нужно решение", "Завершено"];
+const STATES = {running:"В работе", waiting:"Ожидает решения", done:"Завершён", failed:"Ошибка", stopped:"Остановлен"};
 const enc = encodeURIComponent;
 const idOf = (item) => item?.task_id ?? item?.id ?? item;
 const rowsOf = (data, key) => Array.isArray(data) ? data : data?.[key] ?? [];
@@ -60,18 +58,137 @@ function problem(box, err, retry) {
   if (retry) box.append(" ", button("Повторить", retry));
 }
 const localTime = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString("ru-RU") : value || "";
+function logRow(event) {
+  const {kind, payload = {}} = event, row = node("li");
+  const labels = {agent_message:"codex",command_started:"exec",command_finished:"output"};
+  const meta = [node("time",localTime(event.created_at)),node("strong",labels[kind] ?? kind),
+    node("span",[PHASE[event.phase] ?? event.phase,event.story_id].filter(Boolean).join(" · "))];
+  if (!Object.hasOwn(labels,kind)) {
+    const info = node("details"), title = node("summary");
+    title.append(...meta); info.append(title,node("pre",pretty(payload))); row.append(info);
+    return row;
+  }
+  row.className = "mon-log-entry";
+  row.dataset.kind = kind;
+  const caption = group("mon-log-meta",...meta);
+  row.append(caption);
+  if (kind === "agent_message") row.append(node("p",payload.text));
+  else {
+    row.append(node("code",payload.command));
+    if (payload.output) row.append(node("pre",payload.output));
+    if (Number.isInteger(payload.exit_code)) {
+      const code = node("span","exit " + payload.exit_code,"mon-exit");
+      code.dataset.ok = String(payload.exit_code === 0);
+      caption.append(code);
+    }
+  }
+  return row;
+}
+const PANEL_NAMES = {log:"Live Log", diff:"Diff", browser:"Browser", config:"Phase Config"};
+let inspectorInstance = 0;
+
+export function commandInspector(panes, {initial = "log", onSelect} = {}) {
+  const prefix = "command-inspector-" + ++inspectorInstance;
+  const element = node("section", undefined, "mon-command-inspector");
+  element.dataset.commandZone = "inspector";
+  element.tabIndex = 0;
+  element.setAttribute("aria-label","Инспектор");
+  const caption = node("span", undefined, "mon-inspector-caption");
+  const tabs = group("mon-inspector-tabs");
+  tabs.setAttribute("role","tablist");
+  tabs.setAttribute("aria-label","Панели инспектора");
+  element.append(group("mon-inspector-title",node("h3","Инспектор"),caption),tabs);
+  const buttons = new Map();
+  function show(id) {
+    if (!buttons.has(id)) return;
+    for (const [name,tab] of buttons) {
+      const selected = name === id;
+      tab.setAttribute("aria-selected",String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      panes[name].hidden = !selected;
+    }
+    onSelect?.(id);
+  }
+  for (const [id, label] of Object.entries(PANEL_NAMES)) {
+    const pane = panes[id];
+    const tab = button(label,() => show(id));
+    tab.dataset.commandPanel = id;
+    tab.id = prefix + "-tab-" + id;
+    tab.setAttribute("role","tab");
+    pane.id = prefix + "-" + id;
+    pane.classList.add("mon-command-pane");
+    pane.setAttribute("role","tabpanel");
+    pane.setAttribute("aria-labelledby",tab.id);
+    tab.setAttribute("aria-controls",pane.id);
+    buttons.set(id,tab);
+    tabs.append(tab);
+    element.append(pane);
+  }
+  tabs.addEventListener("keydown", e => {
+    const keys = [...buttons.keys()];
+    let index = keys.indexOf(e.target.dataset.commandPanel);
+    if (index < 0) return;
+    switch (e.key) {
+      case "ArrowRight": index = (index + 1) % keys.length; break;
+      case "ArrowLeft": index = (index + keys.length - 1) % keys.length; break;
+      case "Home": index = 0; break;
+      case "End": index = keys.length - 1; break;
+      default: return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    show(keys[index]);
+    buttons.get(keys[index]).focus();
+  });
+  show(buttons.has(initial) ? initial : "log");
+  return {element, show, caption};
+}
+
 function monitor(root, ctx, live) {
   const runId = ctx.run?.run_id ?? ctx.run?.id ?? ctx.run ?? ctx.task?.run_id;
   if (!runId) {root.append(message("Выберите задачу с запуском. После старта здесь появятся состояние фаз и события.")); return;}
   const path = "/runs/" + enc(runId);
-  const title = node("h2", "Монитор запуска"), banner = status(), facts = group("mon-meta");
+  const banner = status(), facts = group("mon-meta");
+  facts.hidden = Boolean(ctx.onState);
   const trace = node("ol", undefined, "mon-trace"), eventList = node("ol", undefined, "mon-list");
   const graphHost = group("mon-graph"); let graph;
+  graphHost.dataset.commandZone = "graph";
+  graphHost.setAttribute("aria-label","Карта запуска");
+  graphHost.tabIndex = 0;
   const decisions = group("mon-decisions"), feed = node("ol", undefined, "mon-feed");
+  const toggleSteps = button("Развернуть шаги", () => {
+    const expanded = graphHost.classList.toggle("mon-expanded-steps");
+    toggleSteps.setAttribute("aria-expanded", String(expanded));
+    toggleSteps.textContent = expanded ? "Свернуть шаги" : "Развернуть шаги";
+  });
+  toggleSteps.setAttribute("aria-expanded","false");
+  const jumpToDecision = button("К решению", () => {
+    decisions.scrollIntoView({block:"center"});
+    const control = decisions.querySelector("textarea,input:not([type=checkbox]),select") ||
+      decisions.querySelector("button:enabled");
+    control?.focus({preventScroll:true});
+  });
+  jumpToDecision.hidden = true;
+  const mapTools = group("mon-map-tools",jumpToDecision,toggleSteps);
+  const stories = group("mon-stories"), branch = node("p",undefined,"mon-story-branch");
   const storyFilter = select([["","Все стори"]]), browserError = status();
   const filterKey = "wf-browser-story:" + runId;
-  const rememberedStory = sessionStorage.getItem(filterKey);
+  const params = new URLSearchParams(location.hash.slice(1));
+  const rememberedStory = params.get("story") ?? sessionStorage.getItem(filterKey);
   if (rememberedStory) {storyFilter.add(new Option(rememberedStory,rememberedStory));storyFilter.value=rememberedStory;}
+  const storyPanel = summary("Стори запуска",[field("Стори",storyFilter),stories,branch]);
+  storyPanel.classList.add("mon-command-stories");
+  storyPanel.dataset.commandZone = "stories";
+  storyPanel.tabIndex = 0;
+  branch.hidden = true;
+  function updateUrl(key,value) {
+    if (!live()) return;
+    const current = new URLSearchParams(location.hash.slice(1));
+    current.set("r",runId);
+    if (value) current.set(key,value); else current.delete(key);
+    const next = "#" + current.toString();
+    if (next !== location.hash) history.replaceState(history.state,"",next);
+  }
   const artifactLinks=group("mon-controls"), artifactView=group("mon-output");
   let artifactKey, artifactRequest=0;
   const showArtifact=async a=>{
@@ -91,10 +208,78 @@ function monitor(root, ctx, live) {
     } catch (e) {problem(reportError,e,readReport);}
   };
   const reportBtn = button("Открыть отчёт", readReport);
-  root.append(title, facts, banner, decisions, graphHost, summary("Фактические переходы", [trace]), summary("Журнал исполнения", [eventList]),
-    summary("Действия браузера", [field("Стори",storyFilter), browserError,feed]),summary("Артефакты запуска",[artifactLinks,artifactView]),summary("Итоговый отчёт", [reportBtn,reportError,report]));
-  const events = new Map(), frames = new Map(), runningFrames = new Set();
-  let lastGraphRevision, graphEventCount, decisionKey, historyKey, feedKey, busy = false;
+  const logs = group("mon-live-log",eventList), diff = group("mon-command-diff");
+  const browser = group("mon-browser",browserError,feed), configPane = group("mon-config");
+  const inspector = commandInspector({log:logs,diff,browser,config:configPane},{
+    initial: params.get("panel"),
+    onSelect(id) {
+      updateUrl("panel",id === "log" ? "" : id);
+      if (id === "diff") explorer(diff,ctx,{...ctx.task,run_id:runId});
+    }
+  });
+  inspector.caption.textContent = storyFilter.value || "Весь запуск";
+  inspector.element.append(decisions);
+  root.append(facts, banner, graphHost, group("mon-command-workspace",storyPanel,inspector.element),
+    summary("Фактические переходы", [trace]),
+    group("mon-documents", summary("Артефакты запуска",[artifactLinks,artifactView]),
+      summary("Итоговый отчёт", [reportBtn,reportError,report])));
+  const events = new Map(), storyEvents = new Map(), frames = new Map(), runningFrames = new Set();
+  let lastGraphRevision, graphEventCount, decisionKey, historyKey, feedKey, storySignature, busy = false;
+  function selectStory(id) {
+    storyFilter.value = id;
+    sessionStorage.setItem(filterKey, id);
+    updateUrl("story",id);
+    inspector.caption.textContent = id || "Весь запуск";
+    for (const item of stories.children) item.setAttribute("aria-pressed", String(item.dataset.story === id));
+    showFeed();
+    showHistory();
+  }
+  function showStories(state) {
+    const entries = state.stories ?? [];
+    const gitBranch = state.git_branch || (state.workspace === ctx.task?.worktree ? ctx.task?.branch : "");
+    const progress = [...storyEvents.values()].map(e=>[e.story_id,e.phase,e.kind === "phase_completed"]);
+    const signature = JSON.stringify([entries,state.story_id,state.phase,state.status,gitBranch,progress]);
+    if (signature === storySignature) return;
+    storySignature = signature;
+    const focused = stories.contains(document.activeElement) ? document.activeElement.dataset.story : null;
+    branch.hidden = !gitBranch;
+    branch.textContent = gitBranch ? "Ветка задачи · " + gitBranch : "";
+    stories.replaceChildren();
+    const commands = Object.entries(PANEL_NAMES).map(([id,label]) => ({label,action:()=>inspector.show(id)}));
+    for (const story of entries) {
+      if (!Array.from(storyFilter.options).some(o => o.value === story.id)) {
+        storyFilter.add(new Option(story.id, story.id));
+      }
+      const item = button("", () => selectStory(storyFilter.value === story.id ? "" : story.id));
+      item.dataset.story = story.id;
+      item.setAttribute("aria-pressed", String(storyFilter.value === story.id));
+      const e = storyEvents.get(story.id), current = state.story_id === story.id;
+      if (current) item.dataset.status = state.status;
+      const phase = current ? state.phase : e?.phase;
+      const status = current ? STATES[state.status] ?? state.status :
+        e ? (e.kind === "phase_completed" ? "Фаза завершена" : "Есть события") : "Нет событий";
+      const meta = group("mon-story-meta",node("small",story.id),node("span",status,"mon-tag"));
+      item.append(meta,node("strong",story.title));
+      if (phase) item.append(node("span",PHASE[phase] ?? phase,"mon-story-phase"));
+      stories.append(item);
+      if (focused === story.id) item.focus({preventScroll:true});
+      commands.push({label:story.id + " · " + story.title,action:()=>selectStory(story.id)});
+    }
+    if (!entries.length) stories.append(message("Стори ещё не определены."));
+    ctx.onCommands?.(commands);
+  }
+  storyPanel.addEventListener("keydown", e => {
+    if (e.target.closest("select,input,textarea") || e.ctrlKey || e.altKey || e.metaKey) return;
+    const dir = {j:1,k:-1,ArrowDown:1,ArrowUp:-1}[e.key];
+    if (!dir) return;
+    const items = [...stories.querySelectorAll("[data-story]")];
+    if (!items.length) return;
+    e.preventDefault(); e.stopPropagation();
+    const index = items.findIndex(item => item.dataset.story === storyFilter.value);
+    const next = items[index < 0 ? (dir > 0 ? 0 : items.length - 1) : (index + dir + items.length) % items.length];
+    selectStory(next.dataset.story);
+    next.focus();
+  });
   function showFeed() {
     feed.replaceChildren();
     for (const a of frames.values()) {
@@ -111,18 +296,27 @@ function monitor(root, ctx, live) {
     }
     if (!feed.children.length) feed.append(node("li","Действий пока нет.","mon-muted"));
   }
-  storyFilter.onchange = () => {sessionStorage.setItem(filterKey,storyFilter.value);showFeed();};
-  function showHistory() {
-    trace.replaceChildren(); eventList.replaceChildren();
-    let previous;
-    for (const e of events.values()) {
-      if (e.phase && (previous?.phase !== e.phase || previous?.story_id !== e.story_id || /phase_started|phase.enter/.test(e.kind))) {
-        trace.append(node("li",[PHASE[e.phase] ?? e.phase, e.story_id].filter(Boolean).join(" · "))); previous = e;
+  storyFilter.onchange = () => selectStory(storyFilter.value);
+  let previousTransition;
+  function showHistory(incoming) {
+    const atEnd = logs.scrollHeight - logs.scrollTop - logs.clientHeight < 24;
+    if (!incoming) {
+      trace.replaceChildren(); eventList.replaceChildren(); previousTransition = null;
+    } else {
+      trace.querySelector(".mon-muted")?.remove();
+      eventList.querySelector(".mon-muted")?.remove();
+    }
+    for (const e of incoming ?? events.values()) {
+      if (e.phase && (previousTransition?.phase !== e.phase || previousTransition?.story_id !== e.story_id || /phase_started|phase.enter/.test(e.kind))) {
+        trace.append(node("li",[PHASE[e.phase] ?? e.phase, e.story_id].filter(Boolean).join(" · ")));
+        previousTransition = e;
       }
-      const li = node("li"); li.append(details([localTime(e.created_at),e.kind,PHASE[e.phase] ?? e.phase,e.story_id].filter(Boolean).join(" · "),e.payload)); eventList.append(li);
+      if (storyFilter.value && e.story_id !== storyFilter.value) continue;
+      eventList.append(logRow(e));
     }
     if (!trace.children.length) trace.append(node("li","Переходов пока нет.","mon-muted"));
     if (!eventList.children.length) eventList.append(node("li","Журнал пуст.","mon-muted"));
+    if (atEnd && !logs.hidden) logs.scrollTop = logs.scrollHeight;
   }
   async function poll() {
     if (busy || !live()) return;
@@ -130,6 +324,8 @@ function monitor(root, ctx, live) {
     try {
       const state = await ctx.api(path);
       if (!live()) return;
+      facts.dataset.status = state.status;
+      ctx.onState?.(state);
       facts.replaceChildren(...[["Запуск",runId],["Состояние",STATES[state.status] || state.status],["Фаза", PHASE[state.phase] ?? state.phase],["Стори",state.story_id]].filter(([,v])=>v).map(([k,v])=>group("mon-fact",node("small",k),node("strong",v))));
       const artifacts=state.artifacts ?? [], signature=JSON.stringify(artifacts);
       if (signature!==artifactKey) {
@@ -137,7 +333,9 @@ function monitor(root, ctx, live) {
         artifactLinks.replaceChildren(...artifacts.map(a=>button([a.story_id,a.name].filter(Boolean).join(" · "),()=>showArtifact(a))));
         if(!artifacts.length) artifactLinks.append(message("Артефактов пока нет."));
       }
-      const d = state.decision;
+      const d = state.status === "waiting" ? state.decision : null;
+      jumpToDecision.hidden = !d;
+      jumpToDecision.textContent = "К решению" + (state.phase ? " · " + (PHASE[state.phase] ?? state.phase) : "");
       const key = d && JSON.stringify([d.decision_id,d.revision]);
       if (key !== decisionKey) {
         decisionKey = key; decisions.replaceChildren();
@@ -152,11 +350,27 @@ function monitor(root, ctx, live) {
       ]);
       if (!live()) return;
       if (history.status === "fulfilled") {
-        for (const e of rowsOf(history.value,"events")) {events.set(e.id,e); historyKey=e.id;}
-        if (!eventList.children.length || rowsOf(history.value,"events").length) showHistory();
+        const received = rowsOf(history.value,"events");
+        for (const e of received) {
+          events.set(e.id,e); historyKey=e.id;
+          if (e.story_id && e.phase) storyEvents.set(e.story_id,e);
+        }
+        if (!eventList.children.length || received.length) showHistory(received);
       } else problem(banner,history.reason);
+      showStories(state);
       const config = state.config ?? state.snapshot?.config;
-      if (!graph && config?.phases) graph = mountGraph(graphHost,{...ctx,config,run:state});
+      if (!graph && config?.phases) {
+        graph = mountGraph(graphHost,{...ctx,config,run:state,inspectorHost:configPane,onInspect:id=>{
+          updateUrl("phase",id);
+          inspector.show("config");
+        }});
+        if (Object.hasOwn(PHASE,params.get("phase"))) graph.selectPhase(params.get("phase"),false);
+        graphHost.querySelector(".graph-heading").append(mapTools);
+        graphHost.querySelector(".graph-toolbar").hidden = true;
+        const completion = graphHost.querySelector(".graph-extra");
+        root.append(group("graph-editor mon-run-options",completion));
+        ctx.onGraph?.(graph);
+      }
       if (graph && (state.revision !== lastGraphRevision || events.size !== graphEventCount)) {
         graph.updateRun(state,Array.from(events.values()));lastGraphRevision=state.revision;graphEventCount=events.size;
       }
@@ -179,7 +393,18 @@ function monitor(root, ctx, live) {
     } catch(e) {if (live()) problem(banner,e,poll);}
     finally {busy=false;}
   }
-  poll(); const timer = setInterval(poll,2300); return () => {clearInterval(timer);graph?.destroy?.();};
+  function submitOnKey(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.repeat || e.isComposing || e.defaultPrevented ||
+        !live() || document.querySelector("dialog[open]")) return;
+    const form = decisions.querySelector("form"), submit = form?.querySelector("[type=submit]");
+    if (!submit || submit.disabled) return;
+    e.preventDefault();
+    form.requestSubmit(submit);
+  }
+  window.addEventListener("keydown",submitOnKey);
+  poll();
+  const timer = setInterval(poll,2300);
+  return () => {clearInterval(timer);window.removeEventListener("keydown",submitOnKey);graph?.destroy?.();};
 }
 
 const ACTIONS = {stop:"Остановить запуск",register:"Зарегистрировать команду",pass:"Пропустить дальше",edit:"Редактировать",edit_accept:"Принять исправленную версию",edit_review:"Проверить исправленную версию",accept:"Принять", approve:"Согласовать", reject:"Вернуть на доработку", retry:"Повторить", resume:"Продолжить", answer:"Ответить", submit:"Отправить", rework:"Вернуть на доработку", extend:"Разрешить ещё попытки", architect:"Вернуть в Architect", review:"Отправить на проверку", skip:"Пропустить", continue:"Продолжить"};
@@ -198,6 +423,16 @@ function decisionForm(ctx,path,d,refresh,phase) {
   if(d.kind?.startsWith("register_")) prompt="Зарегистрировать предложенную команду проверки проекта?";
   if(d.kind?.startsWith("metric_")) prompt=`Показатель ${info.metric} равен ${info.value} и превышает порог ${info.threshold}.`;
   const box=summary("Требуется решение",[node("p",prompt)]);
+  if (d.kind === "manual_hierarchy") {
+    hierarchy(box, ctx, () => box.isConnected, async (epics, hierarchyRevision) => {
+      await ctx.api(path+"/decisions", {
+        decision_id:d.decision_id, revision:d.revision, action:"accept",
+        args:{epics, hierarchy_revision:hierarchyRevision},
+      });
+      await refresh();
+    });
+    return box;
+  }
   if (d.kind === "approve" && info.recommendations?.length) {
     box.append(node("strong","Рекомендации судей"));
     for (const {reviewer,model,verdict,feedback} of info.recommendations) {
@@ -273,7 +508,16 @@ function explorer(root, ctx, task) {
       output.replaceChildren(node("h4",heading));
       if (result.available === false) output.append(message("Для этой задачи рабочее дерево недоступно."));
       else if (result.empty) output.append(message("Изменений относительно базы запуска нет."));
-      else output.append(node("pre",result.diff ?? result.content ?? ""));
+      else if (result.diff != null) {
+        const patch = node("pre", undefined, "mon-diff");
+        const lines = result.diff.split("\n");
+        lines.forEach((line, i) => {
+          const cls = line.startsWith("@@") || line.startsWith("diff --git") ? "mon-diff-heading" :
+            line.startsWith("+") ? "mon-diff-add" : line.startsWith("-") ? "mon-diff-remove" : "";
+          patch.append(node("span", line + (i < lines.length - 1 ? "\n" : ""), cls));
+        });
+        output.append(patch);
+      } else output.append(node("pre",result.content ?? ""));
       if (result.base_sha) output.append(node("small","База запуска · " + result.base_sha));
     } catch (e) {if (current===ticket) problem(output,e,()=>show(endpoint,heading));}
   };
@@ -318,7 +562,7 @@ function board(root,ctx,live) {
     for (const p of projects) picker.add(new Option(p.name,p.id));picker.value=wanted;
   }).catch(e=>{if(live()) problem(errors,e);});
   picker.onchange=()=>{generation++;previous=null;files.hidden=true;board.replaceChildren();load();};
-  root.append(node("h2","Канбан"),field("Проект на доске",picker),errors,board,files);
+  root.append(group("mon-controls mon-board-toolbar", field("Проект на доске",picker)),errors,board,files);
   async function load() {
     if (loadingGeneration===generation || !live()) return;const active=generation;loadingGeneration=active;
     try {
@@ -326,23 +570,25 @@ function board(root,ctx,live) {
       if (!live() || active!==generation) return;
       const snapshot=JSON.stringify(data);errors.textContent="";
       if (snapshot===previous) return; previous=snapshot;
-      const columns=data.columns ?? data;
-      const cards = rowsOf(data,"tasks");
       board.replaceChildren();
-      COLUMNS.forEach((name,index)=>{
-        const col=Array.isArray(columns) ? columns.find(c=>c.name===name || c.column===name || c.id===name) : columns[name];
-        const entries=Array.isArray(col) ? col : col?.tasks ?? col?.cards ?? cards.filter(c=>c.column===name);
+      data.columns.forEach(({name, tasks: entries})=>{
         const section=node("section",undefined,"mon-column");section.dataset.column=name;
-        section.append(group("mon-column-head",node("h3",COLUMN_NAMES[index]),node("span",entries.length)),node("small",name));
+        const label = {Backlog:"Бэклог", Done:"Завершено"}[name] ?? name;
+        const heading = node("header",undefined,"mon-column-head");
+        heading.append(node("h3",label), node("span",entries.length));
+        const cards = group("mon-column-body");
+        section.append(heading, cards);
         for (const row of entries) {
           const task=row.task ?? row;
           const item=node("article",undefined,"mon-card");
           const open=button(task.title ?? task.prompt ?? idOf(task),()=>ctx.onTask?.(idOf(task),task.project_id));
           const caption=!picker.value && task.project_name ? task.project_name+" · "+idOf(task) : idOf(task);
+          item.dataset.status = row.status ?? "";
+          open.classList.add("mon-task-title");
           item.append(node("small",caption),open);
-          if(row.phase) item.append(node("span",PHASE[row.phase]??row.phase,"mon-tag"));
-          item.append(button("Файлы и diff",()=>{files.hidden=false;explorer(files,ctx,task);files.scrollIntoView({block:"nearest"});}));
-          section.append(item);
+          if (STATES[row.status]) item.append(node("span",STATES[row.status],"mon-tag"));
+          item.append(group("mon-card-footer",button("Файлы и diff",()=>{files.hidden=false;explorer(files,ctx,task);files.scrollIntoView({block:"nearest"});})));
+          cards.append(item);
         }
         board.append(section);
       });
@@ -413,17 +659,30 @@ function analytics(root,ctx,live) {
       const table=node("table"),thead=node("thead"),tr=node("tr");
       for (const name of columns) tr.append(node("th",name));thead.append(tr);table.append(thead);
       const tbody=node("tbody");
-      function row(label,r) {
+      function row(label,r,showBar=false) {
         const el=node("tr"),tokens=(n,unknown)=>(n ?? 0).toLocaleString("ru-RU")+(unknown?" · частично":"");
         const values=[label,r.calls,tokens(r.input_tokens,r.unknown_input_calls),tokens(r.output_tokens,r.unknown_output_calls),(r.known_cost_usd ?? "0")+(r.cost_complete===false?" · неполная стоимость":"")];
-        values.forEach((v,i)=>el.append(node(i?"td":"th",v)));return el;
+        values.forEach((v,i)=>el.append(node(i?"td":"th",v)));
+        if (showBar && Number(data.total.known_cost_usd) > 0) {
+          const bar = node("span", undefined, "mon-cost-bar");
+          bar.setAttribute("aria-hidden", "true");
+          bar.style.width = (100 * Number(r.known_cost_usd) / Number(data.total.known_cost_usd)) + "%";
+          el.lastElementChild.append(bar);
+        }
+        return el;
       }
       for(const r of data.groups ?? []) {
         const label=by.value==="phase"?PHASE[r.key] ?? r.key:r.key;
         const fallback=by.value==="model"?"Модель неизвестна":by.value==="story"?"Общие фазы":"Не указано";
-        tbody.append(row([r.task_id,label ?? fallback].filter(Boolean).join(" · "),r));
+        tbody.append(row([r.task_id,label ?? fallback].filter(Boolean).join(" · "),r,true));
       }
       table.append(tbody);const foot=node("tfoot");foot.append(row("Итого",data.total ?? {}));table.append(foot);
+      const total = data.total;
+      if (total?.calls) {
+        const cost = group("mon-total", node("span", total.cost_complete ? "Стоимость" : "Известная стоимость"),
+          node("strong", "$" + total.known_cost_usd));
+        body.append(cost);
+      }
       body.append(group("mon-tablewrap",table));
       if(!data.total?.calls)body.append(message("В этом срезе ещё нет завершённых вызовов."));
     } catch(e){if(live() && current===request) {body.replaceChildren();problem(err,e,load);}}
@@ -432,7 +691,7 @@ function analytics(root,ctx,live) {
   controls.addEventListener("change",load);load();
 }
 
-function hierarchy(root,ctx,live) {
+function hierarchy(root,ctx,live,approvePlan=null) {
   root.append(node("h2","Эпики и стори"));
   if(!ctx.task) {root.append(message("Выберите задачу для редактирования её иерархии."));return;}
   const path="/tasks/"+enc(idOf(ctx.task))+"/hierarchy", err=status(), body=group("mon-hierarchy");
@@ -445,12 +704,23 @@ function hierarchy(root,ctx,live) {
     if(busy)return; busy=true;
     const elements=Array.from(body.querySelectorAll("button,input,textarea"));elements.forEach(e=>e.disabled=true);
     try{
+      if (approvePlan && action === "accept") {
+        if (!epics.some(epic => epic.stories.length)) throw Error("Добавьте хотя бы одну стори для продолжения Plan.");
+        await approvePlan(epics, version);
+        return;
+      }
       const payload={action,revision:version};
       if(action==="accept"||action==="save") payload.epics=epics;
       const result=await ctx.api(path,payload);
       if(!live()) return;
       display(result);err.textContent=({save:"Черновик сохранён.",accept:"Иерархия принята.",propose:"Предложение готово к редактированию.",discard:"Черновик отменён."})[action];
-    }catch(e){if(live())problem(err,e);}
+      ctx.onChange?.(result);
+    }catch(e){
+      if(live()){
+        problem(err,e);
+        if(e.status===409) err.append(" ",button("Загрузить текущую версию",load));
+      }
+    }
     finally{busy=false;elements.forEach(e=>e.disabled=false);}
   }
   function display(result){
@@ -459,27 +729,39 @@ function hierarchy(root,ctx,live) {
   }
   function draw(){
     body.replaceChildren();
-    const actions=group("mon-controls",
-      button("Предложить разбиение",()=>mutate("propose")),
-      button("Добавить эпик",()=>{epics.push({id:"",title:"",description:"",stories:[]});draw();body.querySelector("fieldset:last-of-type input")?.focus();}));
+    const actions=group("mon-controls");
+    if(!approvePlan) actions.append(button("Предложить разбиение",()=>mutate("propose")));
+    actions.append(button("Добавить эпик",()=>{epics.push({id:"",title:"",description:"",stories:[]});draw();body.querySelector(".mon-epic:last-of-type input")?.focus();}));
     body.append(actions);
-    if(!epics.length)body.append(message("Иерархия пуста. Добавьте эпик вручную или запросите предложение по промпту задачи."));
+    if(!epics.length)body.append(message(approvePlan ? "Добавьте эпик и его стори." :
+      "Иерархия пуста. Добавьте эпик вручную или запросите предложение по промпту задачи."));
     epics.forEach((epic,idx)=>{
       const box=node("fieldset",undefined,"mon-epic");box.append(node("legend","Эпик "+(idx+1)));
       const head=group("mon-controls");edit(head,epic,"id","ID эпика");edit(head,epic,"title","Название эпика");box.append(head);
       edit(box,epic,"description","Описание эпика",true);
       epic.stories??=[];
+      const storyCards = group("mon-story-cards");
+      box.append(storyCards);
       epic.stories.forEach((story,j)=>{
         const inner=node("fieldset",undefined,"mon-story");inner.append(node("legend","Стори "+(j+1)));
         const line=group("mon-controls");edit(line,story,"id","ID стори");edit(line,story,"title","Название стори");inner.append(line);
         edit(inner,story,"description","Постановка стори",true);
-        inner.append(button("Убрать стори",()=>{epic.stories.splice(j,1);draw();}));box.append(inner);
+        inner.append(button("Убрать стори",()=>{epic.stories.splice(j,1);draw();}));storyCards.append(inner);
       });
       box.append(group("mon-controls",button("Добавить стори",()=>{epic.stories.push({id:"",title:"",description:""});draw();}),
         button("Убрать эпик",()=>{epics.splice(idx,1);draw();})));body.append(box);
     });
-    const footer=group("mon-controls",button("Сохранить черновик",()=>mutate("save")),button("Принять иерархию",()=>mutate("accept")));
-    if(draft)footer.append(button("Отклонить предложение",()=>mutate("discard")));body.append(footer);
+    const footer=group("mon-controls",button("Сохранить черновик",()=>mutate("save")));
+    if(approvePlan){
+      const form=node("form"), submit=node("button","Утвердить и продолжить Plan","mon-primary");
+      submit.type="submit";
+      form.onsubmit=event=>{event.preventDefault();mutate("accept");};
+      form.append(submit);footer.append(form);
+    } else {
+      footer.append(button("Принять иерархию",()=>mutate("accept")));
+      if(draft)footer.append(button("Отклонить предложение",()=>mutate("discard")));
+    }
+    body.append(footer);
     if(accepted.length)body.append(details("Принятая версия",accepted));
   }
   async function load(){try{const result=await ctx.api(path);if(live())display(result);}catch(e){if(live())problem(err,e,load);}}
@@ -489,7 +771,7 @@ function hierarchy(root,ctx,live) {
 export function mountMonitor(container,ctx) {
   const root=group("wf-monitor");container.replaceChildren(root);let active=true;
   const live=()=>active && container.contains(root);
-  const fn={monitor,board,analytics,hierarchy}[ctx.view] ?? monitor;
+  const fn={command:monitor,monitor,board,analytics,hierarchy}[ctx.view] ?? monitor;
   const dispose=fn(root,ctx,live);
   return ()=>{active=false;dispose?.();};
 }

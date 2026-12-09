@@ -207,7 +207,7 @@ class AcceptanceFlow(unittest.TestCase):
                 decision = waiting["decision"]
                 board = client.request(f"board?project_id={pid}")
                 self.assertEqual(
-                    [c["name"] for c in board["columns"] if c["tasks"]], ["Human Action Needed"]
+                    [c["name"] for c in board["columns"] if c["tasks"]], ["Approve"]
                 )
             finally:
                 client.close()

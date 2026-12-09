@@ -3,7 +3,9 @@ import hashlib
 import json
 import os
 import tempfile
+from functools import partial
 from pathlib import Path
+from .codex import public_message, run_codex
 from .engine_storage import dump, now, record, tx, uid
 
 class Suspend(Exception):
@@ -166,12 +168,30 @@ class RunContext:
                       writable=writable)
         if previous.get('session_usage'):
             kwargs['previous_usage'] = previous['session_usage']
+        def log_entry(db, kind, payload):
+            db.execute("""INSERT INTO events(run_id,task_id,story_id,phase,kind,payload,created_at)
+                       VALUES(?,?,?,?,?,?,?)""", (self.run_id, self.task['id'], self.sid, self.phase,
+                       kind, dump(dict(payload, call_id=call_id)), now()))
+
+        def on_event(kind, payload):
+            # A log entry is independent of execution state and decision revisions.
+            with tx(self.engine.store) as db:
+                log_entry(db, kind, payload)
+
+        runner = self.engine.runner
+        streams_events = (runner.func if isinstance(runner, partial) else runner) is run_codex
+        if streams_events:
+            kwargs['on_event'] = on_event
         try:
-            result = self.engine.runner(**kwargs)
+            result = runner(**kwargs)
         except Exception as exc:
             result = {'status':'failed','error':str(exc)}
         ok = result.get('status') == 'ok'
         with tx(self.engine.store) as db:
+            if ok and not streams_events:
+                message = public_message(result.get('text'))
+                if message:
+                    log_entry(db, 'agent_message', message)
             db.execute("""UPDATE calls SET status=?,error=?,session_id=?,input_tokens=?,cached_input_tokens=?,
                 output_tokens=?,finished_at=?,model=COALESCE(?,model) WHERE call_id=?""",(
                 result['status'],result.get('error'),result.get('session_id'),result.get('input_tokens'),

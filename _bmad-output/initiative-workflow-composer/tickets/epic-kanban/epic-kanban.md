@@ -24,10 +24,10 @@ sources: ["_bmad-output/initiative-workflow-composer/initiative-workflow-compose
 
 ## Requirements
 
-- **E05-REQ-01** — The board shall present the seven workflow columns in the source order.
+- **E05-REQ-01** — The board shall present the eight phases in workflow order between Backlog and Done.
 - **E05-REQ-02** — WHEN a user selects a project, the board shall show only tasks belonging to that project.
 - **E05-REQ-03** — WHEN a run reports a phase transition, the task card shall show the actual phase of the current run.
-- **E05-REQ-04** — WHILE a task awaits a human decision, the board shall place its card in Human Action Needed.
+- **E05-REQ-04** — WHILE a task awaits a human decision, the board shall keep its card in its current phase and indicate the pending decision.
 - **E05-REQ-05** — WHEN task completion is reported, the board shall place the task in Done.
 - **E05-REQ-06** — WHEN a user opens a task with a worktree, the file browser shall display that worktree's file tree.
 - **E05-REQ-07** — The task diff shall compare the current worktree with the base commit recorded at run start.
@@ -41,14 +41,12 @@ sources: ["_bmad-output/initiative-workflow-composer/initiative-workflow-compose
 | Событие или состояние задачи | Колонка |
 | --- | --- |
 | Задача сохранена, готовность и активная фаза ещё не объявлены | Backlog |
-| Объявлена готовность к исполнению, активная фаза ещё не началась | Ready |
-| Enrich, Architect, Plan | Briefing/Design |
-| Test-First, Verify, Review | Testing/Review |
-| Build | In Progress |
-| Фактическое ожидание обязательного решения человека, включая Approve | Human Action Needed |
+| Запуск ожидает начала фаз | Backlog |
+| Выполняется Enrich, Architect, Plan, Test-First, Build, Verify, Review или Approve | Одноимённая колонка |
+| Фаза ждёт ответа человека | Та же колонка, на карточке «Ожидает решения» |
 | Завершена задача после применимой приёмки и отчёта | Done |
 
-Назначенный респондент Human сам по себе колонку не меняет. Пока действует запрос к человеку, его колонка имеет приоритет. Стори одной задачи в первой версии исполняются последовательно.
+Назначенный респондент Human сам по себе колонку не меняет. При ответе карточка следует дальнейшим переходам запуска. Стори одной задачи в первой версии исполняются последовательно.
 
 ## Invariants
 
@@ -73,7 +71,7 @@ sources: ["_bmad-output/initiative-workflow-composer/initiative-workflow-compose
 
 ## Done when
 
-Выбрать проект и задачу на доске, открыть изменённый файл и его diff, увидеть переход задачи в Human Action Needed при запросе решения.
+Выбрать проект и задачу на доске, открыть изменённый файл и его diff, увидеть отметку ожидания в колонке текущей фазы при запросе решения.
 
 Открыть две задачи с разными worktree и одинаковым именем файла. Провести первую через Verify (сбой теста) → Build → Verify (успех) → Review и ожидание человека. На её карточке проверить колонку, фазу и собственный diff после изменения базовой ветки. Сравнить с задачей без worktree.
 

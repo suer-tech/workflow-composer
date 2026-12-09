@@ -80,7 +80,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request("GET", task + "/runs")[1], [])
         self.assertFalse(self.request("GET", task + "/tree")[1]["available"])
         board = self.request("GET", "/api/board")[1]["columns"]
-        self.assertEqual(len(board), 7)
+        self.assertEqual(len(board), 10)
         self.assertEqual(len(board[0]["tasks"]), 2)
         for text in ("Один", "Два"):
             self.post(prefix + "/prompts", {"phase": "plan", "role": "executor", "text": text})
@@ -118,7 +118,7 @@ class HttpTests(unittest.TestCase):
         decision = state["decision"]
         self.assertEqual(decision["kind"], "gate", decision)
         board = self.request("GET", "/api/board")[1]
-        self.assertEqual(board["columns"][5]["tasks"][0]["id"], task["id"])
+        self.assertEqual(next(c for c in board["columns"] if c["name"] == "Plan")["tasks"][0]["id"], task["id"])
         body = {"decision_id": decision["decision_id"], "revision": decision["revision"], "action": "accept"}
         self.assertEqual(self.request("POST", path + "/decisions", {**body, "revision": -1})[0], 409)
         self.post(path + "/decisions", body)
@@ -131,7 +131,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request("GET", path + "/events?after=" + str(events[-1]["id"]))[1], [])
         usage = self.request("GET", "/api/analytics?run_id=" + run["run_id"])[1]
         self.assertEqual(usage["total"]["input_tokens"], 12)
-        self.assertEqual(self.request("GET", "/api/board")[1]["columns"][6]["tasks"][0]["id"], task["id"])
+        self.assertEqual(next(c for c in self.request("GET", "/api/board")[1]["columns"] if c["name"] == "Done")["tasks"][0]["id"], task["id"])
 
     def test_hierarchy_and_git_require_explicit_decisions(self):
         project = self.project()

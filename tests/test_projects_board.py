@@ -35,16 +35,16 @@ class BoardFileBrowserTests(unittest.TestCase):
                     return next((col["name"], card["active_phase"]) for col in board["columns"]
                                 for card in col["tasks"] if card["id"] == task["id"])
 
-                self.assertEqual(location(), ("Ready", None))
-                for phase, column in (("enrich", "Briefing/Design"), ("architect", "Briefing/Design"),
-                                      ("plan", "Briefing/Design"), ("test_first", "Testing/Review"),
-                                      ("build", "In Progress"), ("verify", "Testing/Review"),
-                                      ("review", "Testing/Review"), ("approve", "Testing/Review")):
+                self.assertEqual(location(), ("Backlog", None))
+                for phase, column in (("enrich", "Enrich"), ("architect", "Architect"),
+                                      ("plan", "Plan"), ("test_first", "Test-First"),
+                                      ("build", "Build"), ("verify", "Verify"),
+                                      ("review", "Review"), ("approve", "Approve")):
                     state = {"status": "running", "task": task, "queue": [{"phase": phase}]}
                     with store.transaction() as con:
                         record(con, "run", state, "phase_started")
                     self.assertEqual(location(), (column, phase))
-                for status, column in (("waiting", "Human Action Needed"), ("done", "Done")):
+                for status, column in (("waiting", "Approve"), ("done", "Done")):
                     state["status"] = status
                     with store.transaction() as con:
                         record(con, "run", state, status)
@@ -74,8 +74,8 @@ class BoardFileBrowserTests(unittest.TestCase):
                                       for prompt in ("First", "Second", "Unstarted")]
             columns = read("board", project_id=project["id"])["columns"]
             self.assertEqual([col["name"] for col in columns], [
-                "Backlog", "Briefing/Design", "Ready", "In Progress", "Testing/Review",
-                "Human Action Needed", "Done"])
+                "Backlog", "Enrich", "Architect", "Plan", "Test-First", "Build",
+                "Verify", "Review", "Approve", "Done"])
             self.assertEqual([card["id"] for col in columns for card in col["tasks"]],
                              [first, second, backlog])
             self.assertFalse(read(f"tasks/{backlog}/tree")["available"])

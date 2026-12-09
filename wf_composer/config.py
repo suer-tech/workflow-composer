@@ -129,10 +129,17 @@ def normalise_config(config):
         path = f"phases.{key}"
         if not isinstance(value, dict) or "enabled" not in value:
             raise ValueError(f"{path}.enabled: required")
+        settings = _PHASE_SETTINGS[key]
+        # Legacy API clients edit auto_slice directly. Preserve that representation
+        # until a client explicitly selects a decomposition mode.
+        if key == "plan" and isinstance(value.get("settings"), dict) and "decomposition_mode" in value["settings"]:
+            settings = {**settings, "decomposition_mode": (("existing", "manual", "auto"), "existing")}
         phase = _check({
             "enabled": ("bool", False), "model": ("model", None),
-            "settings": (_PHASE_SETTINGS[key], {}), "gate": (_GATE, {}),
+            "settings": (settings, {}), "gate": (_GATE, {}),
         }, value, path)
+        if key == "plan" and "decomposition_mode" in phase["settings"]:
+            phase["settings"]["auto_slice"] = phase["settings"]["decomposition_mode"] == "auto"
         gate = phase["gate"]
         if gate["mode"] in ("agent", "hybrid") and not gate["reviewers"]:
             raise ValueError(f"{path}.gate.reviewers: select at least one reviewer")

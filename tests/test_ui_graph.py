@@ -44,33 +44,33 @@ def test_graph_build_dependencies_and_gate_role_settings(graph_browser):
     nodes = page.locator(".graph-node")
     assert nodes.evaluate_all("nodes => nodes.map(n => n.dataset.phase)") == [
         "enrich", "architect", "plan", "test_first", "build", "verify", "review", "approve"]
-    page.locator('[data-phase=build]').click()
+    page.locator('[data-phase=build]').locator(".phase-title").click()
     enabled = page.get_by_label("Фаза включена")
     enabled.uncheck()
     for phase in ("verify", "review", "approve"):
         expect(page.locator(f'[data-phase={phase}]')).to_contain_text("Пропуск · Build выключен")
     enabled.check()
     expect(page.locator('[data-phase=verify]')).to_have_attribute("data-state", "on")
-    page.locator('[data-phase=plan]').click()
-    page.get_by_label("Движок планирования").select_option("openspec")
+    page.locator('[data-phase=plan]').locator(".phase-title").click()
+    page.locator(".graph-inspector").get_by_label("Движок SDD").select_option("openspec")
     page.get_by_label("Модель исполнителя").select_option("fixture-executor")
     page.get_by_label("Промпт исполнителя").fill("Сформируй спецификацию.")
     page.get_by_role("button", name="Проверка результата", exact=True).click()
     page.get_by_label("Режим проверки").select_option("hybrid")
-    page.get_by_label("Модель · Судья", exact=True).select_option("fixture-judge")
-    expect(page.get_by_label("Когда запрашивать решение")).to_have_count(0)
+    page.locator(".graph-inspector").get_by_label("Модель · Судья", exact=True).select_option("fixture-judge")
+    expect(page.locator(".graph-inspector").get_by_label("Когда запрашивать решение")).to_have_count(0)
     expect(page.get_by_text("После Pass решение человека обязательно.")).to_be_visible()
     page.get_by_label("Промпт ревьюера").fill("Проверь критерии приёмки.")
-    page.get_by_label("Лимит повторов при отклонении").fill("5")
+    page.locator(".graph-inspector").get_by_label("Лимит повторов при отклонении").fill("5")
     # Leave during the debounce window. The navigation must await the latest edit.
-    page.get_by_role("button", name="Иерархия", exact=True).click()
-    expect(page.locator("nav.tabs button.active")).to_have_text("Иерархия")
-    page.get_by_role("button", name="Конструктор", exact=True).click()
-    expect(page.locator("nav.tabs button.active")).to_have_text("Конструктор")
-    page.locator('[data-phase=plan]').click()
-    expect(page.get_by_label("Движок планирования")).to_have_value("openspec")
+    page.get_by_role("button", name="Задачи", exact=True).click()
+    expect(page.get_by_role("heading", name="Карта фаз")).to_have_count(0)
+    page.get_by_role("button", name="Командный центр", exact=True).click()
+    expect(page.get_by_role("heading", name="Карта фаз")).to_be_visible()
+    page.locator('[data-phase=plan]').locator(".phase-title").click()
+    expect(page.locator(".graph-inspector").get_by_label("Движок SDD")).to_have_value("openspec")
     expect(page.locator('[data-phase=plan]')).to_contain_text("↺ Plan · лимит 5")
-    expect(page.locator(".graph-node[data-phase=plan]")).to_contain_text("Движок · OpenSpec")
+    expect(page.locator(".graph-node[data-phase=plan]").get_by_label("Движок SDD")).to_have_value("openspec")
     plan = app.settings.get_workflow(tid)["phases"]["plan"]
     assert plan["gate"]["reviewer_models"]["judge"] == "fixture-judge"
     assert plan["model"] == "fixture-executor"
@@ -83,15 +83,15 @@ def test_approve_explains_final_decision_and_advisory_judges(graph_browser):
     from playwright.sync_api import expect
     page, _, _, _ = graph_browser
     node = page.locator(".graph-node[data-phase=approve]")
-    node.click()
+    node.locator(".phase-title").click()
     page.get_by_label("Фаза включена").check()
     page.get_by_role("button", name="Проверка результата", exact=True).click()
     for mode in ("agent", "hybrid", "off", "human"):
         page.get_by_label("Режим проверки").select_option(mode)
         expect(node).to_contain_text("Общее решение человека")
         expect(node).not_to_contain_text("лимит")
-        expect(page.get_by_label("Лимит повторов при отклонении")).to_have_count(0)
-        expect(page.get_by_label("Когда запрашивать решение")).to_have_count(0)
+        expect(page.locator(".graph-inspector").get_by_label("Лимит повторов при отклонении")).to_have_count(0)
+        expect(page.locator(".graph-inspector").get_by_label("Когда запрашивать решение")).to_have_count(0)
         if mode in ("agent", "hybrid"):
             expect(node).to_contain_text("Рекомендации · judge")
             expect(page.get_by_text("Заключения Pass и Reject", exact=False)).to_be_visible()
@@ -103,10 +103,10 @@ def test_approve_explains_final_decision_and_advisory_judges(graph_browser):
 def test_conditional_human_review_is_specific_to_architect_hybrid(graph_browser):
     from playwright.sync_api import expect
     page, _, _, _ = graph_browser
-    page.locator(".graph-node[data-phase=architect]").click()
+    page.locator(".graph-node[data-phase=architect]").locator(".phase-title").click()
     page.get_by_role("button", name="Проверка результата", exact=True).click()
     mode = page.get_by_label("Режим проверки")
-    condition = page.get_by_label("Когда запрашивать решение")
+    condition = page.locator(".graph-inspector").get_by_label("Когда запрашивать решение")
     mode.select_option("hybrid")
     condition.select_option("on_findings")
     mode.select_option("human")
@@ -125,7 +125,7 @@ def test_graph_template_is_independent_and_survives_reload(graph_browser):
     page.get_by_label("Название шаблона").fill("Проверка <UI>")
     page.get_by_role("button", name="Сохранить шаблон").click()
     expect(page.get_by_label("Исходная конфигурация")).to_have_value("t/Проверка <UI>")
-    page.locator('[data-phase=build]').click()
+    page.locator('[data-phase=build]').locator(".phase-title").click()
     page.get_by_label("Фаза включена").uncheck()
     expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
     page.reload()
@@ -151,8 +151,8 @@ def test_latest_edit_while_previous_save_in_flight(graph_browser, monkeypatch):
         return save_workflow(task_id, config)
 
     monkeypatch.setattr(app.settings, "save_workflow", delayed)
-    page.locator('[data-phase=plan]').click()
-    engine = page.get_by_label("Движок планирования")
+    page.locator('[data-phase=plan]').locator(".phase-title").click()
+    engine = page.locator(".graph-inspector").get_by_label("Движок SDD")
     engine.select_option("openspec")
     assert started.wait(5)
     try:
@@ -168,7 +168,7 @@ def test_mobile_map_and_inspector_focus(graph_browser):
     page, _, _, _ = graph_browser
     page.set_viewport_size({"width": 390, "height": 844})
     verify = page.locator(".graph-node[data-phase=verify]")
-    verify.click()
+    verify.locator(".phase-title").click()
     expect(page.locator(".graph-inspector")).to_be_focused()
     expect(page.get_by_role("heading", name="Verify · Инспектор")).to_be_in_viewport()
     page.get_by_role("button", name="К карте фаз").click()
@@ -176,29 +176,222 @@ def test_mobile_map_and_inspector_focus(graph_browser):
     expect(verify).to_be_in_viewport()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
+
+def assert_map_geometry(page):
+    # Endpoints in screen coordinates must still touch the two cards after zoom.
+    page.wait_for_function("""() => {
+      const cards = [...document.querySelectorAll('.graph-map .graph-node,.graph-map .graph-delivery')];
+      const paths = [...document.querySelectorAll('.graph-links > path')];
+      if (cards.length !== 9 || paths.length !== 8) return false;
+      const bounds = cards.map(c => c.getBoundingClientRect());
+      const similar = (a,b) => Math.abs(a-b) < 1.5;
+      if (!bounds.every(b => similar(b.height, bounds[0].height))) return false;
+      return paths.every((path, i) => {
+        const from = bounds[i], to = bounds[i+1];
+        const transform = path.getScreenCTM();
+        const start = path.getPointAtLength(0).matrixTransform(transform);
+        const end = path.getPointAtLength(path.getTotalLength()).matrixTransform(transform);
+        const sameRow = similar(from.top, to.top);
+        return path.hasAttribute('marker-end') && (sameRow
+          ? similar(start.x,from.right) && similar(end.x,to.left) &&
+            similar(start.y,from.top+from.height/2) && similar(end.y,to.top+to.height/2)
+          : similar(start.x,from.left+from.width/2) && similar(end.x,to.left+to.width/2) &&
+            similar(start.y,from.bottom) && similar(end.y,to.top));
+      });
+    }""")
+
+
+def test_plan_fields_commit_and_launch_options(graph_browser):
+    from playwright.sync_api import expect
+    page, app, _, tid = graph_browser
+    plan = page.locator('[data-phase=plan]')
+    inspector = page.locator('.graph-inspector')
+    mode = plan.get_by_label("Декомпозиция", exact=True)
+    engine = plan.get_by_label("Движок SDD", exact=True)
+    expect(mode).to_have_value("existing")
+    mode.select_option("auto")
+    expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
+    assert app.settings.get_workflow(tid)["phases"]["plan"]["settings"]["auto_slice"]
+    mode.select_option("manual")
+    expect(inspector.get_by_label("Декомпозиция")).to_have_value("manual")
+    engine.select_option("openspec")
+    expect(inspector.get_by_label("Движок SDD")).to_have_value("openspec")
+    inspector.get_by_label("Движок SDD").select_option("speckit")
+    expect(engine).to_have_value("speckit")
+    plan.get_by_role("button", name="Открыть эпики и стори").click()
+    expect(page.get_by_role("button", name="К списку стори")).to_be_focused()
+    commit = page.get_by_role("button", name="Commit · автокоммит")
+    expect(commit).to_have_attribute("aria-pressed", "false")
+    commit.focus()
+    commit.press("Space")
+    expect(commit).to_have_attribute("aria-pressed", "true")
+    expect(commit).to_contain_text("×")
+    assert "после успешного завершения" in commit.get_attribute("title")
+    page.get_by_role("button", name="Запустить задачу").click()
+    merge = page.get_by_label("Слить изменения в базовую ветку после автокоммита")
+    expect(merge).to_be_visible()
+    expect(merge).not_to_be_checked()
+    page.get_by_role("button", name="Отмена", exact=True).click()
+    page.get_by_role("button", name="Включить фазу Build", exact=True).click()
+    expect(commit).to_be_disabled()
+    expect(commit).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="Запустить задачу").click()
+    expect(merge).to_have_count(0)
+    page.get_by_role("button", name="Отмена", exact=True).click()
+    page.reload()
+    expect(mode).to_have_value("manual")
+    expect(engine).to_have_value("speckit")
+    saved = app.settings.get_workflow(tid)
+    assert saved["completion"]["auto_commit"] and not saved["phases"]["plan"]["settings"]["auto_slice"]
+    expect(commit).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".command-telemetry .metric")).to_have_count(3)
+
+
+def test_inline_switch_updates_saved_graph_and_build_dependants(graph_browser):
+    from playwright.sync_api import expect
+    page, _, _, _ = graph_browser
+    switch = page.get_by_role("button", name="Включить фазу Build", exact=True)
+    switch.click()
+    expect(switch).to_have_attribute("aria-pressed", "false")
+    expect(page.get_by_role("button", name="Включить фазу Verify", exact=True)).to_be_disabled()
+    expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
+    page.reload()
+    expect(switch).to_have_attribute("aria-pressed", "false")
+    switch.click()
+    expect(page.get_by_role("button", name="Включить фазу Verify", exact=True)).to_be_enabled()
+
+
+def test_card_phase_settings_and_conditional_gate_fields(graph_browser):
+    from playwright.sync_api import expect
+    page, app, _, tid = graph_browser
+    inspector = page.locator(".graph-inspector")
+    arch = page.locator("[data-phase=architect]")
+    arch.get_by_role("button", name="Включить фазу Architect").click()
+    for mode in ("off", "agent", "human"):
+        arch.get_by_role("button", name="Гейт Architect · " + mode).click()
+    arch.get_by_label("Когда запрашивать решение").select_option("on_findings")
+    arch.get_by_label("Модель · Судья").select_option("fixture-judge")
+    arch.get_by_label("Лимит повторов при отклонении").fill("4")
+    expect(arch).to_contain_text("↺ Architect · лимит 4")
+    inspector.get_by_role("button", name="Проверка результата").click()
+    expect(inspector.get_by_label("Когда запрашивать решение")).to_have_value("on_findings")
+    expect(inspector.get_by_label("Лимит повторов при отклонении")).to_have_value("4")
+    review = page.locator("[data-phase=review]")
+    review.get_by_label("Дублирование, %").fill("12")
+    approve = page.locator("[data-phase=approve]")
+    approve.get_by_role("button", name="Включить фазу Approve").click()
+    trigger = approve.get_by_role("button", name="Approve · Затронут DDD Core")
+    expect(trigger).to_have_count(0)
+    approve.get_by_label("Участие человека").select_option("any_trigger")
+    trigger.click()
+    expect(trigger).to_contain_text("×")
+    expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
+    phases = app.settings.get_workflow(tid)["phases"]
+    assert phases["architect"]["gate"]["reviewer_models"]["judge"] == "fixture-judge"
+    assert phases["review"]["settings"]["thresholds"]["duplication"] == 12
+    assert phases["approve"]["settings"]["triggers"] == ["ddd_core"]
+
+
+def test_card_keyboard_steps_model_gate_and_responsive_layout(graph_browser):
+    from playwright.sync_api import expect
+    page, app, _, tid = graph_browser
+    enrich = page.locator('.graph-node[data-phase="enrich"]')
+    enrich.focus()
+    enrich.press("l")
+    architect = page.locator('.graph-node[data-phase="architect"]')
+    expect(architect).to_be_focused()
+    architect.press("ArrowLeft")
+    enrich.press("j")
+    step = page.get_by_role("button", name="Enrich · Исследование кода", exact=True)
+    expect(step).to_be_focused()
+    before = step.get_attribute("aria-pressed")
+    step.press("Space")
+    expect(step).to_have_attribute("aria-pressed", "false" if before == "true" else "true")
+    step.press("k")
+    expect(enrich).to_be_focused()
+    enrich.press("g")
+    expect(page.get_by_role("button", name="Гейт Enrich · agent")).to_be_visible()
+    page.get_by_label("Модель фазы Enrich").select_option("fixture-judge")
+    expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
+    phase = app.settings.get_workflow(tid)["phases"]["enrich"]
+    assert phase["model"] == "fixture-judge" and phase["gate"]["mode"] == "agent"
+    assert phase["settings"]["code_research"] == (before == "false")
+    for width in (360, 768, 1100):
+        page.set_viewport_size({"width": width, "height": 840})
+        viewport_width, content_width = page.locator(".pipeline-viewport").evaluate("node => [node.clientWidth, node.scrollWidth]")
+        assert content_width <= viewport_width, (width, content_width, viewport_width)
+        assert_map_geometry(page)
+    viewport = page.locator(".pipeline-viewport")
+    viewport.dispatch_event("wheel", {"ctrlKey": True, "deltaY": -60})
+    reset = page.get_by_role("button", name="Сбросить масштаб карты")
+    expect(reset).to_have_text("110%")
+    assert_map_geometry(page)
+    reset.click()
+    expect(reset).to_have_text("100%")
+    assert_map_geometry(page)
+    assert viewport.evaluate("node => node.scrollWidth <= node.clientWidth")
+
+
+def test_run_map_marks_completed_stories_and_invalidates_on_rework(graph_browser):
+    from playwright.sync_api import expect
+    from wf_composer.config import factory_preset
+    page, _, _, _ = graph_browser
+    result = page.evaluate("""async config => {
+      const {mountGraph} = await import('/static/graph.js');
+      const host = document.createElement('section');
+      host.id = 'run-map';
+      document.body.append(host);
+      const run = {status:'running',phase:'verify',stories:[{id:'S1'},{id:'S2'}]};
+      const graph = mountGraph(host, {config,run});
+      const events = [{kind:'phase_completed',phase:'build',story_id:'S1'}];
+      const at = () => host.querySelector('[data-phase=build]').dataset.state;
+      graph.updateRun(run, events);
+      const partial = at();
+      events.push({kind:'phase_completed',phase:'build',story_id:'S2'});
+      graph.updateRun(run, events);
+      const past = at();
+      events.push({kind:'phase_completed',phase:'verify',story_id:'S2'},
+                  {kind:'transition',phase:'build',story_id:'S2'});
+      graph.updateRun({...run,phase:'build'}, events);
+      const active = at();
+      graph.updateRun({...run,phase:'verify'}, events);
+      const reopened = at();
+      const rework = [{kind:'phase_completed',phase:'plan',story_id:null},
+        {kind:'decision',phase:'approve',payload:{action:'rework',args:{phase:'plan',story_ids:['S1','S2']}}},
+        {kind:'phase_completed',phase:'plan',story_id:'S1'}];
+      const plan = () => host.querySelector('[data-phase=plan]').dataset.state;
+      graph.updateRun(run, rework);
+      const remaining = plan();
+      graph.updateRun(run, [...rework, {kind:'phase_completed',phase:'plan',story_id:'S2'}]);
+      return [partial, past, active, reopened, graph.presetCommands().length, remaining, plan()];
+    }""", factory_preset("fast"))
+    assert result == ["on", "past", "running", "on", 0, "on", "past"]
+    run_map = page.locator("#run-map")
+    expect(run_map.locator(".phase-option:enabled, .gate:enabled, select.model-badge")).to_have_count(0)
+
 def test_per_reviewer_prompts_survive_tab_switch_and_reload(graph_browser):
     from playwright.sync_api import expect
     page, app, pid, _ = graph_browser
-    page.locator(".graph-node[data-phase=review]").click()
-    page.get_by_label("Security", exact=True).check()
-    page.get_by_label("Correctness", exact=True).check()
+    page.locator(".graph-node[data-phase=review]").locator(".phase-title").click()
+    page.locator(".graph-inspector").get_by_label("Security", exact=True).check()
+    page.locator(".graph-inspector").get_by_label("Correctness", exact=True).check()
     page.get_by_label("Перепроверять находки агентом Adversarial").check()
-    page.get_by_label("Модель · Adversarial").select_option("fixture-judge")
-    page.get_by_label("Модель · Security").select_option("fixture-executor")
+    page.locator(".graph-inspector").get_by_label("Модель · Adversarial").select_option("fixture-judge")
+    page.locator(".graph-inspector").get_by_label("Модель · Security").select_option("fixture-executor")
     page.get_by_label("Фаза включена").check()
-    expect(page.locator(".graph-node[data-phase=review]")).to_contain_text("Перепроверка · Adversarial")
-    expect(page.locator(".graph-node[data-phase=review]")).to_contain_text("Чистых раундов подряд · 2")
+    expect(page.get_by_role("button", name="Review · Перепроверка Adversarial")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".graph-node[data-phase=review]").get_by_label("Чистых раундов подряд")).to_have_value("2")
     for name in ("Security", "Correctness", "Adversarial"):
         page.get_by_label("Промпт · " + name, exact=True).fill("Отдельная инструкция " + name)
     page.get_by_role("button", name="Проверка результата", exact=True).click()
     page.get_by_label("Режим проверки").select_option("hybrid")
-    page.get_by_label("Судья", exact=True).check()
+    page.locator(".graph-inspector").get_by_label("Судья", exact=True).check()
     page.get_by_label("Промпт · Судья").fill("Проверить заключения")
     expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
     page.reload()
-    page.locator(".graph-node[data-phase=review]").click()
-    expect(page.get_by_label("Модель · Adversarial")).to_have_value("fixture-judge")
-    expect(page.get_by_label("Модель · Security")).to_have_value("fixture-executor")
+    page.locator(".graph-node[data-phase=review]").locator(".phase-title").click()
+    expect(page.locator(".graph-inspector").get_by_label("Модель · Adversarial")).to_have_value("fixture-judge")
+    expect(page.locator(".graph-inspector").get_by_label("Модель · Security")).to_have_value("fixture-executor")
     for name in ("Security", "Correctness", "Adversarial"):
         expect(page.get_by_label("Промпт · " + name, exact=True)).to_have_value("Отдельная инструкция " + name)
     assert app.settings.prompt_snapshot(pid)["review"]["reviewer:judge"]["text"] == "Проверить заключения"
@@ -206,7 +399,7 @@ def test_per_reviewer_prompts_survive_tab_switch_and_reload(graph_browser):
 def test_empty_prompt_restores_version_and_human_gate_always_waits(graph_browser):
     from playwright.sync_api import expect
     page, app, pid, _ = graph_browser
-    page.locator(".graph-node[data-phase=plan]").click()
+    page.locator(".graph-node[data-phase=plan]").locator(".phase-title").click()
     prompt = page.get_by_label("Промпт исполнителя")
     prompt.fill("Сохранённая версия")
     expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
@@ -217,6 +410,59 @@ def test_empty_prompt_restores_version_and_human_gate_always_waits(graph_browser
     page.get_by_role("button", name="Проверка результата", exact=True).click()
     page.get_by_label("Режим проверки").select_option("human")
     expect(page.get_by_text("Решение человека запрашивается всегда.")).to_be_visible()
-    expect(page.get_by_label("Когда запрашивать решение")).to_have_count(0)
-    page.get_by_role("button", name="Иерархия", exact=True).click()
+    expect(page.locator(".graph-inspector").get_by_label("Когда запрашивать решение")).to_have_count(0)
+    page.get_by_role("button", name="Задачи", exact=True).click()
     assert len(app.settings.prompt_history(pid, "plan", "executor")) == 1
+
+
+def test_card_prompt_versions_sync_with_inspector_and_snapshot(graph_browser):
+    from playwright.sync_api import expect
+    page, app, pid, tid = graph_browser
+    plan = page.locator("[data-phase=plan]")
+    inspector = page.locator(".graph-inspector")
+    plan.locator(".phase-prompts summary").click()
+    # Enrich remains selected. The editor in Plan must still save a Plan prompt.
+    expect(inspector.get_by_role("heading")).to_have_text("Enrich · Инспектор")
+    card_prompt = plan.get_by_label("Промпт исполнителя", exact=True)
+    card_prompt.fill("Составь спецификацию.")
+    expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
+    expect(card_prompt).to_be_focused()
+    expect(plan.locator(".prompt-version")).to_contain_text("версия 1")
+    plan.get_by_role("button", name="Открыть настройки Plan").click()
+    copy = inspector.get_by_label("Промпт исполнителя", exact=True)
+    expect(copy).to_have_value("Составь спецификацию.")
+    copy.fill("Опиши границы.")
+    expect(card_prompt).to_have_value("Опиши границы.")
+    card_prompt.fill("Укажи критерии.")
+    expect(copy).to_have_value("Укажи критерии.")
+    expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
+    expect(card_prompt).to_be_focused()
+    prompts = app.settings.prompt_snapshot(pid)
+    assert prompts["plan"]["executor"]["text"] == "Укажи критерии."
+    assert prompts.get("enrich", {}).get("executor", {}).get("text") != "Составь спецификацию."
+    review = page.locator("[data-phase=review]")
+    review.get_by_role("button", name="Гейт Review · off").click()
+    review.get_by_label("Correctness", exact=True).check()
+    review.locator(".phase-prompts summary").click()
+    judge = review.get_by_label("Промпт · Correctness", exact=True)
+    expect(judge).to_have_count(1)
+    judge.fill("Проверь контракт.")
+    expect(inspector.get_by_label("Промпт · Correctness", exact=True)).to_have_value("Проверь контракт.")
+    expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
+    review.locator(".phase-prompts summary").click()
+    expect(judge).to_have_count(0)
+    page.reload()
+    review.locator(".phase-prompts summary").click()
+    expect(judge).to_have_value("Проверь контракт.")
+    page.evaluate("""async ({config,prompts}) => {
+      const {mountGraph} = await import('/static/graph.js');
+      const host = document.body.appendChild(document.createElement('section'));
+      host.id = 'history-prompts';
+      mountGraph(host,{config,run:{status:'done',prompts}});
+    }""", {"config": app.settings.get_workflow(tid), "prompts": prompts})
+    past = page.locator("#history-prompts [data-phase=plan]")
+    past.locator(".phase-prompts summary").click()
+    historical = past.get_by_label("Промпт исполнителя", exact=True)
+    expect(historical).to_have_value("Укажи критерии.")
+    expect(historical).to_be_disabled()
+    expect(past.locator(".prompt-version")).to_contain_text("версия " + str(prompts["plan"]["executor"]["version"]))

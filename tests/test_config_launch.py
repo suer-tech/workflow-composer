@@ -52,36 +52,37 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
             with closing(server.app.store.connect()) as db:
                 assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
             page.get_by_role("button", name="Применить предложение").click()
-            page.locator('[data-phase=plan]').click()
-            page.get_by_label("Движок планирования").select_option("openspec")
-            page.get_by_label("Промпт исполнителя").fill("Use the saved plan instructions.")
-            page.get_by_label("Модель исполнителя").select_option("plan-writer")
+            inspector = page.locator(".graph-inspector")
+            page.get_by_role("button", name="Открыть настройки Plan", exact=True).click()
+            inspector.get_by_label("Движок SDD").select_option("openspec")
+            inspector.get_by_label("Промпт исполнителя").fill("Use the saved plan instructions.")
+            inspector.get_by_label("Модель исполнителя").select_option("plan-writer")
             page.get_by_role("button", name="Проверка результата", exact=True).click()
-            page.get_by_label("Режим проверки").select_option("hybrid")
-            page.get_by_label("Модель · Судья", exact=True).select_option("plan-judge")
-            page.get_by_label("Промпт ревьюера").fill("Check the button label.")
+            inspector.get_by_label("Режим проверки").select_option("hybrid")
+            inspector.get_by_label("Модель · Судья", exact=True).select_option("plan-judge")
+            inspector.get_by_label("Промпт ревьюера").fill("Check the button label.")
             for name in custom_judges:
-                page.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
-            page.get_by_label("Модель · Lead QA", exact=True).select_option("plan-judge")
+                inspector.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
+            inspector.get_by_label("Модель · Lead QA", exact=True).select_option("plan-judge")
             for name in ("Security", "Correctness"):
-                page.get_by_label(name, exact=True).check()
-                page.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
-            page.get_by_label("Лимит повторов при отклонении").fill("4")
+                inspector.get_by_label(name, exact=True).check()
+                inspector.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
+            inspector.get_by_label("Лимит повторов при отклонении").fill("4")
             expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
             page.reload()
             for phase in ("verify", "review", "approve"):
                 expect(page.locator(f'[data-phase={phase}]')).to_contain_text("Пропуск · Build выключен")
-            page.locator('[data-phase=plan]').click()
-            expect(page.get_by_label("Движок планирования")).to_have_value("openspec")
-            expect(page.get_by_label("Модель исполнителя")).to_have_value("plan-writer")
+            page.get_by_role("button", name="Открыть настройки Plan", exact=True).click()
+            expect(inspector.get_by_label("Движок SDD")).to_have_value("openspec")
+            expect(inspector.get_by_label("Модель исполнителя")).to_have_value("plan-writer")
             page.get_by_role("button", name="Проверка результата", exact=True).click()
-            expect(page.get_by_label("Модель · Судья", exact=True)).to_have_value("plan-judge")
+            expect(inspector.get_by_label("Модель · Судья", exact=True)).to_have_value("plan-judge")
             for name in custom_judges:
-                expect(page.get_by_label("Промпт · " + name, exact=True)).to_have_value(
+                expect(inspector.get_by_label("Промпт · " + name, exact=True)).to_have_value(
                     "Instructions for " + name)
                 assert server.app.settings.prompt_history(project["id"], "plan", "reviewer:" + name) == [
                     {"version": 1, "text": "Instructions for " + name}]
-            expect(page.get_by_label("Лимит повторов при отклонении")).to_have_value("4")
+            expect(inspector.get_by_label("Лимит повторов при отклонении")).to_have_value("4")
             page.get_by_role("button", name="Запустить задачу").click()
             with page.expect_response(lambda r: r.request.method == "POST"
                                       and r.url.endswith("/runs")) as launch:

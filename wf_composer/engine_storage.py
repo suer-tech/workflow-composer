@@ -32,10 +32,15 @@ SCHEMA = (
     input_tokens INTEGER,cached_input_tokens INTEGER,output_tokens INTEGER,started_at TEXT,finished_at TEXT,error TEXT)""",
     """CREATE TABLE IF NOT EXISTS engine_decisions(decision_id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(run_id),
     revision INTEGER NOT NULL, action TEXT, args TEXT)""",
+    """CREATE TABLE IF NOT EXISTS run_requests(
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id), action TEXT NOT NULL CHECK(action IN ('pause','stop')))""",
     """CREATE TABLE IF NOT EXISTS engine_hierarchy(task_id TEXT PRIMARY KEY REFERENCES tasks(id),
     revision INTEGER NOT NULL, hierarchy_json TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS calls_run ON calls(run_id)",
     "CREATE INDEX IF NOT EXISTS events_run ON events(run_id,id)",
+    "CREATE INDEX IF NOT EXISTS runs_project_latest ON runs(project_id,task_id,created_at DESC)",
+    """CREATE INDEX IF NOT EXISTS events_workspace ON events(run_id,id)
+       WHERE kind IN ('started','transition','phase_started','phase_completed','review_deferred','waiting','decision')""",
 )
 
 def record(db, run_id, state, kind, payload=None):

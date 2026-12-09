@@ -139,6 +139,35 @@ class RoutingTests(unittest.TestCase):
     def test_reviewed_edit_reaches_auto_slice_and_report(self):
         self.check_manual_plan('edit_review')
 
+    def test_manual_decomposition_waits_for_approved_stories_and_resumes_in_order(self):
+        c = self.case
+        c.enable('plan', 'build')
+        c.cfg['phases']['plan']['settings']['decomposition_mode'] = 'manual'
+        (Path(c.project['path']) / '.wf-composer' / 'context_pack.md').write_text('Shared')
+        run = c.start(init_git=True, allow_empty_commit=True)
+        waiting = c.wait(run, 'waiting', 'manual_hierarchy')
+        self.assertEqual(waiting['phase'], 'plan')
+        self.assertEqual(waiting['stories'], [])
+        self.assertFalse(any('Decompose the following task' in call['prompt'] for call in c.calls))
+        c.engine = engine_tests.Engine(c.store, runner=c.run_model)
+        with self.assertRaisesRegex(ValueError, 'хотя бы одну стори'):
+            c.decide(run, waiting, 'accept', {'epics': [], 'hierarchy_revision': 0})
+        tree = [{'id': 'E', 'title': 'Epic', 'stories': [{'id': sid, 'title': sid} for sid in ('A', 'B')]}]
+        draft = c.engine.hierarchy.save_draft(c.task['id'], tree, revision=0)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            c.decide(run, waiting, 'accept', {'epics': tree, 'hierarchy_revision': 0})
+        args = {'epics': tree, 'hierarchy_revision': draft['revision']}
+        c.decide(run, waiting, 'accept', args)
+        c.wait(run, 'done')
+        self.assertEqual(c.decide(run, waiting, 'accept', args)['status'], 'done')
+        self.assertEqual([event['story_id'] for event in c.engine.events(run)
+                          if event['phase'] == 'build' and event['kind'] == 'phase_started'], ['A', 'B'])
+        c.cfg['phases']['build']['enabled'] = False
+        self.assertEqual([s['id'] for s in c.wait(c.start(), 'done')['stories']], ['A', 'B'])
+        from wf_composer.project_workspace import project_workspace
+        overview, = project_workspace(c.store, c.project['id'])
+        self.assertEqual(overview['story_phases'], {'A': 'done', 'B': 'done'})
+
     def test_empty_accepted_tree_keeps_whole_task_build(self):
         c = self.case
         c.enable('plan','build','approve')
