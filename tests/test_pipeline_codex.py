@@ -1,0 +1,93 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from wf_composer.codex import _parse, run_codex
+
+
+def stream(*events):
+    return "\n".join(map(json.dumps, events))
+
+
+class TestCodexExecution(unittest.TestCase):
+    def test_resume_usage_is_a_difference_not_session_total(self):
+        session = str(uuid4())
+        events = stream({"type": "thread.started", "thread_id": session},
+                        {"type": "turn.completed", "usage": {
+                            "input_tokens": 40, "cached_input_tokens": 9, "output_tokens": 13}})
+        parsed = _parse(events, "", 0, session, previous_usage={
+            "input_tokens": 30, "cached_input_tokens": 4, "output_tokens": 3})
+        self.assertEqual((parsed["input_tokens"], parsed["cached_input_tokens"],
+                          parsed["output_tokens"]), (10, 5, 10))
+        self.assertEqual(parsed["session_usage"]["input_tokens"], 40)
+        self.assertIsNone(_parse(events, "", 0, session)["input_tokens"])
+
+    def test_failure_retains_agent_text_session_errors_and_stderr(self):
+        session = str(uuid4())
+        events = stream({"type": "thread.started", "thread_id": session},
+                        {"type": "item.completed", "item": {"type": "agent_message", "text": "partial"}},
+                        {"type": "turn.failed", "error": {"message": "unknown model"}})
+        result = _parse(events, "diagnostic", 1, None)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["session_id"], session)
+        self.assertEqual(result["text"], "partial")
+        self.assertIn("unknown model", result["error"])
+        self.assertIn("diagnostic", result["error"])
+        self.assertIsNone(result["output_tokens"])
+
+    def test_malformed_stream_and_unexpected_thread_cannot_succeed(self):
+        session = str(uuid4())
+        events = stream({"type": "thread.started", "thread_id": str(uuid4())},
+                        {"type": "turn.completed", "usage": None})
+        result = _parse("junk\n" + events, "", 0, session)
+        self.assertIn("JSONL", result["error"])
+        self.assertIn("thread ID", result["error"])
+        self.assertEqual(result["session_id"], session)
+
+    def test_recovered_connection_and_tool_output_are_not_final_message(self):
+        events = stream({"type": "error", "message": "Reconnecting..."},
+                        {"type": "item.completed", "item": {"type": "command_execution", "text": "junk"}},
+                        {"type": "item.completed", "item": {"type": "agent_message", "text": "final"}},
+                        {"type": "turn.completed", "usage": {"cached_input_tokens": 0}})
+        result = _parse(events, "", 0, None)
+        self.assertEqual(result["text"], "final")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["cached_input_tokens"], 0)
+
+    @patch("wf_composer.codex.subprocess.Popen")
+    def test_resume_passes_exact_prompt_and_model_without_shell(self, popen):
+        session = str(uuid4())
+        process = popen.return_value
+        process.returncode = 0
+        process.communicate.return_value = (b'{"type":"turn.completed"}', b'')
+        prompt = "Строка & whoami\n$HOME"
+        with tempfile.TemporaryDirectory() as root:
+            run_codex(workspace=root, prompt=prompt, model="specific-model", writable=True,
+                      session_id=session, timeout=7, cli_path="my-codex")
+            argv = popen.call_args.args[0]
+            self.assertEqual(argv, ["my-codex", "exec", "--cd", str(Path(root).resolve()),
+                                    "--sandbox", "workspace-write", "resume", "--skip-git-repo-check",
+                                    "--json", "--model", "specific-model", session, "-"])
+            process.communicate.assert_called_once_with(prompt.encode(), timeout=7)
+
+    def test_timeout_and_unknown_model_are_distinct(self):
+        with patch("wf_composer.codex.subprocess.Popen") as popen, patch("wf_composer.codex._kill_tree") as kill:
+            import subprocess
+            process = popen.return_value
+            process.returncode = -1
+            process.communicate.side_effect = [subprocess.TimeoutExpired("codex", 1), (b'', b'partial stderr')]
+            result = run_codex(workspace=".", prompt="test", timeout=1, cli_path="codex")
+            kill.assert_called_once_with(process)
+            self.assertIn("timed out", result["error"])
+            self.assertIn("partial stderr", result["error"])
+
+    def test_unavailable_executable_and_session_option_are_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            missing = str(Path(root) / "missing-codex")
+            result = run_codex(workspace=root, prompt="test", cli_path=missing)
+            self.assertEqual(result["status"], "failed")
+            result = run_codex(workspace=root, prompt="test", cli_path=missing, session_id="--last")
+            self.assertIn("UUID", result["error"])
