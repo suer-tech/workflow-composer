@@ -17,6 +17,8 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
     for phase, record in proposed["phases"].items():
         record["enabled"] = phase in {"enrich", "plan", "verify", "review", "approve"}
     proposed["phases"]["enrich"]["settings"].update(depth="short", code_research=False)
+    custom_judges = ("Lead QA", "Lead-QA", "__proto__")
+    proposed["phases"]["plan"]["gate"]["reviewers"] = ["judge", *custom_judges]
     calls = []
 
     def runner(**request):
@@ -58,6 +60,9 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
             page.get_by_label("Режим проверки").select_option("hybrid")
             page.get_by_label("Модель · Судья", exact=True).select_option("plan-judge")
             page.get_by_label("Промпт ревьюера").fill("Check the button label.")
+            for name in custom_judges:
+                page.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
+            page.get_by_label("Модель · Lead QA", exact=True).select_option("plan-judge")
             for name in ("Security", "Correctness"):
                 page.get_by_label(name, exact=True).check()
                 page.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
@@ -71,6 +76,11 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
             expect(page.get_by_label("Модель исполнителя")).to_have_value("plan-writer")
             page.get_by_role("button", name="Проверка результата", exact=True).click()
             expect(page.get_by_label("Модель · Судья", exact=True)).to_have_value("plan-judge")
+            for name in custom_judges:
+                expect(page.get_by_label("Промпт · " + name, exact=True)).to_have_value(
+                    "Instructions for " + name)
+                assert server.app.settings.prompt_history(project["id"], "plan", "reviewer:" + name) == [
+                    {"version": 1, "text": "Instructions for " + name}]
             expect(page.get_by_label("Лимит повторов при отклонении")).to_have_value("4")
             page.get_by_role("button", name="Запустить задачу").click()
             with page.expect_response(lambda r: r.request.method == "POST"
@@ -85,26 +95,31 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
             submit.click()
             expect(page.get_by_label("Действие", exact=True)).to_have_value("accept", timeout=15000)
             assert server.app.engine.state(rid)["decision"]["kind"] == "gate"
-            assert len(calls) == 6
+            assert len(calls) == 9
             submit.click()
             expect(page.locator(".mon-meta")).to_contain_text("Завершён", timeout=15000)
             page.get_by_role("button", name="Открыть отчёт").click()
             expect(page.locator(".mon-report")).to_contain_text("Save changes")
             browser.close()
-        assert len(calls) == 6
+        assert len(calls) == 9
         assert '"ui/button"' in calls[0]["prompt"]
         assert "Planning engine: openspec" in calls[2]["prompt"]
         assert "Use the saved plan instructions." in calls[2]["prompt"]
         assert calls[2]["model"] == "plan-writer"
         assert "Check the button label." in calls[3]["prompt"]
         assert calls[3]["model"] == "plan-judge"
+        for name in custom_judges:
+            request = next(call for call in calls if "Assess this phase output as " + name + "." in call["prompt"])
+            assert request["prompt"].split("\n\n")[0] == "Instructions for " + name
+            if name == "Lead QA":
+                assert request["model"] == "plan-judge"
         for name in ("Security", "Correctness"):
             prompt = next(call["prompt"] for call in calls
                           if "Assess this phase output as " + name.lower() + "." in call["prompt"])
             assert prompt.split("\n\n")[0] == "Instructions for " + name
             assert "Instructions for future runs only" not in prompt
         assert (Path(project["path"]) / ".wf-composer" / "runs" / rid / "summary_report.md").is_file()
-        assert server.app.analytics.summary(run_id=rid)["total"]["input_tokens"] == 35
+        assert server.app.analytics.summary(run_id=rid)["total"]["input_tokens"] == 56
     finally:
         server.shutdown()
         thread.join()

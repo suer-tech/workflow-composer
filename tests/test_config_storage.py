@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from wf_composer.config import effective_phases, factory_preset
+from wf_composer.config import effective_phases, factory_preset, normalise_config
 from wf_composer.projects import create_task, open_project
 from wf_composer.pipeline import Engine
 from wf_composer.settings import SettingsService
@@ -71,16 +71,56 @@ class SettingsStorageTests(unittest.TestCase):
         self.assertEqual(settings.prompt_snapshot(self.project)["plan"]["reviewer:security"]["version"], 3)
 
     def test_named_role_validation_matches_database_constraint(self):
-        for role in ("reviewer:a", "reviewer:architecture_compliance", "reviewer:qa-2"):
-            self.settings.save_prompt(self.project, "plan", role, "ok")
-        for role in ("reviewer:", "reviewer:-qa", "reviewer:qa_", "reviewer:QA", "reviewer:a/b",
-                     "reviewer:a:b", "reviewer:x\x00z", "executor:qa"):
-            with self.subTest(role=role):
+        names = ["Lead QA", "lead qa", " Lead QA ", "Судья: интерфейс", "🔎", "é", "e\u0301", "\U0010ffff"]
+        cfg = factory_preset("fast")
+        gate = cfg["phases"]["plan"]["gate"]
+        gate.update(reviewers=names, reviewer_models={name: "m" for name in names})
+        self.assertEqual(normalise_config(cfg)["phases"]["plan"]["gate"], gate)
+        for name in names:
+            self.settings.save_prompt(self.project, "plan", "reviewer:" + name, name)
+        self.assertEqual(self.settings.prompt_snapshot(self.project)["plan"],
+                         {"reviewer:" + name: {"version": 1, "text": name} for name in names})
+        for name in ("", " ", "\t\r", "\u2002\u001f", "x\x00y", "x\ud800y"):
+            role = "reviewer:" + name
+            with self.subTest(name=name):
+                for field, invalid in (("reviewers", [name]), ("reviewer_models", {name: "m"})):
+                    previous = gate[field]
+                    gate[field] = invalid
+                    with self.assertRaises(ValueError):
+                        normalise_config(cfg)
+                    gate[field] = previous
                 with self.assertRaises(ValueError):
                     self.settings.save_prompt(self.project, "plan", role, "invalid")
-                with closing(self.store.connect()) as db, db, self.assertRaises(sqlite3.IntegrityError):
+                error = UnicodeEncodeError if "\ud800" in role else sqlite3.IntegrityError
+                with closing(self.store.connect()) as db, db, self.assertRaises(error):
                     db.execute("INSERT INTO prompt_versions VALUES (?, 'plan', ?, 1, 'invalid')",
                                (self.project, role))
+
+    def test_v2_upgrade_retains_named_history_and_project_isolation(self):
+        with closing(self.store.connect()) as db, db:
+            db.execute("DROP TABLE prompt_versions")
+            db.execute("""CREATE TABLE prompt_versions (
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                phase TEXT NOT NULL, role TEXT NOT NULL CONSTRAINT valid_prompt_role_v2
+                CHECK(role IN ('executor','reviewer') OR
+                     (substr(role, 1, 9) = 'reviewer:' AND substr(role, 10, 1) GLOB '[a-z0-9]' AND
+                      substr(role, -1) GLOB '[a-z0-9]' AND substr(role, 10) NOT GLOB '*[^a-z0-9_-]*'
+                      AND instr(role, char(0)) = 0)),
+                version INTEGER NOT NULL CHECK(version > 0), text TEXT NOT NULL,
+                PRIMARY KEY(project_id, phase, role, version))""")
+            for project in (self.project, self.other):
+                for version in (1, 2):
+                    db.execute("INSERT INTO prompt_versions VALUES (?, 'plan', 'reviewer:qa', ?, ?)",
+                               (project, version, f"{project}/{version}"))
+        settings = SettingsService(Store(self.path))
+        for project in (self.project, self.other):
+            settings.save_prompt(project, "plan", "reviewer:Lead QA", project)
+            self.assertEqual(settings.prompt_history(project, "plan", "reviewer:qa"),
+                             [{"version": v, "text": f"{project}/{v}"} for v in (1, 2)])
+        reopened = SettingsService(Store(self.path))
+        for project in (self.project, self.other):
+            self.assertEqual(reopened.prompt_snapshot(project)["plan"]["reviewer:Lead QA"],
+                             {"version": 1, "text": project})
 
     def test_graph_survives_restart_and_each_task_gets_its_own_copy(self):
         cfg = factory_preset("deep")

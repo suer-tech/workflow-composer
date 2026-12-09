@@ -9,13 +9,13 @@
 | `wf_composer.settings.SettingsService(store)` | Принимает Store с методом connect(), открывающим новое соединение SQLite. |
 | `save_template(project_id, name, config)`, `get_template(project_id, name)`, `list_templates(project_id)` | Сохранённая копия JSON, загруженная копия, список имён. Имя уникально внутри проекта. |
 | `save_workflow(task_id, config)`, `get_workflow(task_id)` | Сохранённая и загруженная копии JSON задачи. Отсутствующий ключ вызывает KeyError. |
-| `save_prompt(project_id, phase, role, text)`, `prompt_history(project_id, phase, role)` | Версия вида {"version":1,"text":"…"} и список версий от первой до текущей. Роли `executor`, `reviewer` и `reviewer:<slug>` имеют отдельные истории в пределах проекта и фазы. |
+| `save_prompt(project_id, phase, role, text)`, `prompt_history(project_id, phase, role)` | Версия вида {"version":1,"text":"…"} и список версий от первой до текущей. Роли `executor`, `reviewer` и `reviewer:<имя>` имеют отдельные истории в пределах проекта и фазы. |
 | `prompt_snapshot(project_id)` | Словарь phase → role → {version,text}, читаемый в одной транзакции при старте. Используется для всех последующих вызовов данного запуска. |
 | `wf_composer.router.route_config(adapter, *, prompt, modules, current, workspace, model=None)` | Предложение {"config":{…},"rationale":"…"} до запуска. Ошибка валидации или адаптера прерывает предложение. Выбор сохраняет вызывающий код после успешного ответа. |
 
 Шаблон применяется через `save_workflow(task_id, get_template(project_id, name))`. Router не выполняет фазы. История браузера и агрегирование расходов имеют отдельные [контракт действий](integration-browser.md) и [контракт аналитики](integration-analytics.md).
 
-Для E02-REQ-42–44 редактор передаёт точный ключ роли, например `reviewer:security` или `reviewer:correctness`. Идентификатор после двоеточия начинается и заканчивается латинской строчной буквой или цифрой. Внутри также допустимы дефис и подчёркивание. Пример части снимка запуска:
+Для E02-REQ-42–44 редактор добавляет префикс `reviewer:` к точному имени судьи из `gate.reviewers`. Например, `Lead QA` и `Lead-QA` имеют ключи `reviewer:Lead QA` и `reviewer:Lead-QA` и отдельные истории версий. Регистр, пробелы и символы Unicode сохраняются. То же исходное имя задаёт ключ в `gate.reviewer_models` и имя судьи в журнале вызовов. Пример части снимка запуска:
 
 ```json
 {"review":{"reviewer":{"version":4,"text":"Проверь критерии приёмки."},"reviewer:security":{"version":2,"text":"Проверь обработку персональных данных."}}}

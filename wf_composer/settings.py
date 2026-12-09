@@ -2,9 +2,8 @@
 
 from contextlib import closing, contextmanager
 import json
-import re
 
-from .config import PHASES, normalise_config
+from .config import PHASES, normalise_config, valid_reviewer_name
 
 
 _TABLES = (
@@ -21,17 +20,16 @@ _TABLES = (
 _PROMPT_TABLE = """CREATE TABLE IF NOT EXISTS prompt_versions (
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
         phase TEXT NOT NULL,
-        role TEXT NOT NULL CONSTRAINT valid_prompt_role_v2 CHECK(
+        role TEXT NOT NULL CONSTRAINT valid_prompt_role_v3 CHECK(
             role IN ('executor','reviewer') OR (
-                substr(role, 1, 9) = 'reviewer:' AND
-                substr(role, 10, 1) GLOB '[a-z0-9]' AND
-                substr(role, -1) GLOB '[a-z0-9]' AND
-                substr(role, 10) NOT GLOB '*[^a-z0-9_-]*' AND
+                typeof(role) = 'text' AND substr(role, 1, 9) = 'reviewer:' AND
+                length(trim(substr(role, 10), char(9,10,11,12,13,28,29,30,31,32,133,160,
+                    5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
+                    8232,8233,8239,8287,12288))) > 0 AND
                 instr(role, char(0)) = 0)),
         version INTEGER NOT NULL CHECK(version > 0),
         text TEXT NOT NULL,
         PRIMARY KEY(project_id, phase, role, version))"""
-
 
 def _name(value):
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
@@ -41,7 +39,8 @@ def _name(value):
 
 def _role(phase, role):
     if (phase not in PHASES or not isinstance(role, str)
-            or not re.fullmatch(r"executor|reviewer(?::[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?)?", role)):
+            or (role not in ("executor", "reviewer")
+                and not (role.startswith("reviewer:") and valid_reviewer_name(role[9:])))):
         raise ValueError("Unknown prompt phase or role")
 
 
@@ -54,7 +53,7 @@ class SettingsService:
             schema = db.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='prompt_versions'"
             ).fetchone()
-            if schema and "valid_prompt_role_v2" not in schema["sql"]:
+            if schema and "valid_prompt_role_v3" not in schema["sql"]:
                 db.execute("ALTER TABLE prompt_versions RENAME TO prompt_versions_legacy")
                 db.execute(_PROMPT_TABLE)
                 db.execute("""INSERT INTO prompt_versions(project_id, phase, role, version, text)

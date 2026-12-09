@@ -8,6 +8,12 @@ DEPEND_ON_BUILD = {"verify", "review", "approve"}
 REVIEW_ROLES = ("security", "correctness", "test_completeness", "architecture_compliance")
 CHECKS = ("test", "lint", "mutation", "sast", "dast", "complexity", "coverage")
 
+
+def valid_reviewer_name(name):
+    """Names are exact identities, including case, spacing and Unicode composition."""
+    return (isinstance(name, str) and bool(name.strip()) and "\x00" not in name
+            and all(not 0xD800 <= ord(char) <= 0xDFFF for char in name))
+
 # Each rule describes both the value accepted by the inspector and its default.
 # A tuple of strings is an enum, a list of strings is a distinct selection.
 def _check(rule, value, path):
@@ -27,13 +33,15 @@ def _check(rule, value, path):
         valid = (isinstance(value, list) and all(isinstance(item, str) and item in rule for item in value)
                  and len(set(value)) == len(value))
     elif rule == "names":
-        valid = (isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
+        valid = (isinstance(value, list) and all(valid_reviewer_name(item) for item in value)
                  and len(set(value)) == len(value))
+    elif rule == "reviewer_name":
+        valid = valid_reviewer_name(value)
     elif rule == "models":
         if not isinstance(value, dict):
             raise ValueError(f"{path}: expected role-to-model object")
         return {
-            _check("text", key, path): _check("model", model, f"{path}.{key}")
+            _check("reviewer_name", key, path): _check("model", model, f"{path}.{key}")
             for key, model in value.items()
         }
     elif rule == "model":
