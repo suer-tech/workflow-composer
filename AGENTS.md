@@ -34,3 +34,6 @@ use the editor.
 - Keep client-safe phase rules and demo fixtures in src/lib/workflow.ts and cover dependency and gate rules in src/test/workflow.test.ts.
 - Prototype operations use in-memory session state only and must be labeled as demonstrations; never imply local Git, files, or agents are connected.
 - Use semantic engineering palette tokens from src/styles.css; compact rectangular surfaces distinguish states without gradients or shadows.
+- Keep project/task/epic demo data and progress rules in src/lib/projects.ts; story stage progress is averaged per epic so the board and hierarchy agree.
+- Keep the project overview in src/components/project-workspace.tsx as a home-route overlay; project, task, view, kind and task search live in URL state to preserve context.
+- Mutate only the selected project's selected task and preserve its epic assignments so switching projects never mixes stories.
