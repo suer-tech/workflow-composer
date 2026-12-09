@@ -3,7 +3,7 @@ title: "3.4 — Аналитика завершённых вызовов"
 type: feature
 ticket: 4
 created: 2026-12-09
-status: built
+status: done
 review: quick
 review_source: pinned
 baseline_revision: ec6a1b0f6bbb3c946664bebffd07c0176447152d

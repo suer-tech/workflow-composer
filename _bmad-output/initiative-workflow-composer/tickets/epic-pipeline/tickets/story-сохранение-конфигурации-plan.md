@@ -1,7 +1,7 @@
 ---
 title: "Сохранение конфигурации"
 ticket: 3
-status: built
+status: done
 route: full
 covers: ["E07-REQ-01","E07-REQ-27","E07-REQ-28","E07-REQ-29","E07-REQ-30"]
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md", "_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md", "docs/workflow-composer-source.md", "_bmad-output/notes/workflow-composer-source.md"]

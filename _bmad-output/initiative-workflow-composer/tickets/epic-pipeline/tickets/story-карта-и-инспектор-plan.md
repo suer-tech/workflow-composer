@@ -3,7 +3,7 @@ title: Карта и инспектор Workflow Composer
 type: feature
 ticket: 2
 created: 2026-12-09
-status: built
+status: done
 review: quick
 review_source: pinned
 lenses_ran: [quick]

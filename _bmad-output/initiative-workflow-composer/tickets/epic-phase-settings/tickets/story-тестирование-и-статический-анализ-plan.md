@@ -1,7 +1,7 @@
 ---
 title: "Тестирование и статический анализ"
 ticket: 4
-status: built
+status: done
 route: full
 covers: ["E02-REQ-09","E02-REQ-10","E02-REQ-11","E02-REQ-12","E02-REQ-13","E02-REQ-14","E02-REQ-15","E02-REQ-16","E02-REQ-17","E02-REQ-18","E02-REQ-19","E02-REQ-49","E02-REQ-50"]
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md", "_bmad-output/initiative-workflow-composer/tickets/epic-projects/tickets/story-project-tools.md", "_bmad-output/initiative-workflow-composer/tickets/epic-projects/tickets/story-task-worktree.md"]

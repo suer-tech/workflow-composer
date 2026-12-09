@@ -1,7 +1,7 @@
 ---
 title: "Матрица эскалации"
 ticket: 6
-status: built
+status: done
 route: full
 covers: ["E02-REQ-32","E02-REQ-33","E02-REQ-34","E02-REQ-35","E02-REQ-36","E02-REQ-37","E02-REQ-38","E02-REQ-39","E02-REQ-40","E02-REQ-41"]
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md"]

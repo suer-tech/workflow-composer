@@ -1,7 +1,7 @@
 ---
 title: "Кастом (Конструктор)"
 ticket: 4
-status: built
+status: done
 route: full
 covers: ["E01-REQ-21","E01-REQ-22","E01-REQ-23"]
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-presets/epic-presets.md", "docs/workflow-composer-source.md", "_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md"]

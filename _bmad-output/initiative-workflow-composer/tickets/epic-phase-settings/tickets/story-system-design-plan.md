@@ -1,7 +1,7 @@
 ---
 title: "Фаза System Design"
 ticket: 3
-status: built
+status: done
 route: full
 covers: ["E02-REQ-06","E02-REQ-07","E02-REQ-08"]
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md", "_bmad-output/initiative-workflow-composer/tickets/epic-projects/tickets/story-open-project.md"]

@@ -1,7 +1,7 @@
 ---
 title: "Уровни брифинга"
 ticket: 1
-status: built
+status: done
 route: full
 covers: ["E02-REQ-01","E02-REQ-02"]
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md"]

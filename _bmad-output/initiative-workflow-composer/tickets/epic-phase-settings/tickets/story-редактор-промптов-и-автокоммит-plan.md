@@ -1,7 +1,7 @@
 ---
 title: "Редактор промптов и Автокоммит"
 ticket: 7
-status: built
+status: done
 route: full
 covers: ["E02-REQ-42","E02-REQ-43","E02-REQ-44","E02-REQ-45","E02-REQ-46"]
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-сохранение-конфигурации.md"]

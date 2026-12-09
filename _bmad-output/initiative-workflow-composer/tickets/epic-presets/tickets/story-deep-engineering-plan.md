@@ -1,7 +1,7 @@
 ---
 title: "Сложный (Deep Engineering)"
 ticket: 3
-status: built
+status: done
 route: full
 covers: ["E01-REQ-12","E01-REQ-13","E01-REQ-14","E01-REQ-15","E01-REQ-16","E01-REQ-17","E01-REQ-18","E01-REQ-19","E01-REQ-20"]
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-presets/epic-presets.md", "docs/workflow-composer-source.md", "_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md"]

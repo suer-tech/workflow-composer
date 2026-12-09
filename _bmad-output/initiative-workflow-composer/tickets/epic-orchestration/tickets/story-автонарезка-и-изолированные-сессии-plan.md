@@ -3,7 +3,7 @@ title: "3.1 — Автонарезка и изолированные сесси�
 type: feature
 ticket: 1
 created: '2026-12-09'
-status: built
+status: done
 lenses_ran: [quick]
 review: quick
 review_source: pinned

@@ -1,7 +1,7 @@
 ---
 title: "Движок планирования"
 ticket: 2
-status: built
+status: done
 route: full
 covers: ["E02-REQ-03","E02-REQ-04","E02-REQ-05"]
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md"]
