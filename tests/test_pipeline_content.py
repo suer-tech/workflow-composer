@@ -1,0 +1,117 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from wf_composer.phase_content import execute_content, parse_hierarchy, proposal_prompt
+
+
+class Context:
+    def __init__(self, path, phase, settings, responses=(), decisions=()):
+        self.config = {"phases": {phase: {"settings": settings}}}
+        self.workspace = Path(path)
+        self.task = {"prompt": "Preserve the task ID across retries."}
+        self.responses = iter(responses)
+        self.decisions = iter(decisions)
+        self.prompts = []
+        self.requests = []
+        self.files = {}
+
+    def call(self, prompt):
+        self.prompts.append(prompt)
+        return next(self.responses)
+
+    def ask(self, kind, prompt, actions, details):
+        self.requests.append((kind, prompt, actions, details))
+        return next(self.decisions)
+
+    def read(self, name):
+        return self.files.get(name, "")
+
+    def artifact(self, name, text):
+        self.files[name] = text
+
+
+class ContentTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_deep_interview_reopens_unresolved_edge(self):
+        questions = ['Concurrent edits?', 'Repeated submission?']
+        responses = [json.dumps(questions), '["Which duplicate wins?"]', '[]']
+        answers = [{"action": "answer", "args": {"answer": a}} for a in ["reject", "unsure", "first"]]
+        ctx = Context(self.root, "enrich", {"depth": "edge_cases", "respondent": "human"}, responses, answers)
+        execute_content(ctx, "enrich")
+        self.assertEqual([r[1] for r in ctx.requests], questions + ["Which duplicate wins?"])
+        self.assertIn("Which duplicate wins?\n\nfirst", ctx.files["context_pack.md"])
+        self.assertIn("unsure", ctx.prompts[1])
+
+    def test_invalid_finite_interview_lengths_rejected_before_answers(self):
+        for depth, count in (("short", 0), ("short", 4), ("medium", 4), ("medium", 8)):
+            with self.subTest(depth=depth, count=count):
+                response = json.dumps([str(i) for i in range(count)])
+                ctx = Context(self.root, "enrich", {"depth": depth, "respondent": "human"}, [response])
+                with self.assertRaisesRegex(ValueError, "number of questions"):
+                    execute_content(ctx, "enrich")
+                self.assertEqual([], ctx.requests)
+
+    def test_research_uses_project_rules_and_replaced_context(self):
+        metadata = self.root / "project/.wf-composer"
+        (metadata / "kb").mkdir(parents=True)
+        (metadata / "glossary.md").write_text("Order = sale")
+        (metadata / "kb/domain.md").write_text("No I/O in domain")
+        settings = {"depth": "medium", "respondent": "ai_panel", "use_glossary": True,
+                    "code_research": True, "use_kb": True, "enrichment": "human_edit"}
+        questions = [f"Question {i}?" for i in range(5)]
+        responses = [json.dumps(questions)] + ["Consensus"] * 5 + ["Researched context"]
+        decision = {"action": "edit", "args": {"text": "Curated rules and links"}}
+        ctx = Context(self.root / "worktree", "enrich", settings, responses, [decision])
+        ctx.project_root = metadata.parent
+        self.assertEqual("Curated rules and links", execute_content(ctx, "enrich"))
+        self.assertIn("Order = sale", ctx.prompts[0])
+        self.assertIn("No I/O in domain", ctx.prompts[-1])
+        self.assertEqual(["context_edit"], [q[0] for q in ctx.requests])
+        self.assertEqual("Researched context", ctx.requests[0][3]["text"])
+        self.assertEqual("Curated rules and links", ctx.files["context_pack.md"])
+
+    def test_architect_mermaid_and_rules(self):
+        kb = self.root / ".wf-composer/kb"
+        kb.mkdir(parents=True)
+        (kb / "architecture.md").write_text("immutable IDs")
+        for design, valid in (("no diagrams", False), ("```mermaid\n\n```", False),
+                              ("```mermaid\nflowchart LR\nA-->B\n```", True)):
+            ctx = Context(self.root, "architect", {"mermaid": True, "use_kb": True}, [design])
+            with self.subTest(design=design):
+                if valid:
+                    self.assertEqual(design, execute_content(ctx, "architect"))
+                    self.assertIn("immutable IDs", ctx.prompts[0])
+                else:
+                    with self.assertRaisesRegex(ValueError, "Mermaid"):
+                        execute_content(ctx, "architect")
+                    self.assertNotIn("architecture.md", ctx.files)
+
+    def test_each_planner_receives_distinct_method_and_accepted_inputs(self):
+        for engine, method in [("plan.md", "ordered changes"), ("bmad", "user stories"),
+                               ("openspec", "spec deltas"), ("speckit", "constitution"),
+                               ("superpowers", "bite-sized tasks")]:
+            with self.subTest(engine=engine):
+                ctx = Context(self.root, "plan", {"engine": engine}, ["# Working plan"])
+                ctx.files.update({"context_pack.md": "runtime research", "architecture.md": "accepted design"})
+                execute_content(ctx, "plan")
+                for expected in [method, "runtime research", "accepted design", ctx.task["prompt"]]:
+                    self.assertIn(expected, ctx.prompts[0])
+                self.assertEqual("# Working plan", ctx.files["plan.md"])
+
+    def test_proposal_preserves_ids_and_rejects_duplicate_story_in_other_epic(self):
+        story = {"id": "3.1", "title": "Title", "description": "First task"}
+        epic = {"id": "3", "title": "Epic", "description": "Goal", "stories": [story]}
+        self.assertIn("original task", proposal_prompt({"prompt": "original task"}))
+        self.assertEqual([epic], parse_hierarchy(json.dumps({"epics": [epic]})))
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            parse_hierarchy(json.dumps([epic, dict(epic, id="4")]))
+
+
+if __name__ == "__main__":
+    unittest.main()
