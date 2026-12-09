@@ -5,6 +5,7 @@ const PHASES = [
   ["review", "Review", "Ревью кода"], ["approve", "Approve", "Приёмка"],
 ];
 const GATES = {off: "Без проверки", agent: "Агент", human: "Человек", hybrid: "Агент + человек"};
+const APPROVE_GATES = {off: "Без заключений агентов", agent: "Заключение агента", human: "Человек", hybrid: "Заключение агента + человек"};
 const dependants = new Set(["verify", "review", "approve"]);
 const clone = value => structuredClone(value);
 const idPath = value => encodeURIComponent(value);
@@ -108,7 +109,7 @@ const presetNames = {fast: "Лёгкий · Fast Track", standard: "Средни
 
 function listField(parent, object, key, title, source, onChange) {
   const box = group(title);
-  const items = {...source};
+  const items = Object.assign(Object.create(null), source);
   for (const v of object[key]) if (!(v in items)) items[v] = v;
   for (const [v, caption] of Object.entries(items)) {
     const input = el("input");
@@ -263,8 +264,13 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         }
         const gate = phase.gate;
         const judges = ["agent", "hybrid"].includes(gate.mode) ? " · " + gate.reviewers.join(", ") : "";
-        btn.append(el("small", GATES[gate.mode] + judges));
-        if (gate.mode !== "off") btn.append(el("small", "↺ " + title + " · лимит " + gate.max_retries));
+        if (id === "approve") {
+          if (judges) btn.append(el("small", "Рекомендации" + judges));
+          btn.append(el("small", "Общее решение человека · " + choices.condition[phase.settings.condition]));
+        } else {
+          btn.append(el("small", GATES[gate.mode] + judges));
+          if (gate.mode !== "off") btn.append(el("small", "↺ " + title + " · лимит " + gate.max_retries));
+        }
         if (["verify", "review"].includes(id)) btn.append(el("small", "↳ Build · лимит " + draft.phases.build.settings.max_corrections));
       }
       if (repeated.has(id)) btn.append(el("small", "↺ Повтор фазы в этом запуске", "graph-actual-repeat"));
@@ -317,10 +323,14 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     }
   }
   function reviewerName(role) {
-    return lists.reviewers[role] ?? (role === "adversarial" ? "Adversarial" : role);
+    if (Object.hasOwn(lists.reviewers, role)) return lists.reviewers[role];
+    return role === "adversarial" ? "Adversarial" : role;
   }
   function reviewerModel(parent, gate, role) {
     gate.reviewer_models ??= {};
+    if (role in gate.reviewer_models && !Object.hasOwn(gate.reviewer_models, role)) {
+      Object.defineProperty(gate.reviewer_models, role, {value: null, writable: true, enumerable: true});
+    }
     inputFor(parent, gate.reviewer_models, role, "Модель · " + reviewerName(role),
       {choices:{...activeCatalog, "":"Наследовать общую модель"}, nullable:true}, changed);
   }
@@ -400,7 +410,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         }
       }
     } else {
-      inputFor(fields, gate, "mode", "Режим проверки", {choices:GATES}, () => { changed(); drawInspector(); });
+      inputFor(fields, gate, "mode", "Режим проверки", {choices:selected === "approve" ? APPROVE_GATES : GATES}, () => { changed(); drawInspector(); });
       if (["agent", "hybrid"].includes(gate.mode)) {
         listField(fields, gate, "reviewers", "Ревьюеры", lists.reviewers, () => { changed(); drawInspector(); });
         inputFor(fields, gate, "model", "Общая модель ревьюеров", {choices:activeCatalog, nullable:true}, changed);
@@ -408,11 +418,19 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         promptField(fields, "reviewer");
         for (const role of gate.reviewers) promptField(fields, "reviewer:" + role);
       }
-      if (gate.mode === "human") fields.append(el("p", "Решение человека запрашивается всегда.", "graph-note"));
-      if (gate.mode === "hybrid") {
+      if (selected === "approve") {
+        fields.append(el("p", "Когда приёмка требуется, человек принимает одно общее решение по всем стори: принять результат или вернуть выбранные стори на доработку.", "graph-note"));
+        if (["agent", "hybrid"].includes(gate.mode)) {
+          fields.append(el("p", "Заключения Pass и Reject — рекомендации. Даже при Reject человек может принять результат.", "graph-note"));
+        }
+      } else if (selected === "architect" && gate.mode === "hybrid") {
         inputFor(fields, gate, "human_condition", "Когда запрашивать решение", {choices:choices.human_condition}, changed);
+      } else if (gate.mode === "hybrid") {
+        fields.append(el("p", "После Pass решение человека обязательно.", "graph-note"));
+      } else if (gate.mode === "human") {
+        fields.append(el("p", "Решение человека запрашивается всегда.", "graph-note"));
       }
-      if (gate.mode !== "off") {
+      if (selected !== "approve" && gate.mode !== "off") {
         const input = inputFor(fields, gate, "max_retries", "Лимит повторов при отклонении", {}, changed);
         input.min = "0"; input.step = "1";
       }

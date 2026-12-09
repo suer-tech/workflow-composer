@@ -16,9 +16,16 @@ class CorrectionRunner(flow.ScriptedCodex):
         self.return_phase = return_phase
         self.release_build = Event()
         self.rejected = False
+        self.advisory_models = []
 
     def __call__(self, *, prompt, **kwargs):
         result = super().__call__(prompt=prompt, **kwargs)
+        if "Assess this phase output as judge." in prompt:
+            self.advisory_models.append(kwargs["model"])
+            result["text"] = json.dumps({
+                "verdict": "pass" if self.return_phase == "Verify" else "reject",
+                "feedback": "Общий результат проверен",
+            })
         if ("Implement this story in the worktree" in prompt
                 and self.builds[-1] == "second"
                 and self.builds.count("second") == (3 if self.return_phase == "Review" else 2)):
@@ -48,6 +55,9 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
         client.request(route + "/hierarchy", {"action": "accept",
                        "revision": client.request(route + "/hierarchy")["revision"], "epics": flow.AcceptanceFlow.hierarchy()})
         config = flow.AcceptanceFlow().configure(client.request("presets")["fast"])
+        config["phases"]["approve"]["gate"].update(
+            mode="agent" if return_phase == "Verify" else "hybrid",
+            reviewers=["judge"], reviewer_models={"judge": "acceptance-judge"})
         if return_phase == "Review":
             review = config["phases"]["review"]
             review["enabled"] = True
@@ -75,6 +85,10 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                 expect(waiting).to_contain_text("Ожидает решения")
                 client.request(prompts, {**first_instruction, "text": "Вторая версия плана"})
                 page.reload()
+                verdict = "Pass" if return_phase == "Verify" else "Reject"
+                recommendation = f"judge · acceptance-judge · {verdict} · Общий результат проверен"
+                expect(page.get_by_text(recommendation, exact=True)).to_have_count(1)
+                assert runner.advisory_models == ["acceptance-judge"]
                 expect(page.locator(".graph-map")).to_contain_text(f"Последний возврат · {return_phase} → Build · S2")
                 page.locator(".graph-node[data-phase=plan]").click()
                 historical = page.get_by_label("Промпт исполнителя")
@@ -92,6 +106,7 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                 page.get_by_role("button", name="Подтвердить решение").click()
                 expect(waiting).to_have_attribute("data-state", "on", timeout=15000)
                 assert runner.builds == ["first", "second", "second", "second"]
+                assert runner.advisory_models == ["acceptance-judge"] * (2 if return_phase == "Verify" else 1)
             finally:
                 browser.close()
     finally:

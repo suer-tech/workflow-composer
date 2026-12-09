@@ -58,7 +58,8 @@ def test_graph_build_dependencies_and_gate_role_settings(graph_browser):
     page.get_by_role("button", name="Проверка результата", exact=True).click()
     page.get_by_label("Режим проверки").select_option("hybrid")
     page.get_by_label("Модель · Судья", exact=True).select_option("fixture-judge")
-    page.get_by_label("Когда запрашивать решение").select_option("on_findings")
+    expect(page.get_by_label("Когда запрашивать решение")).to_have_count(0)
+    expect(page.get_by_text("После Pass решение человека обязательно.")).to_be_visible()
     page.get_by_label("Промпт ревьюера").fill("Проверь критерии приёмки.")
     page.get_by_label("Лимит повторов при отклонении").fill("5")
     # Leave during the debounce window. The navigation must await the latest edit.
@@ -72,11 +73,47 @@ def test_graph_build_dependencies_and_gate_role_settings(graph_browser):
     expect(page.locator(".graph-node[data-phase=plan]")).to_contain_text("Движок · OpenSpec")
     plan = app.settings.get_workflow(tid)["phases"]["plan"]
     assert plan["gate"]["reviewer_models"]["judge"] == "fixture-judge"
-    assert plan["gate"]["human_condition"] == "on_findings"
     assert plan["model"] == "fixture-executor"
     snapshot = app.settings.prompt_snapshot(pid)["plan"]
     assert snapshot["reviewer"]["text"] == "Проверь критерии приёмки."
     assert snapshot["executor"]["text"] == "Сформируй спецификацию."
+
+
+def test_approve_explains_final_decision_and_advisory_judges(graph_browser):
+    from playwright.sync_api import expect
+    page, _, _, _ = graph_browser
+    node = page.locator(".graph-node[data-phase=approve]")
+    node.click()
+    page.get_by_label("Фаза включена").check()
+    page.get_by_role("button", name="Проверка результата", exact=True).click()
+    for mode in ("agent", "hybrid", "off", "human"):
+        page.get_by_label("Режим проверки").select_option(mode)
+        expect(node).to_contain_text("Общее решение человека")
+        expect(node).not_to_contain_text("лимит")
+        expect(page.get_by_label("Лимит повторов при отклонении")).to_have_count(0)
+        expect(page.get_by_label("Когда запрашивать решение")).to_have_count(0)
+        if mode in ("agent", "hybrid"):
+            expect(node).to_contain_text("Рекомендации · judge")
+            expect(page.get_by_text("Заключения Pass и Reject", exact=False)).to_be_visible()
+        else:
+            expect(node).not_to_contain_text("Рекомендации")
+            expect(page.get_by_text("Заключения Pass и Reject", exact=False)).to_have_count(0)
+
+
+def test_conditional_human_review_is_specific_to_architect_hybrid(graph_browser):
+    from playwright.sync_api import expect
+    page, _, _, _ = graph_browser
+    page.locator(".graph-node[data-phase=architect]").click()
+    page.get_by_role("button", name="Проверка результата", exact=True).click()
+    mode = page.get_by_label("Режим проверки")
+    condition = page.get_by_label("Когда запрашивать решение")
+    mode.select_option("hybrid")
+    condition.select_option("on_findings")
+    mode.select_option("human")
+    expect(condition).to_have_count(0)
+    expect(page.get_by_text("Решение человека запрашивается всегда.")).to_be_visible()
+    mode.select_option("hybrid")
+    expect(condition).to_have_value("on_findings")
 
 
 def test_graph_template_is_independent_and_survives_reload(graph_browser):

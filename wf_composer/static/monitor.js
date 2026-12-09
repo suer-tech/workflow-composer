@@ -198,6 +198,12 @@ function decisionForm(ctx,path,d,refresh,phase) {
   if(d.kind?.startsWith("register_")) prompt="Зарегистрировать предложенную команду проверки проекта?";
   if(d.kind?.startsWith("metric_")) prompt=`Показатель ${info.metric} равен ${info.value} и превышает порог ${info.threshold}.`;
   const box=summary("Требуется решение",[node("p",prompt)]);
+  if (d.kind === "approve" && info.recommendations?.length) {
+    box.append(node("strong","Рекомендации судей"));
+    for (const {reviewer,model,verdict,feedback} of info.recommendations) {
+      box.append(node("p",[reviewer,model,verdict === "pass" ? "Pass" : "Reject",feedback].filter(Boolean).join(" · ")));
+    }
+  }
   if(info.feedback) box.append(node("strong","Замечания проверки"),node("p",info.feedback));
   const reviewText=info.result?.text ?? info.text;
   if(reviewText) box.append(details("Текст на согласование",reviewText));
