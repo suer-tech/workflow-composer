@@ -1,0 +1,185 @@
+"""Project registration, task numbering and command profiles."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import unicodedata
+from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .git_ops import initialize_repo, repo_status
+
+
+def _text(value, label):
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ValueError(f"{label} must be a non-empty string")
+    return value.strip()
+
+
+def _slug(text):
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return re.sub(r"[\W_]+", "-", normalized).strip("-")[:48].rstrip("-")
+
+
+def _project_result(row, initialized=None):
+    result = {k: row[k] for k in ("id", "path", "key", "name", "timezone")}
+    root = Path(result["path"])
+    available = root.is_dir()
+    error = None
+    if initialized is None and available:
+        try:
+            initialized = repo_status(root)["initialized"]
+        except (OSError, ValueError) as exc:
+            # One damaged checkout must not hide other registered projects.
+            error = str(exc)
+    return {**result, "available": available, "git_initialized": bool(initialized),
+            "needs_git_init": available and not initialized and error is None, "git_error": error}
+
+
+def default_scaffold(project_mapping):
+    """Return original scaffold bytes, including platform-native newlines."""
+    config = {k: project_mapping[k] for k in ("key", "name", "timezone")}
+    text = {
+        ".wf-composer/glossary.md": "# Glossary\n",
+        ".wf-composer/config.json": json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+    }
+    return {path: value.replace("\n", os.linesep).encode("utf-8") for path, value in text.items()}
+
+
+def _scaffold(root, project):
+    metadata = root / ".wf-composer"
+    knowledge = metadata / "kb"
+    defaults = default_scaffold(project)
+    for path in (metadata, knowledge, *(root / name for name in defaults)):
+        if path.resolve() != path or path.is_symlink():
+            raise ValueError(f"Linked project metadata: {path.name}")
+    knowledge.mkdir(parents=True, exist_ok=True)
+    for name, content in defaults.items():
+        path = root / name
+        try:
+            with path.open("xb") as file:
+                file.write(content)
+        except FileExistsError:
+            if not path.is_file():
+                raise ValueError(f"Expected a regular project file: {path.name}")
+
+
+def open_project(store, path, *, key=None, name=None, timezone="", init_git=False):
+    """Create or reopen a canonical project directory, optionally initializing Git."""
+    if not isinstance(path, (str, os.PathLike)) or not str(path).strip():
+        raise ValueError("A project directory is required")
+    if type(init_git) is not bool:
+        raise ValueError("init_git must be a boolean")
+    root = Path(path).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    root = root.resolve(strict=True)
+    canonical = str(root)
+    with store.transaction() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE path=?", (canonical,)).fetchone()
+        if row is None:
+            name = _text(name if name is not None else root.name or "Project", "name")
+            if timezone != "":
+                timezone = _text(timezone, "timezone")
+                try:
+                    ZoneInfo(timezone)
+                except ZoneInfoNotFoundError as exc:
+                    raise ValueError(f"Unknown timezone: {timezone}") from exc
+            if key is not None:
+                key = _text(key, "key").upper()
+                if not re.fullmatch(r"[A-Z0-9][A-Z0-9_]{0,31}", key):
+                    raise ValueError("Invalid project key")
+                if conn.execute("SELECT 1 FROM projects WHERE key=?", (key,)).fetchone():
+                    raise ValueError("Project key already in use")
+            else:
+                prefix = re.sub(r"[^A-Z0-9]", "", name.upper())[:16] or "PROJ"
+                key = prefix
+                suffix = 2
+                while conn.execute("SELECT 1 FROM projects WHERE key=?", (key,)).fetchone():
+                    key = f"{prefix}{suffix}"
+                    suffix += 1
+            project_id = str(uuid4())
+            conn.execute("INSERT INTO projects(id,path,key,name,timezone) VALUES(?,?,?,?,?)",
+                         (project_id, canonical, key, name, timezone))
+            row = _require_project(conn, project_id)
+        initialized = repo_status(root)["initialized"]
+        if init_git and not initialized:
+            initialized = initialize_repo(root)["initialized"]
+        _scaffold(root, row)
+        return _project_result(row, initialized)
+
+
+def _require_project(conn, project_id):
+    row = conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+    if row is None:
+        raise KeyError(project_id)
+    return row
+
+
+def get_project(store, project_id):
+    with closing(store.connect()) as conn:
+        return _project_result(_require_project(conn, project_id))
+
+
+def list_projects(store):
+    with closing(store.connect()) as conn:
+        return [_project_result(row) for row in conn.execute(
+            "SELECT * FROM projects ORDER BY name,id")]
+
+
+def create_task(store, project_id, prompt, *, slug=None):
+    """Allocate and persist the next project task number in one transaction."""
+    _text(prompt, "prompt")
+    normalized = _slug(_text(slug, "slug")) if slug is not None else _slug(prompt)
+    normalized = normalized or "task"
+    with store.transaction() as conn:
+        project = _require_project(conn, project_id)
+        number = project["next_number"]
+        task_id = f"{project['key']}-{number}-{normalized}"
+        conn.execute("INSERT INTO tasks(id,project_id,prompt,number,slug) VALUES(?,?,?,?,?)",
+                     (task_id, project_id, prompt, number, normalized))
+        conn.execute("UPDATE projects SET next_number=? WHERE id=?", (number + 1, project_id))
+        return dict(conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
+
+
+def get_task(store, task_id):
+    with closing(store.connect()) as conn:
+        row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row is None:
+            raise KeyError(task_id)
+        return dict(row)
+
+
+def list_tasks(store, project_id):
+    with closing(store.connect()) as conn:
+        _require_project(conn, project_id)
+        return [dict(row) for row in conn.execute(
+            "SELECT * FROM tasks WHERE project_id=? ORDER BY number", (project_id,))]
+
+
+def set_command(store, project_id, language, purpose, argv):
+    language = _text(language, "language")
+    purpose = _text(purpose, "purpose")
+    if not isinstance(argv, (list, tuple)) or not argv:
+        raise ValueError("argv must be a non-empty argument list")
+    if any(not isinstance(arg, str) or "\0" in arg for arg in argv):
+        raise ValueError("Invalid command argument")
+    _text(argv[0], "executable")
+    with store.transaction() as conn:
+        _require_project(conn, project_id)
+        conn.execute(
+            """INSERT INTO project_commands(project_id, language, purpose, argv)
+               VALUES(?,?,?,?) ON CONFLICT(project_id,language,purpose)
+               DO UPDATE SET argv=excluded.argv""",
+            (project_id, language, purpose, json.dumps(argv, ensure_ascii=False)),
+        )
+    return dict(project_id=project_id, language=language, purpose=purpose, argv=list(argv))
+
+
+def list_commands(store, project_id):
+    with closing(store.connect()) as conn:
+        _require_project(conn, project_id)
+        return [{**dict(row), "argv": json.loads(row["argv"])} for row in conn.execute(
+            """SELECT * FROM project_commands WHERE project_id=?
+               ORDER BY language,purpose""", (project_id,))]
