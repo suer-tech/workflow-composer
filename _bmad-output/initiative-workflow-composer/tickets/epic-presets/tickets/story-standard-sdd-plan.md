@@ -1,0 +1,25 @@
+---
+title: "Средний (Standard SDD)"
+ticket: 2
+status: in-review
+route: full
+covers: ["E01-REQ-06","E01-REQ-07","E01-REQ-08","E01-REQ-09","E01-REQ-10","E01-REQ-11"]
+---
+
+# 1.2 — Средний (Standard SDD)
+
+## План участка настроек
+
+1. Сверить значения и наблюдаемое поведение с [исходной карточкой](story-standard-sdd.md).
+2. В `wf_composer/config.py` реализовать контракт. Создать Standard с теми же пятью фазами. Включить medium, поиск по коду, BMAD и post_code.
+3. Проверить результат командой `python -m pytest -q tests/test_config_schema.py -k test_factory_routes`.
+
+## Доказательства и приёмка
+
+Компонентная проверка `test_factory_routes` прошла 9 декабря 2026 года. Результаты общего прогона приведены в [матрице](../../../../../docs/settings-schema-evidence.md).
+
+Сквозной сценарий карточки для общей приёмки — содержимое исследования и выполнение post-code после Build.
+
+## Повторная проверка участка
+
+`test_factory_routes` проверил исследование кода в Enrich, глубину `medium`, планирование BMAD и `post_code` у Standard после сериализации настроек.
