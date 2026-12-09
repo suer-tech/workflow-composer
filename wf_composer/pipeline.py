@@ -187,6 +187,9 @@ class Engine:
             record(db,run_id,s,'decision',{'decision_id':decision_id,'action':action,'args':args})
         if s['status']=='running':
             self._launch(run_id)
+        elif s['status']=='failed' and self.browser:
+            for story in s['stories']:
+                self.browser.close_story(run_id, story['id'])
         return self.state(run_id)
 
     def _launch(self,run_id):
@@ -201,6 +204,15 @@ class Engine:
             ctx=RunContext(self,row,state)
             try:
                 next_steps=self._step(ctx)
+                if self.browser and (ctx.sid or ctx.item.get('pending_stories')):
+                    # A deferred Review may still return this story to Build.
+                    remaining = next_steps + state['queue'][1:]
+                    pending = {step['story_id'] for step in remaining}
+                    pending.update(sid for step in remaining for sid in step.get('pending_stories', ()))
+                    finished = [ctx.sid] if ctx.sid else ctx.item['pending_stories']
+                    for sid in finished:
+                        if sid not in pending:
+                            self.browser.close_story(run_id, sid)
                 with tx(self.store) as db:
                     record(db,run_id,state,ctx.item.get('transition_event','phase_completed'),{'attempt_id':ctx.item['id']})
                     state['queue'][:1]=next_steps
