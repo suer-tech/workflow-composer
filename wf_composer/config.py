@@ -1,0 +1,180 @@
+"""Canonical v1 graph used by presets, the inspector, storage and execution."""
+from copy import deepcopy
+from math import isfinite
+
+
+PHASES = ("enrich", "architect", "plan", "test_first", "build", "verify", "review", "approve")
+DEPEND_ON_BUILD = {"verify", "review", "approve"}
+REVIEW_ROLES = ("security", "correctness", "test_completeness", "architecture_compliance")
+CHECKS = ("test", "lint", "mutation", "sast", "dast", "complexity", "coverage")
+
+# Each rule describes both the value accepted by the inspector and its default.
+# A tuple of strings is an enum, a list of strings is a distinct selection.
+def _check(rule, value, path):
+    if isinstance(rule, dict):
+        if not isinstance(value, dict):
+            raise ValueError(f"{path}: expected an object")
+        unknown = set(value).difference(rule)
+        if unknown:
+            raise ValueError(f"{path}: unknown fields {list(unknown)}")
+        return {
+            key: _check(field_rule, value.get(key, default), f"{path}.{key}")
+            for key, (field_rule, default) in rule.items()
+        }
+    if isinstance(rule, tuple):
+        valid = value in rule and isinstance(value, str)
+    elif isinstance(rule, list):
+        valid = (isinstance(value, list) and all(isinstance(item, str) and item in rule for item in value)
+                 and len(set(value)) == len(value))
+    elif rule == "names":
+        valid = (isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
+                 and len(set(value)) == len(value))
+    elif rule == "models":
+        if not isinstance(value, dict):
+            raise ValueError(f"{path}: expected role-to-model object")
+        return {
+            _check("text", key, path): _check("model", model, f"{path}.{key}")
+            for key, model in value.items()
+        }
+    elif rule == "model":
+        valid = value is None or (isinstance(value, str) and bool(value.strip()) and "\x00" not in value)
+    elif rule == "text":
+        valid = isinstance(value, str) and bool(value.strip())
+    elif rule == "bool":
+        valid = type(value) is bool
+    elif rule in ("count", "positive"):
+        valid = type(value) is int and value >= (1 if rule == "positive" else 0)
+    elif rule in ("threshold", "percentage"):
+        valid = (value is None or (type(value) in (int, float) and value >= 0
+                 and (type(value) is int or isfinite(value))
+                 and (rule != "percentage" or value <= 100)))
+    else:
+        raise RuntimeError(f"Unknown schema rule: {rule}")
+    if not valid:
+        raise ValueError(f"{path}: invalid value for {rule}")
+    return deepcopy(value)
+
+
+_GATE = {
+    "mode": (("off", "agent", "human", "hybrid"), "off"),
+    "model": ("model", None),
+    "reviewers": ("names", ["judge"]),
+    "reviewer_models": ("models", {}),
+    "max_retries": ("count", 2),
+    "human_condition": (("always", "on_findings"), "always"),
+}
+_PHASE_SETTINGS = {
+    "enrich": {
+        "depth": (("short", "medium", "edge_cases"), "short"),
+        "respondent": (("human", "ai_panel"), "human"),
+        "code_research": ("bool", False),
+        "use_glossary": ("bool", True),
+        "use_kb": ("bool", True),
+        "enrichment": (("auto", "human_edit"), "auto"),
+    },
+    "architect": {"mermaid": ("bool", False), "use_kb": ("bool", True)},
+    "plan": {
+        "engine": (("plan.md", "bmad", "openspec", "speckit", "superpowers"), "plan.md"),
+        "auto_slice": ("bool", False),
+    },
+    "test_first": {"cfg": ("bool", False)},
+    "build": {"browser_tool": ("bool", False), "max_corrections": ("count", 3)},
+    "verify": {
+        "post_code": ("bool", False),
+        "language": ("text", "auto"),
+        "checks": (list(CHECKS), ["test", "lint"]),
+    },
+    "review": {
+        "trigger": (("immediate", "pre_commit", "manual"), "immediate"),
+        "roles": (list(REVIEW_ROLES), ["correctness"]),
+        "adversarial": ("bool", False),
+        "clean_runs_required": ("positive", 2),
+        "threshold_verdict": (("pass", "reject"), "pass"),
+        "thresholds": ({
+            "cyclomatic": ("threshold", None),
+            "cognitive": ("threshold", None),
+            "duplication": ("percentage", None),
+            "crap": ("threshold", None),
+        }, {}),
+    },
+    "approve": {
+        "condition": (("always", "any_trigger"), "always"),
+        "triggers": (["ddd_core", "security", "contract"], []),
+    },
+}
+
+
+def normalise_config(config):
+    """Validate an entire graph. Never modify input or persist computed enablement."""
+    top = {"schema_version", "preset_name", "completion", "phases"}
+    if not isinstance(config, dict) or set(config).difference(top):
+        raise ValueError("config: expected a v1 graph object")
+    version = config.get("schema_version", 1)
+    if type(version) is not int or version != 1:
+        raise ValueError("schema_version: unsupported workflow version")
+    raw = config.get("phases")
+    if not isinstance(raw, dict) or tuple(raw) != PHASES:
+        raise ValueError(f"phases: expected these eight keys in order: {PHASES}")
+    phases = {}
+    for key in PHASES:
+        value = raw[key]
+        path = f"phases.{key}"
+        if not isinstance(value, dict) or "enabled" not in value:
+            raise ValueError(f"{path}.enabled: required")
+        phase = _check({
+            "enabled": ("bool", False), "model": ("model", None),
+            "settings": (_PHASE_SETTINGS[key], {}), "gate": (_GATE, {}),
+        }, value, path)
+        gate = phase["gate"]
+        if gate["mode"] in ("agent", "hybrid") and not gate["reviewers"]:
+            raise ValueError(f"{path}.gate.reviewers: select at least one reviewer")
+        phases[key] = phase
+    completion = _check({"auto_commit": ("bool", False), "report": ("bool", True)},
+                        config.get("completion", {}), "completion")
+    if not completion["report"]:
+        raise ValueError("completion.report: the task report is required")
+    return {
+        "schema_version": 1,
+        "preset_name": _check("text", config.get("preset_name", "custom"), "preset_name"),
+        "phases": phases,
+        "completion": completion,
+    }
+
+
+def factory_preset(name):
+    """Create one independent factory graph, with all eight editable phase records."""
+    names = {
+        "fast": "fast", "fast track": "fast", "standard": "standard",
+        "standard sdd": "standard", "deep": "deep", "deep engineering": "deep",
+    }
+    canonical = names.get(name.strip().casefold()) if isinstance(name, str) else None
+    if canonical is None:
+        raise ValueError("Unknown factory preset")
+    active = {"enrich", "plan", "build", "verify", "review"}
+    deep = canonical == "deep"
+    phases = {key: {"enabled": deep or key in active} for key in PHASES}
+    if canonical != "fast":
+        phases["enrich"]["settings"] = {"depth": "edge_cases" if deep else "medium", "code_research": True}
+        phases["plan"]["settings"] = {"engine": "bmad"}
+        phases["verify"]["settings"] = {"post_code": not deep}
+    if deep:
+        phases["architect"].update(settings={"mermaid": True},
+                                   gate={"mode": "hybrid", "reviewers": ["architecture_compliance"]})
+        phases["test_first"]["settings"] = {"cfg": True}
+        phases["verify"]["settings"]["checks"] = ["test", "lint", "mutation", "sast", "complexity"]
+        phases["review"]["settings"] = {"adversarial": True, "roles": list(REVIEW_ROLES)}
+        phases["approve"]["settings"] = {"condition": "any_trigger", "triggers": ["ddd_core"]}
+    return normalise_config({"preset_name": canonical, "phases": phases})
+
+
+def factory_presets():
+    return {name: factory_preset(name) for name in ("fast", "standard", "deep")}
+
+
+def effective_phases(config):
+    """Compute launch order without erasing any of the user's saved switches."""
+    phases = normalise_config(config)["phases"]
+    return [
+        key for key in PHASES if phases[key]["enabled"]
+        and (key not in DEPEND_ON_BUILD or phases["build"]["enabled"])
+    ]

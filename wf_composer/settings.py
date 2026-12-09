@@ -1,0 +1,156 @@
+"""Persist independent editor configurations and immutable per-role prompt versions."""
+
+from contextlib import closing, contextmanager
+import json
+import re
+
+from .config import PHASES, normalise_config
+
+
+_TABLES = (
+    """CREATE TABLE IF NOT EXISTS templates (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        config_json TEXT NOT NULL,
+        PRIMARY KEY(project_id, name))""",
+    """CREATE TABLE IF NOT EXISTS workflow_configs (
+        task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        config_json TEXT NOT NULL)""",
+)
+
+_PROMPT_TABLE = """CREATE TABLE IF NOT EXISTS prompt_versions (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        phase TEXT NOT NULL,
+        role TEXT NOT NULL CONSTRAINT valid_prompt_role_v2 CHECK(
+            role IN ('executor','reviewer') OR (
+                substr(role, 1, 9) = 'reviewer:' AND
+                substr(role, 10, 1) GLOB '[a-z0-9]' AND
+                substr(role, -1) GLOB '[a-z0-9]' AND
+                substr(role, 10) NOT GLOB '*[^a-z0-9_-]*' AND
+                instr(role, char(0)) = 0)),
+        version INTEGER NOT NULL CHECK(version > 0),
+        text TEXT NOT NULL,
+        PRIMARY KEY(project_id, phase, role, version))"""
+
+
+def _name(value):
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise ValueError("Template name must be non-empty text")
+    return value.strip()
+
+
+def _role(phase, role):
+    if (phase not in PHASES or not isinstance(role, str)
+            or not re.fullmatch(r"executor|reviewer(?::[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?)?", role)):
+        raise ValueError("Unknown prompt phase or role")
+
+
+class SettingsService:
+    def __init__(self, store):
+        self.store = store
+        with self._transaction() as db:
+            for statement in _TABLES:
+                db.execute(statement)
+            schema = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='prompt_versions'"
+            ).fetchone()
+            if schema and "valid_prompt_role_v2" not in schema["sql"]:
+                db.execute("ALTER TABLE prompt_versions RENAME TO prompt_versions_legacy")
+                db.execute(_PROMPT_TABLE)
+                db.execute("""INSERT INTO prompt_versions(project_id, phase, role, version, text)
+                              SELECT project_id, phase, role, version, text FROM prompt_versions_legacy""")
+                db.execute("DROP TABLE prompt_versions_legacy")
+            elif schema is None:
+                db.execute(_PROMPT_TABLE)
+
+    @contextmanager
+    def _transaction(self):
+        with closing(self.store.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def _read_config(self, query, keys):
+        with closing(self.store.connect()) as db:
+            row = db.execute(query, keys).fetchone()
+        if row is None:
+            raise KeyError(keys[-1])
+        return normalise_config(json.loads(row["config_json"]))
+
+    def save_workflow(self, task_id, config):
+        value = normalise_config(config)
+        with self._transaction() as db:
+            db.execute(
+                """INSERT INTO workflow_configs(task_id, config_json) VALUES (?, ?)
+                   ON CONFLICT(task_id) DO UPDATE SET config_json=excluded.config_json""",
+                (task_id, json.dumps(value, ensure_ascii=False, allow_nan=False)),
+            )
+        return value
+
+    def get_workflow(self, task_id):
+        return self._read_config(
+            "SELECT config_json FROM workflow_configs WHERE task_id=?", (task_id,)
+        )
+
+    def save_template(self, project_id, name, config):
+        value = normalise_config(config)
+        with self._transaction() as db:
+            db.execute(
+                """INSERT INTO templates(project_id, name, config_json) VALUES (?, ?, ?)
+                   ON CONFLICT(project_id, name) DO UPDATE SET config_json=excluded.config_json""",
+                (project_id, _name(name), json.dumps(value, ensure_ascii=False, allow_nan=False)),
+            )
+        return value
+
+    def get_template(self, project_id, name):
+        return self._read_config(
+            "SELECT config_json FROM templates WHERE project_id=? AND name=?",
+            (project_id, _name(name)),
+        )
+
+    def list_templates(self, project_id):
+        with closing(self.store.connect()) as db:
+            return [row["name"] for row in db.execute(
+                "SELECT name FROM templates WHERE project_id=? ORDER BY name", (project_id,)
+            )]
+
+    def save_prompt(self, project_id, phase, role, text):
+        _role(phase, role)
+        if not isinstance(text, str) or not text.strip() or "\x00" in text:
+            raise ValueError("Prompt must contain text")
+        key = (project_id, phase, role)
+        with self._transaction() as db:
+            last = db.execute(
+                """SELECT version, text FROM prompt_versions
+                   WHERE project_id=? AND phase=? AND role=? ORDER BY version DESC LIMIT 1""", key,
+            ).fetchone()
+            if last is not None and last["text"] == text:
+                return dict(last)
+            version = 1 if last is None else last["version"] + 1
+            db.execute(
+                """INSERT INTO prompt_versions(project_id, phase, role, version, text)
+                   VALUES (?, ?, ?, ?, ?)""", (*key, version, text),
+            )
+        return {"version": version, "text": text}
+
+    def prompt_history(self, project_id, phase, role):
+        _role(phase, role)
+        with closing(self.store.connect()) as db:
+            return [dict(row) for row in db.execute(
+                """SELECT version, text FROM prompt_versions
+                   WHERE project_id=? AND phase=? AND role=? ORDER BY version""",
+                (project_id, phase, role),
+            )]
+
+    def prompt_snapshot(self, project_id):
+        snapshot = {}
+        with closing(self.store.connect()) as db:
+            for row in db.execute(
+                """SELECT p.phase, p.role, p.version, p.text FROM prompt_versions p
+                   JOIN (SELECT phase, role, MAX(version) version FROM prompt_versions
+                         WHERE project_id=? GROUP BY phase, role) latest
+                   USING (phase, role, version) WHERE p.project_id=?""", (project_id, project_id),
+            ):
+                snapshot.setdefault(row["phase"], {})[row["role"]] = {
+                    "version": row["version"], "text": row["text"],
+                }
+        return snapshot
