@@ -81,24 +81,27 @@ class HierarchyService:
 
     def _update(self, task_id, action, tree, revision):
         with tx(self.store) as db:
-            state = self._read(db, task_id)
-            self._check(state, revision)
-            if action == "draft":
-                state["draft"] = validate_hierarchy(tree, draft=True)
-                db.execute("""INSERT INTO engine_hierarchy_drafts VALUES(?,?)
-                    ON CONFLICT(task_id) DO UPDATE SET draft_json=excluded.draft_json""",
-                           (task_id, json.dumps(state["draft"], ensure_ascii=False)))
-            else:
-                if action == "accept":
-                    state["accepted"] = validate_hierarchy(state["draft"] if tree is None else tree)
-                state["draft"] = None
-                db.execute("DELETE FROM engine_hierarchy_drafts WHERE task_id=?", (task_id,))
-            state["revision"] += 1
-            db.execute("""INSERT INTO engine_hierarchy(task_id,revision,hierarchy_json) VALUES(?,?,?)
-                ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision,
-                hierarchy_json=excluded.hierarchy_json""",
-                       (task_id, state["revision"], json.dumps(state["accepted"], ensure_ascii=False)))
-            return state
+            return self.update_in_transaction(db, task_id, action, tree, revision)
+
+    def update_in_transaction(self, db, task_id, action, tree, revision):
+        state = self._read(db, task_id)
+        self._check(state, revision)
+        if action == "draft":
+            state["draft"] = validate_hierarchy(tree, draft=True)
+            db.execute("""INSERT INTO engine_hierarchy_drafts VALUES(?,?)
+                ON CONFLICT(task_id) DO UPDATE SET draft_json=excluded.draft_json""",
+                       (task_id, json.dumps(state["draft"], ensure_ascii=False)))
+        else:
+            if action == "accept":
+                state["accepted"] = validate_hierarchy(state["draft"] if tree is None else tree)
+            state["draft"] = None
+            db.execute("DELETE FROM engine_hierarchy_drafts WHERE task_id=?", (task_id,))
+        state["revision"] += 1
+        db.execute("""INSERT INTO engine_hierarchy(task_id,revision,hierarchy_json) VALUES(?,?,?)
+            ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision,
+            hierarchy_json=excluded.hierarchy_json""",
+                   (task_id, state["revision"], json.dumps(state["accepted"], ensure_ascii=False)))
+        return state
 
     def save(self, task_id, hierarchy, *, revision=None):
         return self.accept(task_id, hierarchy, revision=revision)

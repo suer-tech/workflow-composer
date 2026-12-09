@@ -1,0 +1,24 @@
+# Контракт движка исполнения
+
+Python API для HTTP, канбана и аналитики.
+
+- Engine(store, *, runner=None, browser=None). Один экземпляр на процесс сервера. runner по умолчанию вызывает wf_composer.codex.run_codex. browser — адаптер наблюдаемого браузера для фазы, если доступен.
+- start(task_id, config, *, workspace=None, base_sha=None, stories=None, commands=None, base_branch=None, init_git=False, allow_empty_commit=False, merge=False) возвращает строку run_id после сохранения снимка и старта рабочего потока. Для Build используется worktree задачи. normalise_config из config.py проверяет переданный граф.
+- state(run_id) возвращает словарь run_id, task_id, project_id, status (running, waiting, done, failed), revision, phase, story_id, decision, workspace, base_sha, config, stories, delivery, artifacts, created_at и updated_at. decision содержит decision_id, revision, kind, prompt, actions и details. events(run_id, after=0) возвращает упорядоченные объекты id, run_id, task_id, story_id, phase, kind, payload, created_at.
+- decide(run_id, decision_id, revision, action, args=None) возвращает состояние. Повтор идентичного решения идемпотентен. DecisionConflict означает конфликт версии или решения (HTTP 409). Ошибка аргументов означает HTTP 400.
+- runs — run_id TEXT PRIMARY KEY, task_id TEXT, project_id TEXT, workspace TEXT, base_sha TEXT, phase TEXT, story_id TEXT NULL, status TEXT, revision INTEGER, config_json TEXT, state_json TEXT, created_at TEXT, updated_at TEXT. calls — call_id TEXT PRIMARY KEY, run_id TEXT, task_id TEXT, project_id TEXT, story_id TEXT NULL, phase TEXT, role TEXT, model TEXT, session_id TEXT NULL, status TEXT, input_tokens INTEGER NULL, cached_input_tokens INTEGER NULL, output_tokens INTEGER NULL, started_at TEXT, finished_at TEXT NULL, error TEXT. Время UTC ISO 8601. input_tokens включает кэш. Вызов привязан к конкретной отправке, включая ошибки. Аналитика присоединяет тариф по model/finished_at. events.id — INTEGER PRIMARY KEY AUTOINCREMENT.
+- Артефакты пишутся под `.wf-composer/runs/<run_id>/` рабочего каталога. Состояние отдаёт относительные пути. Общий итог — summary_report.md в каталоге запуска.
+
+Уточнение для аналитики. calls.agent хранит конкретное имя агента (security, correctness, architecture_compliance, adversarial, judge и т. д.). calls.role сохраняет категорию executor/reviewer. calls.attempt_id — идентификатор элемента очереди для данной попытки фазы, call_id — отдельная отправка. Для существующих строк аналитика использует COALESCE(agent,role). Для возврата части стори POST decisions передаёт action=rework, args.story_ids=[...], args.phase или args.return_phases={story_id: phase}, args.feedback. По умолчанию выбираются все стори. Значение details.stories содержит ID для выбора. Метка pre_commit_triggered из клиента не используется. Движок проверяет фактическое исполнение Git hook.
+
+## Снимок запуска и восстановление
+
+Конфигурация проходит через normalise_config и effective_phases. При запуске движок сохраняет команды проекта, иерархию и версии инструкций SettingsService.prompt_snapshot в runs.state_json. Для именованного судьи Review и выходного гейта используется `reviewer:<slug>` его фазы, при отсутствии версии — общая инструкция reviewer. Модель судьи выбирается из gate.reviewer_models с резервным gate.model. HTTP читает исторические инструкции из снимка запуска.
+
+Идентичность решения задают run_id, decision_id и revision. При старте сервера незавершённый running переходит в waiting/interrupted. Оператор может повторить прерванное чтение. При неопределённом исходе внешней записи доступна остановка. Подтверждённый ответ CLI, сессия исполнителя и usage сохраняются атомарно. Ключ turn_key необязателен у RunContext.dispatch и используется для восстановления ответа внутри попытки. Пагинация events возвращает до 1000 записей после переданного id.
+
+Для ручного Review движок собирает стори, ожидающие выбора, и задаёт один вопрос offer_review после их Build/Verify. Реально сработавший pre-commit hook может направить отдельную стори на Review раньше. При skip отчёт доступен до следующего общего Approve, если он применим. Отказ выходного гейта Review обнуляет серию чистых результатов этой стори.
+
+BrowserService передаётся как browser при создании Engine. При включённом browser_tool исполнитель Build вызывает browser_use(run_id, story_id, action_id, action) со стабильным идентификатором. Для прерванного действия решение browser_interrupted запрашивает наблюдаемый результат. [Контракт браузера](integration-browser.md)
+
+Проверка DAST читает записанные ответы loopback из локального HAR в worktree. Команда профиля принимает два аргумента — passive-har и относительный путь к файлу .har. По умолчанию используется .wf-composer/observations/app.har. В отчёт попадают номера записей и правила для заголовков, значения cookie остаются в HAR.

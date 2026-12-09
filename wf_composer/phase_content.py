@@ -75,7 +75,8 @@ def parse_hierarchy(text):
 
 
 def propose_hierarchy(ctx):
-    return parse_hierarchy(ctx.call(proposal_prompt(ctx.task)))
+    prompt = proposal_prompt(ctx.task) + "\n\nAccepted plan:\n" + ctx.read("plan.md")
+    return parse_hierarchy(ctx.call(prompt))
 
 
 def _project(ctx):

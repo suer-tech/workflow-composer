@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from wf_composer.codex import _parse, run_codex
+from wf_composer.codex import _parse, _windows_sandbox_options, run_codex
 
 
 def stream(*events):
@@ -57,8 +57,9 @@ class TestCodexExecution(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["cached_input_tokens"], 0)
 
+    @patch("wf_composer.codex._windows_sandbox_options", return_value=["-c", "windows.sandbox=mxc", "-a", "never"])
     @patch("wf_composer.codex.subprocess.Popen")
-    def test_resume_passes_exact_prompt_and_model_without_shell(self, popen):
+    def test_resume_passes_exact_prompt_and_model_without_shell(self, popen, probe):
         session = str(uuid4())
         process = popen.return_value
         process.returncode = 0
@@ -68,13 +69,33 @@ class TestCodexExecution(unittest.TestCase):
             run_codex(workspace=root, prompt=prompt, model="specific-model", writable=True,
                       session_id=session, timeout=7, cli_path="my-codex")
             argv = popen.call_args.args[0]
-            self.assertEqual(argv, ["my-codex", "exec", "--cd", str(Path(root).resolve()),
+            probe.assert_called_once_with("my-codex", Path(root).resolve(), True)
+            self.assertEqual(argv, ["my-codex", "-c", "windows.sandbox=mxc", "-a", "never",
+                                    "exec", "--cd", str(Path(root).resolve()),
                                     "--sandbox", "workspace-write", "resume", "--skip-git-repo-check",
                                     "--json", "--model", "specific-model", session, "-"])
             process.communicate.assert_called_once_with(prompt.encode(), timeout=7)
 
+    @patch("wf_composer.codex.os.name", "nt")
+    @patch("wf_composer.codex.subprocess.run")
+    def test_mxc_requires_successful_managed_device_probe(self, probe):
+        probe.return_value.returncode = 0
+        probe.return_value.stdout = b"wf-mxc\r\n"
+        self.assertIn("windows.sandbox=mxc", _windows_sandbox_options("codex", ".", True))
+        self.assertIn("--include-managed-config", probe.call_args.args[0])
+        self.assertIn(":workspace", probe.call_args.args[0])
+        self.assertIn("windows.sandbox=mxc", _windows_sandbox_options("codex", ".", False))
+        self.assertIn(":read-only", probe.call_args.args[0])
+        probe.return_value.returncode = 1
+        self.assertEqual(_windows_sandbox_options("codex", ".", True), [])
+        probe.return_value.returncode = 0
+        probe.return_value.stdout = b"Usage: codex sandbox..."
+        self.assertEqual(_windows_sandbox_options("codex", ".", False), [])
+
     def test_timeout_and_unknown_model_are_distinct(self):
-        with patch("wf_composer.codex.subprocess.Popen") as popen, patch("wf_composer.codex._kill_tree") as kill:
+        with (patch("wf_composer.codex.subprocess.Popen") as popen,
+              patch("wf_composer.codex._windows_sandbox_options", return_value=[]),
+              patch("wf_composer.codex._kill_tree") as kill):
             import subprocess
             process = popen.return_value
             process.returncode = -1

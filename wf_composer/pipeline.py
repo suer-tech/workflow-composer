@@ -1,0 +1,456 @@
+"""Persisted, sequential workflow execution, with one active worker per run."""
+import json
+import sqlite3
+import threading
+from contextlib import closing
+from pathlib import Path
+from . import projects
+from .codex import run_codex
+from .engine_context import RunContext, Suspend
+from .engine_storage import SCHEMA, dump, load_run, now, record, tx, uid
+
+class DecisionConflict(ValueError):
+    pass
+
+def item(phase, story=None, **extra):
+    return {'id':uid(),'phase':phase,'story_id':story,**extra}
+
+def cycle(phases, story):
+    return [item(p,story) for p in phases if p in ('test_first','build','verify','review')]
+
+def flatten(hierarchy):
+    return [s for node in hierarchy for s in node.get('stories',[node])]
+
+class Engine:
+    def __init__(self,store,*,runner=None,browser=None):
+        self.store = store
+        self.runner = runner or run_codex
+        self.browser = browser
+        self.lock = threading.Lock()
+        with tx(store) as db:
+            for stmt in SCHEMA:
+                db.execute(stmt)
+            columns = {r['name'] for r in db.execute('PRAGMA table_info(calls)')}
+            for column in ('agent', 'attempt_id'):
+                if column not in columns:
+                    db.execute('ALTER TABLE calls ADD COLUMN ' + column + ' TEXT')
+            # One Engine is created during server startup; never replay in-flight external writes.
+            for row in db.execute("SELECT * FROM runs WHERE status='running'").fetchall():
+                state = json.loads(row['state_json'])
+                self._pause(db,row,state,'recovery','interrupted','Execution interrupted. Inspect the worktree before retrying.',
+                            ['stop'] if state['queue'][0].get('pending_write') else ['retry','stop'],
+                            {'pending_write':state['queue'][0].get('pending_write')})
+                db.execute("UPDATE calls SET status='interrupted',finished_at=? WHERE run_id=? AND status='running'",
+                           (now(),row['run_id']))
+        from .engine_hierarchy import HierarchyService
+        self.hierarchy = HierarchyService(store, self.runner)
+
+    def start(self,task_id,config,*,workspace=None,base_sha=None,stories=None,commands=None,
+              base_branch=None,init_git=False,allow_empty_commit=False,merge=False):
+        # A concurrent HTTP request must observe the active run before it
+        # can allocate a second worktree or change the task's Git binding.
+        with self.lock:
+            return self._start(task_id,config,workspace=workspace,base_sha=base_sha,stories=stories,
+                               commands=commands,base_branch=base_branch,init_git=init_git,
+                               allow_empty_commit=allow_empty_commit,merge=merge)
+
+    def _start(self,task_id,config,*,workspace,base_sha,stories,commands,
+               base_branch,init_git,allow_empty_commit,merge):
+        from .config import effective_phases, normalise_config
+        from .settings import SettingsService
+        from .git_ops import prepare_worktree
+        cfg = normalise_config(config)
+        phases = list(effective_phases(cfg))
+        run_id = uid()
+        task = projects.get_task(self.store, task_id)
+        project = projects.get_project(self.store,task['project_id'])
+        with closing(self.store.connect()) as db:
+            if db.execute("SELECT 1 FROM runs WHERE task_id=? AND status IN ('waiting','running')",(task_id,)).fetchone():
+                raise DecisionConflict('This task already has an active run')
+        if stories is None:
+            with closing(self.store.connect()) as db:
+                saved = db.execute("SELECT hierarchy_json FROM engine_hierarchy WHERE task_id=?",(task_id,)).fetchone()
+            stories = json.loads(saved[0]) if saved else []
+        stories = flatten(stories)
+        ids = [s.get('id') for s in stories]
+        if any(not isinstance(i,str) or not i.strip() for i in ids) or len(set(ids)) != len(ids):
+            raise ValueError('Story IDs must be unique non-empty strings')
+        if 'build' in phases:
+            binding = prepare_worktree(self.store,task_id,base_branch,init_git=init_git,
+                allow_empty_commit=allow_empty_commit,run_id=run_id)
+            if workspace and Path(workspace).resolve() != Path(binding['worktree']).resolve():
+                raise ValueError('Build requires the worktree allocated to this run')
+            workspace,base_sha = binding['worktree'],binding['base_sha']
+            task.update(binding)
+        else:
+            workspace = workspace or project['path']
+            if Path(workspace).resolve() != Path(project['path']).resolve():
+                raise ValueError('Planning requires the selected project workspace')
+        hierarchical = bool(stories)
+        stories = stories or [{'id':task_id,'title':task['prompt'],'description':task['prompt']}]
+        queue = [item(p) for p in phases if p in ('enrich','architect','plan')]
+        queue += [entry for s in stories for entry in cycle(phases,s['id'])]
+        if 'approve' in phases:
+            queue.append(item('approve'))
+        queue.append(item('complete'))
+        state = dict(status='running',task=task,project_root=project['path'],queue=queue,
+            stories=stories,hierarchical=hierarchical,phases=phases,sessions={},results=[],artifacts={},
+            prompts=SettingsService(self.store).prompt_snapshot(task['project_id']),
+            commands=projects.list_commands(self.store,task['project_id']) if commands is None else commands,
+            counts={},clean={},signals=[],review_choice={},merge=merge)
+        with tx(self.store) as db:
+            try:
+                db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(run_id,task_id,project['id'],
+                    str(Path(workspace).resolve()),base_sha,None,None,'running',0,dump(cfg),dump(state),now(),now()))
+            except sqlite3.IntegrityError as exc:
+                raise DecisionConflict('Task already running') from exc
+            record(db,run_id,state,'started',{'phases':phases})
+        self._launch(run_id)
+        return run_id
+
+    def state(self,run_id):
+        with closing(self.store.connect()) as db:
+            row,s = load_run(db,run_id)
+        result = {k:row[k] for k in row.keys() if k not in ('state_json','config_json')}
+        result.update(decision=s.get('decision'), stories=s['stories'], config=json.loads(row['config_json']),
+                      artifacts=[{'story_id':sid or None,'name':k,'path':v} for sid,a in s['artifacts'].items()
+                                 for k,v in a.items()],delivery=s.get('delivery'))
+        return result
+
+    def events(self,run_id,after=0):
+        with closing(self.store.connect()) as db:
+            rows = db.execute('SELECT * FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT 1000',
+                              (run_id,int(after)))
+            return [dict(dict(row),payload=json.loads(row['payload'])) for row in rows]
+
+    def _pause(self,db,row,state,key,kind,prompt,actions,details):
+        revision = row['revision'] + 1
+        decision = dict(decision_id=uid(),revision=revision,kind=kind,prompt=prompt,actions=actions,details=details)
+        state.update(status='waiting',decision=decision,answer_key=key)
+        db.execute('INSERT INTO engine_decisions VALUES(?,?,?,NULL,NULL)',
+                   (decision['decision_id'],row['run_id'],revision))
+        record(db,row['run_id'],state,'waiting',decision)
+
+    def _wait(self,ctx,key,kind,prompt,actions,details):
+        with tx(self.store) as db:
+            row,_ = load_run(db,ctx.run_id)
+            if kind=='operation_failed':
+                db.execute("UPDATE calls SET status='interrupted',finished_at=? WHERE run_id=? AND status='running'",
+                           (now(),ctx.run_id))
+            self._pause(db,row,ctx.state,key,kind,prompt,actions,details)
+
+    def decide(self,run_id,decision_id,revision,action,args=None):
+        args = {} if args is None else args
+        if not isinstance(args,dict):
+            raise ValueError('Expected decision arguments object')
+        with tx(self.store) as db:
+            row,s = load_run(db,run_id)
+            prev = db.execute('SELECT * FROM engine_decisions WHERE run_id=? AND decision_id=?',
+                              (run_id,decision_id)).fetchone()
+            if prev and prev['action'] is not None and prev['revision']==revision and prev['action']==action and json.loads(prev['args'])==args:
+                return self.state(run_id)
+            d = s.get('decision')
+            if not d or d['decision_id'] != decision_id or d['revision'] != revision:
+                raise DecisionConflict('Stale decision')
+            if action not in d['actions']:
+                raise ValueError('Unavailable decision action')
+            _validate(d,action,args)
+            db.execute('UPDATE engine_decisions SET action=?,args=? WHERE decision_id=?',(action,dump(args),decision_id))
+            key = s.pop('answer_key')
+            s.pop('decision')
+            step = s['queue'][0]
+            if key == 'recovery':
+                if action == 'stop':
+                    s['status']='failed'
+                else:
+                    s['status']='running'
+                    rejected = step.pop('rejected_registration', None)
+                    if rejected:
+                        step.get('answers', {}).pop(rejected, None)
+                    # Preserve successful actions, retry the specific failing dispatch.
+                    if d['kind'] != 'interrupted' and step.get('bad_call'):
+                        cache=step.get('calls',{})
+                        prefix=step.pop('bad_call')
+                        for k in list(cache):
+                            if k==prefix or k.startswith(prefix+'/'):
+                                del cache[k]
+            else:
+                if d['kind']=='hierarchy':
+                    tree = json.loads(args['text']) if action=='edit_accept' else step['proposal']
+                    changed = self.hierarchy.update_in_transaction(db, row['task_id'],
+                        'discard' if action=='skip' else 'accept', tree, step['hierarchy_revision'])
+                    step['resolved_hierarchy'] = changed['accepted']
+                step.setdefault('answers',{})[key]={'action':action,'args':args}
+                if d['kind'].startswith('register_') and action=='reject':
+                    step['rejected_registration'] = key
+                s['status']='running'
+            record(db,run_id,s,'decision',{'decision_id':decision_id,'action':action,'args':args})
+        if s['status']=='running':
+            self._launch(run_id)
+        return self.state(run_id)
+
+    def _launch(self,run_id):
+        threading.Thread(target=self._drive,args=(run_id,),daemon=True,name='wf-'+run_id[:8]).start()
+
+    def _drive(self,run_id):
+        while True:
+            with closing(self.store.connect()) as db:
+                row,state=load_run(db,run_id)
+            if state['status'] != 'running':
+                return
+            ctx=RunContext(self,row,state)
+            try:
+                next_steps=self._step(ctx)
+                with tx(self.store) as db:
+                    record(db,run_id,state,ctx.item.get('transition_event','phase_completed'),{'attempt_id':ctx.item['id']})
+                    state['queue'][:1]=next_steps
+                    if not state['queue']:
+                        state['status']='done'
+                    record(db,run_id,state,'transition' if state['queue'] else 'done')
+                if not state['queue']:
+                    return
+            except Suspend:
+                return
+            except Exception as exc:
+                if isinstance(exc, sqlite3.Error):
+                    # An aborted transaction may have modified the in-memory snapshot.
+                    with closing(self.store.connect()) as db:
+                        row, saved = load_run(db, run_id)
+                    ctx = RunContext(self, row, saved)
+                self._wait(ctx,'recovery','operation_failed',str(exc) or type(exc).__name__,
+                           ['stop'] if ctx.item.get('pending_write') else ['retry','stop'],
+                           {'phase':ctx.phase,'story_id':ctx.sid})
+                return
+
+
+    def _step(self,ctx):
+        from .phase_content import execute_content, propose_hierarchy
+        from .phase_quality import execute_quality
+        from .phase_delivery import finish
+        p,s,step=ctx.phase,ctx.state,ctx.item
+        if p=='review':
+            routed=self._route_review(ctx)
+            if routed is not None:
+                return routed
+        if not step.get('entered'):
+            step['entered']=True
+            ctx.checkpoint('phase_started',{'attempt_id':step['id'],'feedback':step.get('feedback','')})
+        if p=='complete':
+            finish(ctx)
+            return []
+        if p=='approve':
+            return self._approve(ctx)
+        if 'result' not in step:
+            if p in ('enrich','architect','plan'):
+                result={'text':execute_content(ctx,p)}
+            else:
+                result=execute_quality(ctx,{'test_first':'Test-First','build':'Build','verify':'Verify','review':'Review'}[p]) or {}
+            step['result']=result
+            s['results'].append(dict(phase=p,story_id=ctx.sid,result=result,attempt_id=step['id']))
+            for key,trigger in [('core_changed','ddd_core'),('contract_changed','contract'),('scanner_signals','security')]:
+                if result.get(key) and trigger not in s['signals']:
+                    s['signals'].append(trigger)
+            ctx.checkpoint('phase_output',{'attempt_id':step['id']})
+        result=step['result']
+        if result.get('defect'):
+            return self._correction(ctx,result.get('feedback',''))
+        if not step.get('gate_accepted'):
+            feedback=self._gate(ctx,result)
+            if feedback is not None:
+                retry=self._rejected(ctx,feedback)
+                if retry is not None:
+                    return retry
+            step['gate_accepted']=True
+        if p=='plan' and not ctx.sid and ctx.config['phases'][p]['settings']['auto_slice'] and not s['hierarchical']:
+            if 'proposal' not in step:
+                revision=self.hierarchy.get(ctx.task['id'])['revision']
+                proposal=propose_hierarchy(ctx)
+                with tx(self.store) as db:
+                    draft=self.hierarchy.update_in_transaction(db,ctx.task['id'],'draft',proposal,revision)
+                    step.update(proposal=proposal,hierarchy_revision=draft['revision'])
+                    record(db,ctx.run_id,s,'hierarchy_proposed')
+            d=ctx.ask('hierarchy','Accept the proposed stories or edit the proposal.', ['accept','edit_accept','skip'],
+                      {'epics':step['proposal'],'text':dump(step['proposal'])})
+            if d['action']!='skip':
+                epics=step['resolved_hierarchy']
+                stories=flatten(epics)
+                if not stories:
+                    return []
+                s['stories']=stories
+                s['hierarchical']=True
+                s['queue'][1:]=[x for x in s['queue'][1:] if x['phase'] in ('approve','complete')]
+                return [x for story in s['stories'] for x in cycle(s['phases'],story['id'])]
+        if p=='review':
+            n=s['clean'].get(ctx.sid,0)+1
+            s['clean'][ctx.sid]=n
+            if n<ctx.config['phases'][p]['settings']['clean_runs_required']:
+                return [item('review',ctx.sid)]
+        return []
+
+    def _route_review(self,ctx):
+        state, step = ctx.state, ctx.item
+        if 'pending_stories' in step:
+            pending = step['pending_stories']
+            choice = ctx.ask('offer_review','Run the configured review?', ['review','skip'],
+                             {'stories':pending})['action']
+            state['review_choice'].update(dict.fromkeys(pending,choice))
+            step['transition_event']='review_offer_resolved'
+            if choice=='skip':
+                from .phase_delivery import report
+                report(ctx)
+                return []
+            return [item('review',sid) for sid in pending]
+        trigger = ctx.config['phases']['review']['settings']['trigger']
+        choice = state['review_choice'].get(ctx.sid)
+        if choice=='review' or trigger=='immediate':
+            return None
+        if choice=='skip':
+            return []
+        if trigger=='pre_commit':
+            from .phase_hook import pre_commit_signal
+            if pre_commit_signal(ctx):
+                state['review_choice'][ctx.sid]='review'
+                return None
+        queue = state['queue']
+        offer = next((entry for entry in queue[1:] if 'pending_stories' in entry),None)
+        if offer is None:
+            offer = item('review',pending_stories=[])
+            boundary = next(i for i,entry in enumerate(queue) if entry['phase'] in ('approve','complete'))
+            queue.insert(boundary,offer)
+        offer['pending_stories'].append(ctx.sid)
+        step['transition_event']='review_deferred'
+        return []
+
+    def _gate(self,ctx,result):
+        from .phase_content import architecture_rules
+        cfg=ctx.config['phases'][ctx.phase]['gate']
+        mode=cfg['mode']
+        feedback=None
+        findings=False
+        if mode in ('agent','hybrid'):
+            for reviewer in cfg['reviewers'] or ['judge']:
+                prompt=('Assess this phase output as '+reviewer+'. Return only JSON '
+                        '{"verdict":"pass" or "reject","feedback":"...","findings":true or false}.\n'+dump(result))
+                if ctx.phase=='architect' and ctx.config['phases']['architect']['settings']['use_kb']:
+                    prompt+='\nArchitecture rules:\n'+architecture_rules(ctx)
+                answer=ctx.call(prompt,role='reviewer',reviewer=reviewer)
+                try:
+                    verdict=json.loads(answer.strip().removeprefix('```json').removesuffix('```').strip())
+                    if verdict['verdict'] not in ('pass','reject'):
+                        raise ValueError()
+                except (KeyError,ValueError,TypeError):
+                    raise ValueError('Reviewer returned an invalid verdict') from None
+                findings=findings or bool(verdict.get('findings'))
+                if verdict['verdict']=='reject':
+                    feedback=str(verdict.get('feedback') or 'Reviewer rejected this output')
+                    break
+        if feedback is None and mode in ('human','hybrid') and (
+            cfg.get('human_condition','always')=='always' or findings or mode=='human'):
+            d=ctx.ask('gate','Accept output from '+ctx.phase+'?', ['accept','reject'],{'result':result})
+            if d['action']=='reject':
+                feedback=d['args'].get('feedback') or 'Human rejected this output'
+        return feedback
+
+    def _rejected(self,ctx,feedback):
+        step=ctx.item
+        if ctx.phase=='review':
+            ctx.state['clean'][ctx.sid]=0
+        cfg=ctx.config['phases'][ctx.phase]['gate']
+        left=step.get('retries',cfg['max_retries'])
+        result=step['result']
+        if left:
+            return [item(ctx.phase,ctx.sid,feedback=feedback,retries=left-1)]
+        actions=['accept','extend']
+        if ctx.phase=='plan':
+            actions+=['edit_accept','edit_review']
+        d=ctx.ask('attempt_limit','Phase retry limit reached.',actions,
+                  {'text':result.get('text',''),'feedback':feedback,'default_attempts':max(1,cfg['max_retries'])})
+        args=d['args']
+        if d['action']=='extend':
+            count=args.get('attempts',max(1,cfg['max_retries']))
+            return [item(ctx.phase,ctx.sid,retries=count-1,feedback=feedback+'\nPrevious output:\n'+dump(result))]
+        if d['action'].startswith('edit_'):
+            ctx.artifact('plan.md',args['text'])
+            updated={'text':args['text']}
+            next_attempt=item('plan',ctx.sid,result=updated,retries=0) if d['action']=='edit_review' else None
+            step['result']=updated
+            for output in ctx.state['results']:
+                if output['attempt_id']==step['id']:
+                    output['result']=updated
+                    if next_attempt:
+                        output['attempt_id']=next_attempt['id']
+            if next_attempt:
+                return [next_attempt]
+        return None
+
+    def _correction(self,ctx,feedback):
+        s=ctx.state
+        initial=ctx.config['phases']['build']['settings']['max_corrections']
+        left=s['counts'].get(ctx.sid,initial)
+        start='build'
+        if left<=0:
+            actions=['extend']+(['architect'] if 'architect' in s['phases'] else [])
+            d=ctx.ask('correction_limit','Correction allowance exhausted.',actions,
+                      {'default_attempts':initial,'feedback':feedback})
+            if d['action']=='architect':
+                start='architect'
+                left=initial
+            else:
+                left=d['args'].get('attempts',max(1,initial))
+        s['counts'][ctx.sid]=max(0,left-1)
+        s['clean'][ctx.sid]=0
+        # Replace only the remainder of this story's cycle.
+        while len(s['queue'])>1 and s['queue'][1]['story_id']==ctx.sid:
+            del s['queue'][1]
+        phases=s['phases']
+        selected=[p for p in phases[phases.index(start):] if p not in ('approve',)]
+        return [item(p,ctx.sid,feedback=feedback) for p in selected]
+
+    def _approve(self,ctx):
+        s=ctx.state
+        settings=ctx.config['phases']['approve']['settings']
+        reasons = [signal for signal in s['signals'] if signal in settings['triggers']]
+        if not s.get('rework') and settings['condition']=='any_trigger' and not reasons:
+            return []
+        phases=[p for p in s['phases'] if p in ('enrich','architect','plan','build')]
+        ids=[story['id'] for story in s['stories']]
+        details={'phases':phases,'stories':ids,'reasons':reasons,'results':s['results']}
+        d=ctx.ask('approve','Accept the combined result of all stories?', ['accept','rework'],details)
+        if d['action']=='accept':
+            return []
+        args=d['args']
+        targets=args.get('story_ids',ids)
+        phase=args.get('phase','build')
+        steps=[]
+        for sid in targets:
+            start=args.get('return_phases',{}).get(sid,phase)
+            steps.extend(item(p,sid,feedback=args.get('feedback','')) for p in s['phases'][s['phases'].index(start):]
+                         if p!='approve')
+            s['counts'].pop(sid,None)
+            s['clean'].pop(sid,None)
+            s['review_choice'].pop(sid,None)
+        s['rework']=True
+        return steps+[item('approve')]
+
+def _validate(d,action,args):
+    details=d['details']
+    if action=='answer' or action.startswith('edit'):
+        key='answer' if action=='answer' else 'text'
+        if not isinstance(args.get(key),str) or not args[key].strip():
+            raise ValueError('Missing '+key)
+        if d['kind']=='hierarchy':
+            from .engine_hierarchy import validate_hierarchy
+            validate_hierarchy(json.loads(args[key]))
+    if action=='extend':
+        n=args.get('attempts',max(1,details.get('default_attempts',1)))
+        if type(n) is not int or n<1:
+            raise ValueError('Additional attempts must be positive')
+    if action=='rework':
+        ids=args.get('story_ids',details['stories'])
+        if not isinstance(ids,list) or not ids or any(i not in details['stories'] for i in ids) or len(set(ids))!=len(ids):
+            raise ValueError('Select stories from the current run')
+        routes=args.get('return_phases',{})
+        if not isinstance(routes,dict) or any(k not in ids or v not in details['phases'] for k,v in routes.items()):
+            raise ValueError('Invalid per-story return phase')
+        if args.get('phase','build') not in details['phases']:
+            raise ValueError('Return phase was disabled at launch')

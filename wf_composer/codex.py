@@ -16,6 +16,7 @@ def _parse(stdout, stderr, returncode, previous_session, failure=None, previous_
     counts = dict.fromkeys(("input_tokens", "cached_input_tokens", "output_tokens"))
     session = previous_session
     message = ""
+    model = None
     completed = False
     errors = []
     notices = []
@@ -30,6 +31,10 @@ def _parse(stdout, stderr, returncode, previous_session, failure=None, previous_
             errors.append("Invalid Codex JSONL record")
             continue
         kind = event["type"]
+        if kind in ("thread.started", "turn.started", "turn.completed"):
+            emitted_model = event.get("model")
+            if isinstance(emitted_model, str) and emitted_model.strip():
+                model = emitted_model.strip()
         if kind == "thread.started":
             emitted = event.get("thread_id")
             if not isinstance(emitted, str) or not emitted or (session and emitted != session):
@@ -70,7 +75,7 @@ def _parse(stdout, stderr, returncode, previous_session, failure=None, previous_
             previous = (previous_usage or {}).get(key)
             counts[key] = (current - previous if type(previous) is int and
                            current is not None and 0 <= previous <= current else None)
-    return dict(session_usage=session_usage, text=message, session_id=session, status="failed" if errors else "ok",
+    return dict(session_usage=session_usage, text=message, session_id=session, model=model, status="failed" if errors else "ok",
                 error="\n".join(errors) or None, exit_code=returncode, **counts)
 
 
@@ -86,6 +91,24 @@ def _kill_tree(process):
     process.kill()
 
 
+def _windows_sandbox_options(executable, workspace, writable):
+    """Check the selected CLI, device and workspace with managed requirements loaded."""
+    if os.name != "nt":
+        return []
+    options = ["-c", "windows.sandbox=mxc", "-a", "never"]
+    cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+    try:
+        probe = subprocess.run(
+            [executable, *options, "sandbox", "--include-managed-config",
+             "-P", ":workspace" if writable else ":read-only", "-C", str(workspace),
+             cmd, "/d", "/c", "echo", "wf-mxc"],
+            cwd=workspace, capture_output=True, timeout=15, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return options if probe.returncode == 0 and probe.stdout.strip() == b"wf-mxc" else []
+
+
 def run_codex(*, workspace, prompt, model=None, session_id=None, writable=False,
               timeout=600, cli_path=None, previous_usage=None):
     """Send UTF-8 prompt on stdin. The engine owns the story-to-session association."""
@@ -99,7 +122,8 @@ def run_codex(*, workspace, prompt, model=None, session_id=None, writable=False,
             UUID(session_id)
         except (ValueError, TypeError, AttributeError):
             return _parse("", "", None, session_id, "Invalid Codex session UUID")
-    args = [str(executable), "exec", "--cd", str(root), "--sandbox",
+    options = _windows_sandbox_options(str(executable), root, writable)
+    args = [str(executable), *options, "exec", "--cd", str(root), "--sandbox",
             "workspace-write" if writable else "read-only"]
     if session_id:
         args += ["resume"]

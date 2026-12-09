@@ -1,0 +1,240 @@
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from uuid import uuid4
+from unittest.mock import patch
+
+from wf_composer import projects
+from wf_composer.config import factory_preset
+from wf_composer.pipeline import Engine, DecisionConflict
+from wf_composer.store import Store
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.store=Store(self.root/'store.sqlite')
+        self.project=projects.open_project(self.store,self.root/'repo',key='DEMO')
+        self.task=projects.create_task(self.store,self.project['id'],'Implement the assigned stories.')
+        self.calls=[]
+        self.gates=[]
+        self.engine=Engine(self.store,runner=self.run_model)
+        self.cfg=factory_preset('fast')
+        for p in self.cfg['phases'].values():
+            p['enabled']=False
+
+    def run_model(self,**kwargs):
+        self.calls.append(kwargs.copy())
+        prompt=kwargs['prompt']
+        if 'Assess this phase output' in prompt:
+            reply=self.gates.pop(0) if self.gates else {'verdict':'pass'}
+            text=json.dumps(reply)
+        elif 'Review the current story changes' in prompt:
+            text=json.dumps({'verdict':'pass','feedback':''})
+        elif 'Classify changes to DDD Core' in prompt:
+            text=json.dumps({'core_changed':True,'contract_changed':False})
+        elif 'Implement this story in the worktree' in prompt:
+            name='second' if '"id": "B"' in prompt else 'first'
+            path=Path(kwargs['workspace'])/(name+'.txt')
+            path.write_text('applied')
+            text='Updated '+path.name
+        else:
+            text='Plan revision '+str(len(self.calls))
+        return dict(text=text,status='ok',session_id=kwargs['session_id'] or str(uuid4()),
+                    input_tokens=8,cached_input_tokens=2,output_tokens=3)
+
+    def enable(self,*phases):
+        for p in phases:
+            self.cfg['phases'][p]['enabled']=True
+
+    def start(self,**kwargs):
+        return self.engine.start(self.task['id'],self.cfg,**kwargs)
+
+    def wait(self,rid,status,kind=None):
+        for _ in range(600):
+            s=self.engine.state(rid)
+            if s['status']!='running':
+                self.assertEqual(status,s['status'],s.get('decision'))
+                if kind:
+                    self.assertEqual(kind,s['decision']['kind'],s['decision'])
+                return s
+            time.sleep(.025)
+        self.fail('Run timed out')
+
+    def decide(self,rid,s,action,args=None):
+        d=s['decision']
+        return self.engine.decide(rid,d['decision_id'],d['revision'],action,args)
+
+    def test_exact_plan_edit_is_reviewed_after_rejection_and_restart(self):
+        self.enable('plan','verify','review','approve')
+        gate=self.cfg['phases']['plan']['gate']
+        gate.update(mode='hybrid',model='fallback',reviewer_models={'judge':'specific'},max_retries=0)
+        self.gates=[{'verdict':'reject','feedback':'Specify input'}]
+        rid=self.start()
+        pause=self.wait(rid,'waiting','attempt_limit')
+        self.assertIn('Plan revision',pause['decision']['details']['text'])
+        self.assertEqual('Specify input',pause['decision']['details']['feedback'])
+        self.engine=Engine(self.store,runner=self.run_model)
+        self.decide(rid,pause,'edit_review',{'text':'Final exact document'})
+        gate=self.wait(rid,'waiting','gate')
+        self.assertEqual('Final exact document',gate['decision']['details']['result']['text'])
+        self.assertEqual('specific',self.calls[-1]['model'])
+        self.assertIn('Final exact document',self.calls[-1]['prompt'])
+        self.decide(rid,gate,'accept')
+        state=self.wait(rid,'done')
+        self.assertEqual('done',self.decide(rid,gate,'accept')['status'])
+        with self.assertRaises(DecisionConflict):
+            self.decide(rid,gate,'reject')
+        report=next(a for a in state['artifacts'] if a['name']=='summary_report.md')
+        self.assertTrue((Path(state['workspace'])/report['path']).is_file())
+        phases=[e['phase'] for e in self.engine.events(rid) if e['kind']=='phase_started']
+        self.assertEqual(['plan','plan','complete'],phases)
+        with closing(self.store.connect()) as db:
+            rows=db.execute('SELECT role,agent,input_tokens FROM calls ORDER BY rowid').fetchall()
+        self.assertEqual([('executor','executor',8),('reviewer','judge',8),('reviewer','judge',8)],list(map(tuple,rows)))
+
+    def test_two_stories_one_worktree_isolated_sessions_and_selective_rework(self):
+        self.enable('build','verify','review','approve')
+        self.cfg['phases']['verify']['settings'].update(checks=['test'],post_code=False)
+        self.cfg['phases']['review']['settings'].update(roles=['correctness'],clean_runs_required=2)
+        (Path(self.project['path'])/'.wf-composer'/'context_pack.md').write_text('Shared team rule')
+        cmd=dict(language='python',purpose='test',argv=[sys.executable,'-c',"from pathlib import Path; assert Path('first.txt').exists()"])
+        rid=self.start(stories=[dict(id='A',title='first'),dict(id='B',title='second')],commands=[cmd],
+                       init_git=True,allow_empty_commit=True)
+        s=self.wait(rid,'waiting','approve')
+        self.assertEqual(['A','B'],s['decision']['details']['stories'])
+        with self.assertRaises(ValueError):
+            self.decide(rid,s,'rework',{'phase':'architect','story_ids':['B']})
+        self.decide(rid,s,'rework',{'phase':'build','story_ids':['B'],'feedback':'Recheck B'})
+        again=self.wait(rid,'waiting','approve')
+        self.decide(rid,again,'accept')
+        s=self.wait(rid,'done')
+        events=[(e['phase'],e['story_id']) for e in self.engine.events(rid) if e['kind']=='phase_started']
+        self.assertEqual([('build','A'),('verify','A'),('review','A'),('review','A'),
+                          ('build','B'),('verify','B'),('review','B'),('review','B'),('approve',None),
+                          ('build','B'),('verify','B'),('review','B'),('review','B'),('approve',None),('complete',None)],events)
+        with closing(self.store.connect()) as db:
+            pairs=[tuple(r) for r in db.execute("SELECT DISTINCT story_id,session_id FROM calls WHERE role='executor'")]
+        self.assertEqual(2,len(pairs))
+        self.assertNotEqual(pairs[0][1],pairs[1][1])
+        self.assertTrue((Path(s['workspace'])/'second.txt').exists())
+        self.assertNotEqual(Path(self.project['path']),Path(s['workspace']))
+
+    def test_retry_invalid_verdict_does_not_repeat_plan_execution(self):
+        self.enable('plan')
+        self.cfg['phases']['plan']['gate']['mode']='agent'
+        self.gates=[{}, {'verdict':'pass'}]
+        rid=self.start()
+        pause=self.wait(rid,'waiting','operation_failed')
+        self.decide(rid,pause,'retry')
+        self.wait(rid,'done')
+        self.assertEqual(3,len(self.calls))
+
+    def test_human_gate_retries_with_feedback(self):
+        self.enable('plan')
+        self.cfg['phases']['plan']['gate']['mode']='human'
+        rid=self.start()
+        pause=self.wait(rid,'waiting','gate')
+        self.decide(rid,pause,'reject',{'feedback':'Add empty-input case'})
+        pause=self.wait(rid,'waiting','gate')
+        self.assertIn('Add empty-input case',self.calls[-1]['prompt'])
+        self.decide(rid,pause,'accept')
+        self.wait(rid,'done')
+
+    def test_concurrent_build_requests_allocate_only_one_worktree(self):
+        self.enable("build")
+        self.cfg["phases"]["build"]["gate"]["mode"] = "human"
+        def launch():
+            try:
+                return self.start(init_git=True, allow_empty_commit=True)
+            except DecisionConflict:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ids = list(pool.map(lambda _: launch(), range(2)))
+        self.assertEqual(ids.count(None), 1)
+        rid = next(value for value in ids if value)
+        self.wait(rid, "waiting", "gate")
+        with closing(self.store.connect()) as db:
+            bindings = db.execute("SELECT run_id FROM task_worktrees WHERE task_id=?",
+                                  (self.task["id"],)).fetchall()
+        self.assertEqual([r[0] for r in bindings], [rid])
+
+    def test_worker_closes_sqlite_after_done_without_reopening_it(self):
+        from wf_composer.engine_storage import record
+        worker = []
+        reopened = []
+        connect = self.store.connect
+        def watch_record(db, rid, state, kind, *args):
+            record(db, rid, state, kind, *args)
+            if kind == "done":
+                worker.append(threading.current_thread())
+        def watch_connect():
+            if threading.current_thread() in worker:
+                reopened.append(True)
+            return connect()
+        with patch("wf_composer.pipeline.record", watch_record), patch.object(self.store, "connect", watch_connect):
+            self.wait(self.start(), "done")
+            worker[0].join(3)
+            self.assertFalse(worker[0].is_alive())
+        self.assertFalse(reopened)
+
+    def test_correction_allowance_counts_only_return_visits(self):
+        self.enable("build", "verify")
+        self.cfg["phases"]["build"]["settings"]["max_corrections"] = 10
+        self.cfg["phases"]["verify"]["settings"].update(checks=["lint"], post_code=False)
+        cmd = dict(language="python", purpose="lint", argv=[sys.executable, "-c", "raise SystemExit(1)"])
+        rid = self.start(init_git=True, allow_empty_commit=True, commands=[cmd])
+        first = self.wait(rid, "waiting", "correction_limit")
+        self.assertEqual(first["decision"]["actions"], ["extend"])
+        self.assertEqual(first["decision"]["details"]["default_attempts"], 10)
+        def corrections():
+            return sum(e["kind"] == "phase_started" and e["phase"] == "build" and
+                       bool(e["payload"].get("feedback")) for e in self.engine.events(rid))
+        self.assertEqual(corrections(), 10)
+        self.decide(rid, first, "extend", {"attempts": 3})
+        second = self.wait(rid, "waiting", "correction_limit")
+        self.assertEqual(corrections(), 13)
+        self.assertEqual(second["decision"]["details"]["default_attempts"], 10)
+
+    def test_hybrid_gate_requests_human_only_for_findings(self):
+        self.enable("plan")
+        gate = self.cfg["phases"]["plan"]["gate"]
+        gate.update(mode="hybrid", human_condition="on_findings")
+        self.gates = [{"verdict": "pass", "findings": False}]
+        self.wait(self.start(), "done")
+        self.gates = [{"verdict": "pass", "findings": True}]
+        rid = self.start()
+        self.decide(rid, self.wait(rid, "waiting", "gate"), "accept")
+        self.wait(rid, "done")
+
+    def test_named_review_and_gate_instructions_use_launch_versions(self):
+        from wf_composer.settings import SettingsService
+        settings = SettingsService(self.store)
+        project = self.project["id"]
+        self.enable("build", "review")
+        self.cfg["phases"]["build"]["gate"]["mode"] = "human"
+        review = self.cfg["phases"]["review"]
+        review["settings"].update(roles=["correctness", "security"], clean_runs_required=1)
+        review["gate"].update(mode="agent", reviewers=["judge", "second"])
+        for role, text in [("reviewer", "COMMON-V1"), ("reviewer:correctness", "CORRECT-V1"),
+                           ("reviewer:security", "SECURE-V1"), ("reviewer:judge", "JUDGE-V1")]:
+            settings.save_prompt(project, "review", role, text)
+        rid = self.start(init_git=True, allow_empty_commit=True)
+        pause = self.wait(rid, "waiting", "gate")
+        settings.save_prompt(project, "review", "reviewer:judge", "JUDGE-V2")
+        self.decide(rid, pause, "accept")
+        self.wait(rid, "done")
+        prompts = [call["prompt"].splitlines()[0] for call in self.calls]
+        self.assertEqual(prompts[-4:], ["CORRECT-V1", "SECURE-V1", "JUDGE-V1", "COMMON-V1"])
+        with closing(self.store.connect()) as db:
+            agents = db.execute("SELECT agent FROM calls WHERE run_id=? AND role='reviewer' ORDER BY rowid",
+                                (rid,)).fetchall()
+        self.assertEqual([row[0] for row in agents], ["correctness", "security", "judge", "second"])
