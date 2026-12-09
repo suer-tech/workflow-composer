@@ -8,7 +8,7 @@ import os
 import re
 import secrets
 import sqlite3
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from threading import Lock, Thread, current_thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -199,7 +199,10 @@ def num(params, key, default=0):
 def models():
     cache = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
     try:
-        entries = json.loads(cache.read_text(encoding="utf-8")).get("models", [])
+        catalog = json.loads(cache.read_text(encoding="utf-8"))
+        entries = catalog.get("models") if isinstance(catalog, dict) else []
+        if not isinstance(entries, list):
+            entries = []
     except (OSError, ValueError):
         entries = []
     return sorted({row["slug"] for row in entries if isinstance(row, dict)
@@ -363,6 +366,13 @@ class Application:
         state = self.engine.state(rid)
         match endpoint, write:
             case "", False:
+                if "prompts" not in state:
+                    with closing(self.store.connect()) as con:
+                        row = con.execute(
+                            "SELECT json_extract(state_json, '$.prompts') FROM runs WHERE run_id=?",
+                            (rid,),
+                        ).fetchone()
+                    state["prompts"] = json.loads(row[0]) if row and row[0] else None
                 return state
             case "events", False:
                 return self.engine.events(rid, after=num(query, "after"))
@@ -450,8 +460,8 @@ class Application:
                             workspace=project["path"], model=body.get("model"))
 
     def start(self, task, body):
-        options = subset(body, "base_branch init_git allow_empty_commit merge pre_commit_triggered")
-        for key in ("init_git", "allow_empty_commit", "merge", "pre_commit_triggered"):
+        options = subset(body, "base_branch init_git allow_empty_commit merge")
+        for key in ("init_git", "allow_empty_commit", "merge"):
             if key in options:
                 required(options, key, bool)
         if options.get("base_branch") is not None:

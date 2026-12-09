@@ -1,0 +1,247 @@
+"""Chrome regressions for run monitoring through the normal localhost application."""
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from urllib.parse import urlencode
+
+from playwright.sync_api import expect, sync_playwright
+
+from wf_composer import git_ops, projects
+from wf_composer.config import factory_preset
+from wf_composer.engine_storage import dump, now
+from wf_composer.server import create_server
+
+
+class MonitorBrowserTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        driver = sync_playwright().start()
+        cls.addClassCleanup(driver.stop)
+        cls.browser = driver.chromium.launch(channel="chrome", headless=True)
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.server = create_server(root / "state", port=0)
+        self.addCleanup(self.server.server_close)
+        worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(self.server.shutdown)
+        self.store = self.server.app.store
+        self.project = projects.open_project(self.store, root / "repo", key="MON")
+        self.task = projects.create_task(self.store, self.project["id"], "Разобрать <script> как текст")
+        self.page = self.browser.new_page(viewport={"width": 1140, "height": 850})
+        self.addCleanup(self.page.close)
+        self.errors = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+
+    def visit(self, view):
+        fragment = urlencode({"p": self.project["id"], "v": view, "t": self.task["id"]})
+        self.page.goto(self.server.origin + "/#" + fragment)
+
+    def seed_waiting_run(self):
+        decision = {"decision_id": "d", "revision": 1, "kind": "brief_answer",
+                    "prompt": "Какой результат ожидается?", "actions": ["answer"], "details": {}}
+        state = {"decision": decision, "stories": [], "artifacts": {},
+                 "status": "waiting", "task": self.task}
+        stamp = now()
+        with self.store.transaction() as con:
+            con.execute("""INSERT INTO runs (run_id,task_id,project_id,workspace,phase,status,revision,
+                        config_json,state_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                        ("r", self.task["id"], self.project["id"], self.project["path"], "enrich", "waiting",
+                         1, dump(factory_preset("fast")), dump(state), stamp, stamp))
+            for story, action, status in [("S1", "click", "running"), ("S2", "read", "ok")]:
+                con.execute("""INSERT INTO browser_actions (run_id,story_id,action_id,action_json,status)
+                            VALUES ('r',?,?,?,?)""", (story, "same-local-id", dump({"op": action}), status))
+
+    def test_running_browser_row_is_replaced_and_story_survives_reload(self):
+        self.seed_waiting_run()
+        self.visit("monitor")
+        feed = self.page.locator(".mon-feed")
+        expect(feed.locator("li")).to_have_count(2)
+        self.page.get_by_label("Стори", exact=True).select_option("S1")
+        expect(feed).to_contain_text("Действие выполняется")
+        answer = self.page.get_by_label("Ответ", exact=True)
+        answer.fill("<img> сохранённый ввод")
+        with self.store.transaction() as con:
+            con.execute("""UPDATE browser_actions SET status='error',error='Селектор недоступен'
+                        WHERE story_id='S1'""")
+        expect(feed).to_contain_text("Селектор недоступен", timeout=9000)
+        expect(feed).to_contain_text("Кадр отсутствует")
+        expect(feed.locator("li")).to_have_count(1)
+        expect(answer).to_have_value("<img> сохранённый ввод")
+        self.page.reload()
+        expect(feed.locator("li")).to_have_count(1)
+        expect(feed).to_contain_text("click")
+        expect(feed).not_to_contain_text("read")
+        self.assertEqual(self.errors, [])
+
+    def test_board_waiting_priority_and_missing_worktree(self):
+        self.seed_waiting_run()
+        self.visit("board")
+        columns = self.page.locator(".mon-column")
+        expect(columns).to_have_count(7)
+        waiting = self.page.locator('[data-column="Human Action Needed"]')
+        expect(waiting).to_contain_text(self.task["id"])
+        waiting.get_by_role("button", name="Файлы и diff").click()
+        expect(self.page.get_by_text("Для этой задачи рабочее дерево недоступно.")).to_be_visible()
+        self.assertEqual(self.errors, [])
+
+    def test_long_feed_advances_past_earlier_running_action(self):
+        self.seed_waiting_run()
+        with self.store.transaction() as con:
+            con.executemany("""INSERT INTO browser_actions (run_id,story_id,action_id,action_json,status)
+                            VALUES ('r','S3',?,?,'ok')""",
+                            [(str(i), dump({"op": "read"})) for i in range(105)])
+        self.visit("monitor")
+        feed = self.page.locator(".mon-feed")
+        expect(feed.locator("li")).to_have_count(107, timeout=10000)
+        with self.store.transaction() as con:
+            con.execute("UPDATE browser_actions SET status='error',error='Прервано' WHERE story_id='S1'")
+        expect(feed).to_contain_text("Прервано", timeout=10000)
+        expect(feed.locator("li")).to_have_count(107)
+
+    def test_hierarchy_draft_reopens_then_accepts(self):
+        self.visit("hierarchy")
+        self.page.get_by_role("button", name="Добавить эпик").click()
+        self.page.get_by_label("ID эпика", exact=True).fill("E1")
+        self.page.get_by_label("Название эпика").fill("Разбор")
+        self.page.get_by_role("button", name="Добавить стори").click()
+        self.page.get_by_label("ID стори", exact=True).fill("S1")
+        self.page.get_by_label("Название стори").fill("<b>Первая</b>")
+        self.page.get_by_role("button", name="Сохранить черновик").click()
+        expect(self.page.get_by_text("Черновик сохранён.")).to_be_visible()
+        self.page.reload()
+        expect(self.page.get_by_label("Название стори")).to_have_value("<b>Первая</b>")
+        self.page.get_by_role("button", name="Принять иерархию").click()
+        expect(self.page.get_by_text("Иерархия принята.")).to_be_visible()
+        tree = self.server.app.engine.hierarchy.get(self.task["id"])
+        self.assertIsNone(tree["draft"])
+        self.assertEqual(tree["accepted"][0]["stories"][0]["id"], "S1")
+        self.assertEqual(self.errors, [])
+
+    def test_project_switch_and_worktree_file_diff(self):
+        self.seed_waiting_run()
+        other = projects.open_project(self.store, Path(self.project["path"]).parent / "other", key="OTHER")
+        second = projects.create_task(self.store, other["id"], "Отдельный проект")
+        binding = git_ops.prepare_worktree(self.store, self.task["id"], init_git=True,
+                                           allow_empty_commit=True, run_id="r")
+        folder = Path(binding["worktree"]) / "lib"
+        folder.mkdir()
+        (folder / "main.txt").write_text("new line\n", encoding="utf-8")
+        self.visit("board")
+        picker = self.page.get_by_label("Проект на доске")
+        picker.select_option("")
+        expect(self.page.locator(".mon-card")).to_have_count(2)
+        picker.select_option(other["id"])
+        expect(self.page.locator(".mon-card")).to_have_count(1)
+        expect(self.page.locator(".mon-card")).to_contain_text(second["id"])
+        picker.select_option(self.project["id"])
+        self.page.get_by_role("button", name="Файлы и diff").click()
+        expect(self.page.locator(".mon-output pre")).to_contain_text("+new line")
+        self.page.get_by_text("lib/", exact=True).click()
+        self.page.get_by_role("button", name="main.txt", exact=True).click()
+        expect(self.page.locator(".mon-output pre")).to_have_text("new line\n")
+        self.page.get_by_role("button", name="Изменения файла lib/main.txt").click()
+        expect(self.page.locator(".mon-output pre")).to_contain_text("+new line")
+        self.assertEqual(self.errors, [])
+
+    def test_artifacts_report_and_mobile_monitor(self):
+        self.seed_waiting_run()
+        workspace = Path(self.project["path"])
+        folder = workspace / ".wf-composer" / "runs" / "r"
+        folder.mkdir(parents=True, exist_ok=True)
+        files = {}
+        for name, body in [("plan.md", "План <script>"), ("summary_report.md", "Итоги выполнения")]:
+            (folder / name).write_text(body, encoding="utf-8")
+            files[name] = (folder / name).relative_to(workspace).as_posix()
+        with self.store.transaction() as con:
+            state = json.loads(con.execute("SELECT state_json FROM runs WHERE run_id='r'").fetchone()[0])
+            state["artifacts"] = {"": files}
+            con.execute("UPDATE runs SET state_json=? WHERE run_id='r'", (dump(state),))
+        for width, height in [(1366, 768), (390, 844)]:
+            with self.subTest(width=width):
+                self.page.set_viewport_size({"width": width, "height": height})
+                self.visit("monitor")
+                self.page.get_by_role("button", name="plan.md", exact=True).click()
+                expect(self.page.locator(".mon-output pre")).to_have_text("План <script>")
+                self.page.get_by_role("button", name="Открыть отчёт").click()
+                expect(self.page.locator(".mon-report")).to_have_text("Итоги выполнения")
+                self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), width)
+        self.assertEqual(self.errors, [])
+
+    def test_tariff_recalculates_analytics_and_validates_interval(self):
+        self.seed_waiting_run()
+        with self.store.transaction() as con:
+            con.execute("""INSERT INTO calls(call_id,run_id,task_id,project_id,phase,role,model,
+                        input_tokens,output_tokens,finished_at) VALUES ('c','r',?,?,'enrich','writer',
+                        'sample',1000,500,'2026-03-16T00:00:00Z')""", (self.task["id"], self.project["id"]))
+        self.visit("analytics")
+        by = self.page.get_by_label("Группировка")
+        by.select_option("model")
+        row = self.page.locator("tbody tr").filter(has_text="sample")
+        expect(row).to_contain_text("неполная стоимость")
+        self.page.get_by_text("Тарифы моделей", exact=True).click()
+        self.page.get_by_label("Название модели").fill("sample")
+        self.page.get_by_label("Действует с (UTC)").fill("2026-03-01")
+        self.page.get_by_label("Ввод, USD за 1000", exact=True).fill("0.5")
+        self.page.get_by_label("Вывод, USD за 1000", exact=True).fill("2")
+        self.page.get_by_role("button", name="Сохранить тариф").click()
+        expect(row.locator("td").last).to_have_text("1.5")
+        self.page.get_by_label("С даты").fill("2026-04-01")
+        expect(self.page.get_by_text("В этом срезе ещё нет завершённых вызовов.")).to_be_visible()
+        self.page.get_by_label("До даты, исключая").fill("2026-03-01")
+        expect(self.page.get_by_text("Конец интервала должен быть позже начала.")).to_be_visible()
+        self.assertEqual(self.errors, [])
+
+    def test_launch_reject_edit_accept_report_through_ui(self):
+        config = factory_preset("fast")
+        for name, phase in config["phases"].items():
+            phase["enabled"] = name in ("enrich", "plan")
+        config["phases"]["enrich"]["settings"].update(respondent="human", code_research=False)
+        config["phases"]["plan"]["gate"].update(mode="hybrid", max_retries=0)
+        self.server.app.settings.save_workflow(self.task["id"], config)
+        review_inputs = []
+
+        def runner(**args):
+            text = "Первый текст плана"
+            if "Interview the task owner" in args["prompt"]:
+                text = json.dumps(["Какой формат результата нужен?"])
+            elif "Assess this phase output" in args["prompt"]:
+                review_inputs.append(args["prompt"])
+                text = json.dumps({"verdict": "reject" if len(review_inputs) == 1 else "pass",
+                                   "feedback": "Укажите критерий"})
+            return dict(text=text, status="ok", session_id="session", input_tokens=8,
+                        output_tokens=3, cached_input_tokens=0)
+
+        self.server.app.engine.runner = runner
+        self.visit("graph")
+        self.page.get_by_role("button", name="Запустить задачу").click()
+        self.page.get_by_role("dialog").get_by_role("button", name="Запустить", exact=True).click()
+        expect(self.page.get_by_text("Какой формат результата нужен?", exact=True).first).to_be_visible()
+        self.page.get_by_label("Ответ", exact=True).fill("Отчёт Markdown")
+        self.page.get_by_role("button", name="Подтвердить решение").click()
+        action = self.page.get_by_label("Действие", exact=True)
+        action.select_option("edit_review")
+        edit = self.page.get_by_label("Исправленный текст")
+        expect(edit).to_have_value("Первый текст плана")
+        edit.fill("План с критерием")
+        confirm = self.page.get_by_role("button", name="Подтвердить решение")
+        confirm.click()
+        self.page.reload()
+        action.select_option("accept")
+        confirm.click()
+        expect(self.page.locator(".mon-meta")).to_contain_text("Завершён", timeout=15000)
+        self.page.get_by_role("button", name="Открыть отчёт").click()
+        expect(self.page.locator(".mon-report")).to_contain_text(self.task["id"])
+        self.assertIn("План с критерием", review_inputs[-1])
+        self.assertEqual(self.errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+

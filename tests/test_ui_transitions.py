@@ -1,0 +1,99 @@
+"""Exercise the map with real Verify failures, transitions, and an approval pause."""
+import json
+import sys
+from threading import Event
+from urllib.parse import quote, urlencode
+
+import pytest
+from playwright.sync_api import expect, sync_playwright
+
+import test_acceptance_flow as flow
+
+
+class CorrectionRunner(flow.ScriptedCodex):
+    def __init__(self, return_phase):
+        super().__init__()
+        self.return_phase = return_phase
+        self.release_build = Event()
+        self.rejected = False
+
+    def __call__(self, *, prompt, **kwargs):
+        result = super().__call__(prompt=prompt, **kwargs)
+        if ("Implement this story in the worktree" in prompt
+                and self.builds[-1] == "second"
+                and self.builds.count("second") == (3 if self.return_phase == "Review" else 2)):
+            assert self.release_build.wait(45)
+        if "Review the current story changes as" in prompt:
+            reject = self.builds[-1] == "second" and not self.rejected
+            result["text"] = json.dumps({"verdict": "reject" if reject else "pass",
+                                         "feedback": "Исправить результат" if reject else ""})
+            self.rejected |= reject
+        return result
+
+
+@pytest.mark.parametrize("return_phase", ["Verify", "Review"])
+def test_quality_return_and_approval_pause(tmp_path, return_phase):
+    repo = tmp_path / "repo"
+    flow.seed_project(repo)
+    runner = CorrectionRunner(return_phase)
+    client = flow.Client(tmp_path / "state", runner)
+    try:
+        project = client.request("projects", {"path": str(repo), "key": "MAP"})
+        pid = project["id"]
+        client.request(f"projects/{pid}/commands", {
+            "language": "python", "purpose": "test", "argv": [sys.executable, "verify.py"],
+        })
+        task = client.request(f"projects/{pid}/tasks", {"prompt": "Проверить поставку двух файлов"})
+        route = "tasks/" + quote(task["id"], safe="")
+        client.request(route + "/hierarchy", {"action": "accept",
+                       "revision": client.request(route + "/hierarchy")["revision"], "epics": flow.AcceptanceFlow.hierarchy()})
+        config = flow.AcceptanceFlow().configure(client.request("presets")["fast"])
+        if return_phase == "Review":
+            review = config["phases"]["review"]
+            review["enabled"] = True
+            review["settings"].update(roles=["correctness"], trigger="immediate", adversarial=False)
+            review["gate"]["mode"] = "off"
+        client.request(route + "/config", {"config": config})
+        prompts = f"projects/{pid}/prompts"
+        first_instruction = {"phase": "plan", "role": "executor", "text": "Первая версия плана"}
+        client.request(prompts, first_instruction)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome")
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.goto(client.server.origin + "/#" + urlencode({"p": pid, "v": "graph", "t": task["id"]}))
+                page.get_by_role("button", name="Запустить задачу").click()
+                page.get_by_role("dialog").get_by_role("button", name="Запустить", exact=True).click()
+                trace = page.locator(".graph-map")
+                expect(trace).to_contain_text(f"Последний возврат · {return_phase} → Build · S2", timeout=35000)
+                expect(page.locator(".graph-node[data-phase=build]")).to_have_attribute("data-state", "running")
+                runner.release_build.set()
+                waiting = page.locator('.graph-node[data-phase="approve"]')
+                expect(waiting).to_have_attribute("data-state", "waiting", timeout=45000)
+                expect(page.locator(".graph-map")).to_contain_text(f"Последний возврат · {return_phase} → Build · S2")
+                expect(page.locator(f".graph-node[data-phase={return_phase.lower()}]")).to_contain_text("↩ Возврат в Build")
+                expect(waiting).to_contain_text("Ожидает решения")
+                client.request(prompts, {**first_instruction, "text": "Вторая версия плана"})
+                page.reload()
+                expect(page.locator(".graph-map")).to_contain_text(f"Последний возврат · {return_phase} → Build · S2")
+                page.locator(".graph-node[data-phase=plan]").click()
+                historical = page.get_by_label("Промпт исполнителя")
+                expect(historical).to_be_disabled()
+                expect(historical).to_have_value(first_instruction["text"])
+                expect(page.locator(".graph-actual-return")).to_have_text("↩ Возврат в Build")
+                if return_phase == "Verify":
+                    page.get_by_label("Действие", exact=True).select_option("rework")
+                    page.get_by_label("Фаза доработки").select_option("build")
+                    page.get_by_label("S1", exact=True).uncheck()
+                    page.get_by_role("button", name="Подтвердить решение").click()
+                    expect(trace).to_contain_text("Последний возврат · Approve → Build · S2", timeout=20000)
+                    expect(waiting).to_have_attribute("data-state", "waiting", timeout=15000)
+                page.get_by_label("Действие", exact=True).select_option("accept")
+                page.get_by_role("button", name="Подтвердить решение").click()
+                expect(waiting).to_have_attribute("data-state", "on", timeout=15000)
+                assert runner.builds == ["first", "second", "second", "second"]
+            finally:
+                browser.close()
+    finally:
+        runner.release_build.set()
+        client.close()

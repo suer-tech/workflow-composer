@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workflow Composer</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/graph.css"><link rel="stylesheet" href="/static/monitor.css"></head>
+<body><a class="skip" href="#main">К содержимому</a>
+<header class="topbar"><a href="#" class="brand"><span class="mark" aria-hidden="true">⌘</span>Workflow Composer</a><span class="local"><i></i>Локальное пространство</span></header>
+<div id="layout"><aside class="sidebar"><div class="section-title"><h2>Проекты</h2><label class="mobile-project" hidden>Проект<select id="project-picker" aria-label="Проект"></select></label><button id="open-project" class="icon" title="Открыть или создать проект" aria-label="Открыть или создать проект">+</button></div><div id="projects"></div>
+<nav id="nav" aria-label="Разделы проекта"></nav></aside>
+<main id="main" tabindex="-1"><div id="notice" role="status" hidden></div><div id="content" aria-live="off"><p>Загрузка проектов…</p></div></main></div>
+<dialog id="dialog"><form id="dialog-form"><h2 id="dialog-title"></h2><div id="fields"></div><p id="dialog-error" role="alert"></p><footer><button type="button" id="cancel">Отмена</button><button type="submit" class="primary" id="submit">Сохранить</button></footer></form></dialog>
+<script type="module" src="/static/app.js"></script></body></html>
