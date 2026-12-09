@@ -124,15 +124,25 @@ def _brief(ctx, settings, source):
     ), minimum, maximum)
     transcript = []
     while questions:
+        opinions = []
+        if settings["respondent"] == "ai_panel":
+            agenda = "\n".join(f"{i}. {q}" for i, q in enumerate(questions, 1))
+            for perspective in ("product owner", "engineer", "tester"):
+                opinion = ctx.call(
+                    f"Answer each interview question independently as the {perspective} on an AI panel. "
+                    "Explain your assumptions and disagreements.\n"
+                    + source + "\nPrior answers:\n" + "\n".join(transcript) + "\nQuestions:\n" + agenda
+                )
+                opinions.append(f"## {perspective}\n{_text(opinion, 'Panel response')}")
         for question in questions:
             if settings["respondent"] == "human":
                 decision = ctx.ask("brief_answer", question, ["answer"], {"index": len(transcript) + 1})
                 answer = decision["args"].get("answer")
             else:
                 answer = ctx.call(
-                    "Convene an AI panel (product owner, engineer, tester). Consider each perspective "
-                    "and return a consensus answer, explicitly marking assumptions.\n"
-                    f"{source}\nPrior answers:\n{chr(10).join(transcript)}\nQuestion: {question}"
+                    "Synthesize the panel's responses to this question. Give its consensus answer, "
+                    "explicitly marking assumptions and unresolved disagreements.\n"
+                    + source + "\n" + "\n\n".join(opinions) + "\nQuestion: " + question
                 )
             transcript.append(f"### {question}\n\n{_text(answer, 'Interview answer')}")
         if not deep:

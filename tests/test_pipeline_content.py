@@ -65,12 +65,17 @@ class ContentTests(unittest.TestCase):
         settings = {"depth": "medium", "respondent": "ai_panel", "use_glossary": True,
                     "code_research": True, "use_kb": True, "enrichment": "human_edit"}
         questions = [f"Question {i}?" for i in range(5)]
-        responses = [json.dumps(questions)] + ["Consensus"] * 5 + ["Researched context"]
+        perspectives = ["Product vote", "Engineering vote", "Testing vote"]
+        responses = [json.dumps(questions)] + perspectives + ["Consensus"] * 5 + ["Researched context"]
         decision = {"action": "edit", "args": {"text": "Curated rules and links"}}
         ctx = Context(self.root / "worktree", "enrich", settings, responses, [decision])
         ctx.project_root = metadata.parent
         self.assertEqual("Curated rules and links", execute_content(ctx, "enrich"))
         self.assertIn("Order = sale", ctx.prompts[0])
+        for prompt in ctx.prompts[1:4]:
+            self.assertTrue(all(q in prompt for q in questions))
+        for prompt in ctx.prompts[4:9]:
+            self.assertTrue(all(vote in prompt for vote in perspectives))
         self.assertIn("No I/O in domain", ctx.prompts[-1])
         self.assertEqual(["context_edit"], [q[0] for q in ctx.requests])
         self.assertEqual("Researched context", ctx.requests[0][3]["text"])
