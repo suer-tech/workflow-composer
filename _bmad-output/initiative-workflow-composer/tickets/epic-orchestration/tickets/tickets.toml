@@ -1,0 +1,12 @@
+[[entry]]
+id = 1
+source_id = "3.1"
+type = "story"
+title = "Автонарезка и изолированные сессии"
+description = "Пользователь задаёт дерево эпиков и стори вручную или принимает отредактированную декомпозицию агента. Каждая стори исполняется в своей сессии Codex CLI в worktree задачи."
+covers = ["E03-REQ-01","E03-REQ-02","E03-REQ-03","E03-REQ-04","E03-REQ-05","E03-REQ-06","E03-REQ-07","E03-REQ-08","E03-REQ-09","E03-REQ-10","E03-REQ-11","E03-REQ-12"]
+invariants = ["INV-2","INV-3","INV-4"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-orchestration/epic-orchestration.md","docs/workflow-composer-source.md","_bmad-output/notes/workflow-composer-source.md","_bmad-output/initiative-workflow-composer/tickets/epic-projects/epic-projects.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md"]
+after = ["0.2","7.1"]
+verify = "Первой стори поручить создать файл, второй — прочитать его. Сбой Verify второй стори вызывает её возврат в Build, после исправления и успешного Review обеих стори приходит один общий Approve (INV-3). При выключенном Build с сохранёнными переключателями Verify, Review и Approve ни одна из трёх фаз не выполняется (INV-2). При включённых только Enrich и Plan проверить `summary_report.md` и отдельную запись расхода по каждой выполненной фазе в SQLite (INV-4)."
+refine = true

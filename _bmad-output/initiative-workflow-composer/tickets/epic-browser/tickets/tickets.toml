@@ -1,0 +1,12 @@
+[[entry]]
+id = 1
+source_id = "3.2"
+type = "story"
+title = "Встроенный браузерный агент"
+description = "Пользователь наблюдает действия Playwright и соответствующие скриншоты при чтении публичной документации и проверке собственного интерфейса."
+covers = ["E04-REQ-01","E04-REQ-02","E04-REQ-03","E04-REQ-04","E04-REQ-05","E04-REQ-06","E04-REQ-07"]
+invariants = []
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-browser/epic-browser.md","docs/workflow-composer-source.md","_bmad-output/notes/workflow-composer-source.md"]
+after = []
+verify = "При чтении публичной документации увидеть переход и кадр открытого раздела. В тестовом интерфейсе с кнопкой-счётчиком проверить кадры до и после клика, пропуск промежуточного кадра и двукратное переподключение. История содержит один клик, значение счётчика равно одному."
+refine = true

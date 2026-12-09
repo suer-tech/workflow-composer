@@ -1,0 +1,32 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Создание и открытие проекта"
+description = "Пользователь создаёт проект или открывает существующую папку. Composer подготавливает рабочие файлы и предлагает подключить Git."
+covers = ["E00-REQ-01", "E00-REQ-02", "E00-REQ-03", "E00-REQ-04"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-projects/epic-projects.md", "docs/workflow-composer-source.md", "_bmad-output/notes/workflow-composer-source.md"]
+after = []
+verify = "Создать проект и импортировать другую папку с исходниками. В обоих проектах доступны конфигурация, глоссарий и база знаний."
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Задача с промптом и изолированный Build"
+description = "Пользователь сохраняет задачу с промптом и ID. При включённом Build Composer подготавливает отдельную ветку и рабочую папку для этой задачи."
+covers = ["E00-REQ-05", "E00-REQ-06", "E00-REQ-07", "E00-REQ-08", "E00-REQ-09", "E00-REQ-10", "E00-REQ-13"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-projects/epic-projects.md", "docs/workflow-composer-source.md", "_bmad-output/notes/workflow-composer-source.md"]
+after = [1]
+verify = "Сохранить две задачи в одном проекте, в том числе с одинаковым текстом. Задачи получили разные ID заданного формата."
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Реестр инструментов проекта"
+description = "Пользователь связывает язык и назначение проверки с CLI-командой в настройках конкретного проекта."
+covers = ["E00-REQ-11", "E00-REQ-12"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-projects/epic-projects.md", "docs/workflow-composer-source.md", "_bmad-output/notes/workflow-composer-source.md"]
+after = [1]
+verify = "Назначить языку команды для линтера, тестов, SAST/DAST и измерения сложности или CRAP. В реестре видны язык, назначение и текст каждой сохранённой команды."
+refine = true

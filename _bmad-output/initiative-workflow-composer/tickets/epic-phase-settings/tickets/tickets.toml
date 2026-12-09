@@ -1,0 +1,103 @@
+[[entry]]
+id = 4
+type = "story"
+title = "Тестирование и статический анализ"
+description = "Пользователь выбирает режим тестирования и команды проекта. Verify передаёт исход проверок в Review и при исчерпании попыток передаёт задачу на паузу по правилам 2.6."
+covers = ["E02-REQ-09","E02-REQ-10","E02-REQ-11","E02-REQ-12","E02-REQ-13","E02-REQ-14","E02-REQ-15","E02-REQ-16","E02-REQ-17","E02-REQ-18","E02-REQ-19","E02-REQ-49","E02-REQ-50"]
+invariants = ["INV-1","INV-2"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md","_bmad-output/initiative-workflow-composer/tickets/epic-projects/tickets/story-project-tools.md","_bmad-output/initiative-workflow-composer/tickets/epic-projects/tickets/story-task-worktree.md"]
+after = ["7.2","0.2","0.3"]
+risk = "high"
+verify = "Проверить функцию с двумя исходами условия сначала в TDD с CFG, затем с генерацией тестов после кода. В TDD до Build видны тесты и оба исхода на графе. В Post-code тесты создаются в Verify после Build."
+refine = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "Глубокое ревью и метрики качества"
+description = "После проверок Verify из 2.4 пользователь получает решение выбранных ревьюеров. Результат Review и исходный сигнал сканера доступны правилам эскалации 2.6."
+covers = ["E02-REQ-20","E02-REQ-21","E02-REQ-22","E02-REQ-23","E02-REQ-24","E02-REQ-25","E02-REQ-26","E02-REQ-27","E02-REQ-28","E02-REQ-29","E02-REQ-30","E02-REQ-31","E02-REQ-51","E02-REQ-52","E02-REQ-53","E02-REQ-54","E02-REQ-55","E02-REQ-56","E02-REQ-57","E02-REQ-58","E02-REQ-59","E02-REQ-60","E02-REQ-61"]
+invariants = ["INV-1","INV-2","INV-3"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md","_bmad-output/initiative-workflow-composer/tickets/epic-projects/tickets/story-project-tools.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-сохранение-конфигурации.md"]
+after = [4,"7.3"]
+risk = "high"
+verify = "Назначить судью Plan и поочерёдно включать роли Review. Передать правило Code Researcher и результаты зарегистрированных SAST/DAST-проверок. План получает свой судья. Verify вызывает выбранные сканеры. В Review вызваны только выбранные роли, архитектурный ревьюер оценивает соответствие переданному правилу."
+refine = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "Матрица эскалации"
+description = "При исчерпании исправлений после Verify или Review пользователь выбирает дальнейший маршрут. Для общей приёмки доступны признаки изменения Core и контрактов, а также сигнал сканера и заключение Review из 2.5."
+covers = ["E02-REQ-32","E02-REQ-33","E02-REQ-34","E02-REQ-35","E02-REQ-36","E02-REQ-37","E02-REQ-38","E02-REQ-39","E02-REQ-40","E02-REQ-41"]
+invariants = ["INV-1","INV-2","INV-3"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md"]
+after = [4,5]
+risk = "high"
+verify = "Задать 10 попыток. После десятой неудачи оставить паузу без ответа. Затем в разных запусках подтвердить ещё 10 или ввести 3. До подтверждения вызовов Build нет. Следующая пауза наступает после 20 или 13 суммарных попыток, значение по умолчанию снова 10."
+refine = true
+
+[[entry]]
+id = 1
+type = "story"
+title = "Уровни брифинга"
+description = "Пользователь выбирает глубину интервью и того, кто отвечает на вопросы Enrich."
+covers = ["E02-REQ-01","E02-REQ-02"]
+invariants = ["INV-1"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md"]
+after = ["7.2"]
+risk = "medium"
+verify = "Для одного запроса запустить короткий бриф с человеком и средний с AI-консилиумом. В Enrich человек получает 1–3 вопроса в первом запуске, AI-консилиум получает 5–7 во втором."
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Движок планирования"
+description = "Пользователь запускает Plan с простым планом Markdown или системными промптами одного из четырёх SDD-фреймворков."
+covers = ["E02-REQ-03","E02-REQ-04","E02-REQ-05"]
+invariants = ["INV-1"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md"]
+after = ["7.2"]
+risk = "medium"
+verify = "В инспекторе выбрать простой Markdown и выполнить Plan. Результат фазы — файл `plan.md`."
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Фаза System Design"
+description = "Пользователь получает архитектурную диаграмму, проверку проекта по архитектурной базе знаний и согласование дизайна выбранным способом."
+covers = ["E02-REQ-06","E02-REQ-07","E02-REQ-08"]
+invariants = ["INV-1"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md","_bmad-output/initiative-workflow-composer/tickets/epic-projects/tickets/story-open-project.md"]
+after = ["7.2","0.1"]
+risk = "medium"
+verify = "Включить Mermaid, настроить Agent и добавить в базу проекта проверяемое архитектурное правило. Architect выдаёт диаграмму Mermaid. По замечаниям и входу ревьюера видно, что он проверил дизайн по правилу проекта."
+refine = true
+
+[[entry]]
+id = 7
+type = "story"
+title = "Редактор промптов и Автокоммит"
+description = "Пользователь меняет системные промпты ролей и настройки автокоммита. При подготовке автоматического коммита Composer генерирует сообщение по Conventional Commits."
+covers = ["E02-REQ-42","E02-REQ-43","E02-REQ-44","E02-REQ-45","E02-REQ-46"]
+invariants = ["INV-1"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-сохранение-конфигурации.md"]
+after = ["7.3"]
+risk = "medium"
+verify = "Сохранить две версии промпта ревьюера и отдельный текст исполнителя. Заново открыть настройки и вызвать обе роли. В SQLite сохранились обе версии промпта ревьюера. Каждый вызов получает текст, выбранный для своей роли."
+refine = true
+
+[[entry]]
+id = 8
+type = "story"
+title = "Автокоммит по результатам завершения задачи"
+description = "Настройка из 2.7 определяет, создаст ли Composer автоматический коммит с изменениями завершённой задачи."
+covers = ["E02-REQ-47","E02-REQ-48"]
+invariants = ["INV-1","INV-3"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md","_bmad-output/initiative-workflow-composer/tickets/epic-projects/tickets/story-task-worktree.md"]
+after = [7,"0.2"]
+risk = "high"
+verify = "В worktree задачи изменить код в двух стори, включить автокоммит и общий Approve. Проверить историю Git после первой стори, во время ожидания и после принятия. До принятия задачи автоматического коммита нет. После принятия история содержит автоматический коммит с изменениями задачи и сообщением из 2.7."
+refine = true

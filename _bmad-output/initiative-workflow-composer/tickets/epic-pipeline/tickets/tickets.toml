@@ -1,0 +1,38 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Исполнение фаз"
+description = "Пользователь запускает настроенный граф, получает результаты проверок, общую приёмку при активном Approve и отчёт. Исполнитель передаёт карте 7.2 текущую фазу и переходы."
+covers = ["E07-REQ-01","E07-REQ-03","E07-REQ-04","E07-REQ-05","E07-REQ-06","E07-REQ-07","E07-REQ-08","E07-REQ-09","E07-REQ-10","E07-REQ-11","E07-REQ-12","E07-REQ-13","E07-REQ-14","E07-REQ-15","E07-REQ-16","E07-REQ-17","E07-REQ-18","E07-REQ-19","E07-REQ-20","E07-REQ-21","E07-REQ-31","E07-REQ-32","E07-REQ-35","E07-REQ-36","E07-REQ-37","E07-REQ-38","E07-REQ-39","E07-REQ-40"]
+invariants = ["INV-1","INV-2","INV-3","INV-4"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","docs/workflow-composer-source.md","_bmad-output/notes/workflow-composer-source.md"]
+after = []
+risk = "high"
+verify = "Проследить запуск Enrich → Plan до отчёта, а задачу с двумя стори — от неудачной проверки через исправление до общей приёмки."
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Карта и инспектор"
+description = "Пользователь настраивает фазы и проверки в инспекторе и видит на карте переходы исполнителя из 7.1. Настроенный в инспекторе воркфлоу можно передать на сохранение в 7.3."
+covers = ["E07-REQ-01","E07-REQ-02","E07-REQ-22","E07-REQ-23","E07-REQ-24","E07-REQ-25","E07-REQ-26","E07-REQ-33","E07-REQ-34"]
+invariants = ["INV-1","INV-2"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","docs/workflow-composer-source.md","_bmad-output/notes/workflow-composer-source.md"]
+after = [1]
+risk = "medium"
+verify = "Отключить Build, назначить Plan проверку Hybrid и сравнить карту до запуска, при агентной проверке и во время ожидания человека."
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Сохранение конфигурации"
+description = "Пользователь сохраняет настроенный в инспекторе воркфлоу и после повторного открытия запускает его с теми же параметрами."
+covers = ["E07-REQ-01","E07-REQ-27","E07-REQ-28","E07-REQ-29","E07-REQ-30"]
+invariants = ["INV-1"]
+context = ["_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","docs/workflow-composer-source.md","_bmad-output/notes/workflow-composer-source.md"]
+after = [2]
+risk = "medium"
+verify = "Сохранить маршрут Enrich → Plan с Hybrid, открыть его заново и сравнить JSON, значения инспектора и фактический ход запуска."
+refine = true
