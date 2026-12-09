@@ -10,7 +10,7 @@ review_source: pinned
 route: full
 route_source: auto
 risk: high
-baseline_revision: ecce70f6bbb3c946664bebffd07c0176447152d
+baseline_revision: ec6a1b0f6bbb3c946664bebffd07c0176447152d
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-orchestration/epic-orchestration.md","docs/workflow-composer-source.md","_bmad-output/notes/workflow-composer-source.md","_bmad-output/initiative-workflow-composer/tickets/epic-projects/epic-projects.md","_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md"]
 ---
 
@@ -79,3 +79,11 @@ python -m unittest discover -s tests -p 'test_pipeline*.py'
 ## Повторная проверка общей приёмки, 9 декабря 2026
 
 Обе стори A и B завершили Build до рекомендаций. Обоим судьям доступны результаты обеих стори. Первый судья вернул Reject, второй Pass. После перезапуска сохранилось одно решение accept/rework той же ревизии. SQLite подтвердила ровно два вызова с ожидаемыми моделями. Условный Approve без триггера пропустил судей и запрос человеку. Точечный модуль дал 7 passed. Совместный прогон движка, приёмки, аналитики и UI дал 113 passed, 4 skipped, 24 subtests passed. [Проверка общей приёмки](../../../../../tests/test_pipeline_owner_gates.py), [выборочный Rework](../../../../../tests/test_pipeline_routes.py).
+
+## Свидетельства приёмки
+
+- **INV-2.** При выключенном Build сохранённая конфигурация исключает Verify, Review и Approve из маршрута. Карта показывает пропуск зависимых фаз. [test_switching_build_preserves_hidden_review_and_approve](../../../../../tests/test_config_schema.py#L60) · [test_graph_build_dependencies_and_gate_role_settings](../../../../../tests/test_ui_graph.py#L41)
+- **INV-3.** После двух стори и исправления второй общий запрос Approve привязан к задаче. Открытие сервера заново возвращает тот же запрос. [test_two_stories_one_retry_one_approval_after_restart](../../../../../tests/test_acceptance_flow.py#L178)
+- **INV-4.** В запуске Enrich и Plan учёт фактических токенов в отчёте совпадает с данными дашборда. [test_enrich_plan_report_matches_dashboard](../../../../../tests/test_analytics_ui.py#L77)
+
+Итоговый прогон восьми модулей на коде 758bfaa64ec009a6891c548b02d64d30a2bb9b69 дал 61 passed, 1 skipped, 12 subtests passed за 121,35 с. Проверены test_pipeline_js, test_pipeline_test_first, test_pipeline_owner_gates, test_pipeline_engine, test_pipeline_quality, test_acceptance_presets, test_ui_graph и test_ui_monitor. Пропущен opt-in запуск live-классификатора.

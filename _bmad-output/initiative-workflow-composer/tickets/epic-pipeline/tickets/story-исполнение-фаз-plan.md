@@ -10,7 +10,7 @@ review_source: pinned
 route: full
 route_source: auto
 risk: high
-baseline_revision: ecce70f6bbb3c946664bebffd07c0176447152d
+baseline_revision: ec6a1b0f6bbb3c946664bebffd07c0176447152d
 context: ["_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md","_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md","docs/workflow-composer-source.md","_bmad-output/notes/workflow-composer-source.md"]
 ---
 
@@ -97,3 +97,12 @@ python -m unittest discover -s tests -p 'test_pipeline*.py'
 - E07-REQ-05–08/34/40. Hybrid Plan после чистого Pass ждёт человека, включая edit_review. В применимом Approve режимы Human и Off сразу открывают общую приёмку, Agent и Hybrid сначала собирают Pass/Reject, модель и обоснование каждого судьи. Перезапуск сохраняет то же ожидание. Если условие не сработало, пропускаются и судьи, и приёмка. [Тесты движка](../../../../../tests/test_pipeline_owner_gates.py), [инспектор](../../../../../tests/test_ui_graph.py), [отображение рекомендаций](../../../../../tests/test_ui_monitor.py).
 - E02-REQ-09/11/50. Test-First проверяет связные переходы CFG и наблюдаемые тестовые файлы. Отказ переводит его в operation_failed даже при Off. Retry после перезапуска сохраняет удавшийся шаг. Для Verify при пустом реестре предлагается локальный сканер JS. Независимый запуск b72d67df9fb847fe91a5d31f8036511d с пустой SQLite после регистрации нашёл отключение проверки TLS в app.js:1, вызвал Approve по security и завершился после accept. [Test-First](../../../../../tests/test_pipeline_test_first.py), [JavaScript](../../../../../tests/test_pipeline_js.py).
 - На промежуточном снимке pytest по test_pipeline*.py, acceptance_flow, acceptance_presets, analytics, analytics_ui, ui_graph, ui_transitions и ui_monitor дал 113 passed, 4 skipped, 24 subtests passed. Четыре пропуска — опциональные live CLI. Итоговые доработки проверены отдельно.
+
+## Свидетельства приёмки
+
+- **INV-1.** Граф отображает восемь фаз в установленном порядке. Заводские конфигурации сохраняют порядок при сериализации, исполнитель проходит фазы в том же порядке. [test_graph_build_dependencies_and_gate_role_settings](../../../../../tests/test_ui_graph.py#L41) · [test_factory_routes](../../../../../tests/test_config_schema.py#L27) · [test_all_phases](../../../../../tests/test_pipeline_live_full.py#L18)
+- **INV-2.** При выключенном Build сохранённая конфигурация исключает Verify, Review и Approve из маршрута. Карта показывает пропуск зависимых фаз. [test_switching_build_preserves_hidden_review_and_approve](../../../../../tests/test_config_schema.py#L60) · [test_graph_build_dependencies_and_gate_role_settings](../../../../../tests/test_ui_graph.py#L41)
+- **INV-3.** После двух стори и исправления второй общий запрос Approve привязан к задаче. Открытие сервера заново возвращает тот же запрос. [test_two_stories_one_retry_one_approval_after_restart](../../../../../tests/test_acceptance_flow.py#L178)
+- **INV-4.** В запуске Enrich и Plan учёт фактических токенов в отчёте совпадает с данными дашборда. [test_enrich_plan_report_matches_dashboard](../../../../../tests/test_analytics_ui.py#L77)
+
+Итоговый прогон восьми модулей на коде 758bfaa64ec009a6891c548b02d64d30a2bb9b69 дал 61 passed, 1 skipped, 12 subtests passed за 121,35 с. Проверены test_pipeline_js, test_pipeline_test_first, test_pipeline_owner_gates, test_pipeline_engine, test_pipeline_quality, test_acceptance_presets, test_ui_graph и test_ui_monitor. Пропущен opt-in запуск live-классификатора.
