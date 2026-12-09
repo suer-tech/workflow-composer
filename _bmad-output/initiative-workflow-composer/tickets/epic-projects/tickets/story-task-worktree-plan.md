@@ -3,7 +3,7 @@ title: "0.2 — Задача с промптом и изолированный B
 type: feature
 ticket: 2
 created: '2026-12-09'
-status: built
+status: done
 baseline_revision: 'c7f38478c8296982867728d16d305c84405906e3'
 route: full
 route_source: auto

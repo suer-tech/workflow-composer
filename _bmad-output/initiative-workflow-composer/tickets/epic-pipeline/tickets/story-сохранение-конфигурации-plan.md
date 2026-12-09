@@ -4,6 +4,7 @@ ticket: 3
 status: built
 route: full
 covers: ["E07-REQ-01","E07-REQ-27","E07-REQ-28","E07-REQ-29","E07-REQ-30"]
+context: ["_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md", "_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md", "docs/workflow-composer-source.md", "_bmad-output/notes/workflow-composer-source.md"]
 ---
 
 # 7.3 — Сохранение конфигурации
@@ -23,3 +24,7 @@ covers: ["E07-REQ-01","E07-REQ-27","E07-REQ-28","E07-REQ-29","E07-REQ-30"]
 ## Повторная проверка участка
 
 `test_graph_survives_restart_and_each_task_gets_its_own_copy` проверил независимость копий двух задач в SQLite. В Chromium `test_latest_edit_while_previous_save_in_flight` проверил сохранение последней правки при конкурирующих запросах.
+
+## Свидетельства приёмки
+
+- **INV-1.** Граф отображает восемь фаз в установленном порядке. Заводские конфигурации сохраняют порядок при сериализации, исполнитель проходит фазы в том же порядке. [test_graph_build_dependencies_and_gate_role_settings](../../../../../tests/test_ui_graph.py#L41) · [test_factory_routes](../../../../../tests/test_config_schema.py#L27) · [test_all_phases](../../../../../tests/test_pipeline_live_full.py#L18)

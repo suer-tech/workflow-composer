@@ -5,6 +5,7 @@ status: built
 risk: medium
 route: full
 baseline_revision: ec6a1b0f6bbb3c946664bebffd07c0176447152d
+context: ["_bmad-output/initiative-workflow-composer/tickets/epic-presets/epic-presets.md", "docs/workflow-composer-source.md", "_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md"]
 ---
 
 ## Намерение
@@ -22,3 +23,8 @@ baseline_revision: ec6a1b0f6bbb3c946664bebffd07c0176447152d
 ## Повторная проверка участка
 
 `test_preset_uses_prompt_and_modules_in_read_only_turn` проверил передачу постановки, модулей и выбранной модели. `test_bad_output_never_changes_selection` проверил сохранность исходного выбора при неоднозначном JSON, неизвестном пресете и отказе адаптера. В Chromium `test_router_proposal_remains_editable_through_normal_launch` применил предложение управляемого Router и запустил изменённый граф.
+
+## Свидетельства приёмки
+
+- **E01-REQ-25.** Браузер показывает обоснование предложения до применения. Пока пользователь его читает, в хранилище ещё нет запуска. [test_router_proposal_remains_editable_through_normal_launch](../../../../../tests/test_config_launch.py#L14)
+- **E01-REQ-26.** После редактирования предложения пользователь запускает задачу. Адаптер получает выбранные перед запуском движок планирования и модель исполнителя. [test_router_proposal_remains_editable_through_normal_launch](../../../../../tests/test_config_launch.py#L14)

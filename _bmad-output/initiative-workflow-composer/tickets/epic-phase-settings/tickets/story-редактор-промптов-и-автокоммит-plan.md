@@ -4,6 +4,7 @@ ticket: 7
 status: built
 route: full
 covers: ["E02-REQ-42","E02-REQ-43","E02-REQ-44","E02-REQ-45","E02-REQ-46"]
+context: ["_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/initiative-workflow-composer.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-исполнение-фаз.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-карта-и-инспектор.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/tickets/story-сохранение-конфигурации.md"]
 ---
 
 # 2.7 — Редактор промптов и Автокоммит
@@ -29,3 +30,7 @@ covers: ["E02-REQ-42","E02-REQ-43","E02-REQ-44","E02-REQ-45","E02-REQ-46"]
 Через обычные элементы Chromium проверены сохранение и загрузка адресных инструкций, передача их в разные вызовы одного запуска и общий текст для судьи без собственной версии. Совместный прогон `tests/test_config_launch.py` и `tests/test_ui_graph.py` завершился семью успешными сценариями.
 
 Повторная приёмочная проверка E02-REQ-42–44 воспроизводит имена `Lead QA` и `Lead-QA` в одном графе. После сохранения и перезагрузки инспектор и SQLite возвращают для каждого судьи версию 1 с его текстом. В журнале тестового адаптера вызов Lead QA содержит его собственную инструкцию и модель `plan-judge`; вызов Lead-QA получает свой текст. Проверено также имя `__proto__`. Миграция предыдущей схемы с ограничением на slug сохраняет две версии каждой исходной именованной инструкции в двух разных проектах.
+
+## Свидетельства приёмки
+
+- **INV-1.** Граф отображает восемь фаз в установленном порядке. Заводские конфигурации сохраняют порядок при сериализации, исполнитель проходит фазы в том же порядке. [test_graph_build_dependencies_and_gate_role_settings](../../../../../tests/test_ui_graph.py#L41) · [test_factory_routes](../../../../../tests/test_config_schema.py#L27) · [test_all_phases](../../../../../tests/test_pipeline_live_full.py#L18)

@@ -4,6 +4,7 @@ ticket: 4
 status: built
 route: full
 covers: ["E01-REQ-21","E01-REQ-22","E01-REQ-23"]
+context: ["_bmad-output/initiative-workflow-composer/tickets/epic-presets/epic-presets.md", "docs/workflow-composer-source.md", "_bmad-output/initiative-workflow-composer/tickets/epic-phase-settings/epic-phase-settings.md", "_bmad-output/initiative-workflow-composer/tickets/epic-pipeline/epic-pipeline.md"]
 ---
 
 # 1.4 — Кастом (Конструктор)
@@ -23,3 +24,8 @@ covers: ["E01-REQ-21","E01-REQ-22","E01-REQ-23"]
 ## Повторная проверка участка
 
 `test_graph_template_is_independent_and_survives_reload` проверил независимость сохранённого шаблона через Chromium. `test_switching_build_preserves_hidden_review_and_approve` проверил восстановление индивидуальной модели судьи после выключения и включения Build.
+
+## Свидетельства приёмки
+
+- **INV-1.** Граф отображает восемь фаз в установленном порядке. Заводские конфигурации сохраняют порядок при сериализации, исполнитель проходит фазы в том же порядке. [test_graph_build_dependencies_and_gate_role_settings](../../../../../tests/test_ui_graph.py#L41) · [test_factory_routes](../../../../../tests/test_config_schema.py#L27) · [test_all_phases](../../../../../tests/test_pipeline_live_full.py#L18)
+- **INV-2.** При выключенном Build сохранённая конфигурация исключает Verify, Review и Approve из маршрута. Карта показывает пропуск зависимых фаз. [test_switching_build_preserves_hidden_review_and_approve](../../../../../tests/test_config_schema.py#L60) · [test_graph_build_dependencies_and_gate_role_settings](../../../../../tests/test_ui_graph.py#L41)
