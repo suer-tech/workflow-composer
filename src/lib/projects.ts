@@ -1,7 +1,7 @@
 import { initialStories, type Story } from './workflow';
 export const stages = ['BACKLOG', 'TEST-FIRST', 'BUILD', 'VERIFY', 'REVIEW', 'MERGED'] as const;
 export type Stage = typeof stages[number];
-export type Epic = { id: string; title: string };
+export type Epic = { description?: string; id: string; title: string };
 export type ProjectTask = { id: string; title: string; description: string; epics: Epic[]; stories: Story[] };
 export type ComposerProject = { id: string; name: string; path: string; tasks: ProjectTask[] };
 export function storyStage(story: Story): Stage {

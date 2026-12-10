@@ -7,7 +7,7 @@ export function makePhases(): Phase[] {
   return [
     ['ENRICH', 'o3', 'HUMAN', ['Анализ контекста', 'Уточнение требований', 'Спецификация']],
     ['ARCHITECT', 'o3', 'HYBRID', ['Исследование проекта', 'Архитектурные решения', 'Оценка рисков']],
-    ['PLAN', 'o3', 'HUMAN', ['Декомпозиция задачи', 'Зависимости стори', 'План реализации']],
+    ['PLAN', 'o3', 'HUMAN', ['Декомпозиция задачи', 'Зависимости Story', 'План реализации']],
     ['TEST-FIRST', 'codex', 'AGENT', ['Тестовые сценарии', 'Написание тестов', 'Red phase']],
     ['BUILD', 'codex', 'OFF', ['Реализация', 'Рефакторинг', 'Коммит изменений']],
     ['VERIFY', 'codex', 'AGENT', ['Тесты и типизация', 'Проверка браузера', 'Проверка критериев']],
@@ -15,7 +15,7 @@ export function makePhases(): Phase[] {
     ['APPROVE', 'human', 'HUMAN', ['Сводный diff', 'Приёмка результата', 'Завершение задачи']],
   ].map((row, i) => ({ id: i + 1, name: row[0] as string, model: row[1] as string, gate: row[2] as Gate, enabled: true, steps: (row[3] as string[]).map(label => ({ label, enabled: true })) }));
 }
-export type Story = { epicId?: string; id: string; title: string; branch: string; added: number; removed: number; phase: string; status: string; tone: string };
+export type Story = { description?: string; epicId?: string; id: string; title: string; branch: string; added: number; removed: number; phase: string; status: string; tone: string };
 export const initialStories: Story[] = [
   { id: 'STR-01', title: 'Модель данных и миграции', branch: 'feat/str-01', added: 186, removed: 24, phase: 'REVIEW', status: 'READY TO MERGE', tone: 'success' },
   { id: 'STR-02', title: 'API авторизации и сессии', branch: 'feat/str-02', added: 142, removed: 18, phase: 'VERIFY', status: 'WAITING FOR HUMAN', tone: 'primary' },
