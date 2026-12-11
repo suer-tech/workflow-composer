@@ -1,0 +1,26 @@
+/* Fifteen segments with a two-pixel gutter, shared by both interfaces. */
+.segmented-meter {
+  --meter-fill: #58d783;
+  --meter-track: #292b2e;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  appearance: none;
+  color: var(--meter-fill);
+  background: var(--meter-track);
+  mask: linear-gradient(to right, #000 calc(100% - 2px), transparent 0) 0 0 / calc(100% / 15) 100% repeat-x;
+}
+.segmented-meter::-webkit-progress-bar { background: var(--meter-track); }
+.segmented-meter::-webkit-progress-value { background: var(--meter-fill); }
+.segmented-meter::-moz-progress-bar { background: var(--meter-fill); }
+.paper-theme .segmented-meter, .light .segmented-meter {
+  --meter-fill: #228749;
+  --meter-track: #cdcecb;
+}
+.meter-reading { display: grid; gap: 8px; margin-bottom: 8px; font-family: var(--font-mono); }
+.meter-reading > span { font-size: 9px; letter-spacing: .08em; color: var(--muted-foreground); text-transform: uppercase; }
+.meter-reading > b { font-size: 18px; line-height: 1.2; font-weight: 600; color: var(--foreground); }

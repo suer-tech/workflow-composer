@@ -228,13 +228,13 @@ class Engine:
             else:
                 if d['kind']=='manual_hierarchy':
                     if not isinstance(args.get('epics'), list):
-                        raise ValueError('Требуется список эпиков.')
+                        raise ValueError('Требуется список Epic.')
                     if type(args.get('hierarchy_revision')) is not int:
                         raise ValueError('Требуется версия иерархии.')
                     changed = self.hierarchy.update_in_transaction(db, row['task_id'], 'accept',
                                                                  args['epics'], args['hierarchy_revision'])
                     if not flatten(changed['accepted']):
-                        raise ValueError('Добавьте хотя бы одну стори для продолжения Plan.')
+                        raise ValueError('Добавьте хотя бы одну Story для продолжения Plan.')
                     step['resolved_hierarchy'] = changed['accepted']
                 elif d['kind']=='hierarchy':
                     tree = json.loads(args['text']) if action=='edit_accept' else step['proposal']
@@ -347,7 +347,7 @@ class Engine:
         if p=='plan' and not ctx.sid and not s['hierarchical']:
             settings = ctx.config['phases']['plan']['settings']
             if settings.get('decomposition_mode') == 'manual':
-                ctx.ask('manual_hierarchy', 'Введите эпики и стори, затем утвердите иерархию.', ['accept'])
+                ctx.ask('manual_hierarchy', 'Введите Epic и Story, затем утвердите иерархию.', ['accept'])
             elif settings['auto_slice']:
                 if 'proposal' not in step:
                     revision=self.hierarchy.get(ctx.task['id'])['revision']

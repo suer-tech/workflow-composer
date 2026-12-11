@@ -85,7 +85,7 @@ def test_build_browser_feed_past_one_page_and_restart(tmp_path, monkeypatch):
             feed = page.locator(".mon-feed")
             expect(feed.locator("li")).to_have_count(105, timeout=16000)
             expect(feed).to_contain_text("Действие выполняется")
-            page.get_by_label("Стори", exact=True).select_option(tid)
+            page.get_by_label("Story", exact=True).select_option(tid)
             expect(feed.locator("li")).to_have_count(104)
             for _ in range(2):
                 page.reload()

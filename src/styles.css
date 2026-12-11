@@ -5,6 +5,7 @@
  *   build resolves @import from the filesystem. Load those with a <link> in the head() of
  *   src/routes/__root.tsx and name the family in a --font-* token in @theme inline below.
  */
+@import "../wf_composer/static/meters.css";
 @import "tailwindcss" source(none);
 @source "../src";
 @import "tw-animate-css";
@@ -197,3 +198,7 @@ main{padding:20px 22px 0;display:grid;gap:12px}.task-heading{display:grid;gap:12
 }
 
 .delete-confirmation .editor-actions { justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+.item-progress > .meter-reading { display: grid; gap: 8px; }
+.item-progress .meter-reading b { font-size: 18px; font-weight: 600; color: var(--foreground); }
+.story-phase .segmented-meter { flex: 1; }

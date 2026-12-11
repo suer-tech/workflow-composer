@@ -1,3 +1,4 @@
+import {icon} from "./shell.js";
 import {openWorkspaceDetails} from "./workspace-details.js";
 
 const statuses = {
@@ -15,16 +16,13 @@ const stageById = new Map(allStages.map(entry => [entry[0], entry]));
 function taskGroups(hierarchy, run, phases) {
   const groups = (hierarchy.draft ?? hierarchy.accepted).map(epic => ({...epic, stories: [...epic.stories]}));
   const assigned = new Set(groups.flatMap(group => group.stories.map(s => s.id)));
-  const runStories = new Set((run?.stories || []).map(s => s.id));
   const outside = (run?.stories || []).filter(s => !assigned.has(s.id));
-  if (outside.length) groups.push({id: "", title: "Стори запуска без эпика", stories: outside, ungrouped: true});
+  if (outside.length) groups.push({id: "", title: "Story запуска без Epic", stories: outside, ungrouped: true});
   for (const group of groups) {
     group.stories = group.stories.map(story => {
-      const current = run?.story_id === story.id && stageById.has(run.phase);
       const phase = Object.hasOwn(phases, story.id) ? phases[story.id] : "backlog";
       const stage = stageById.get(phase || "backlog");
-      const status = current && run.decision?.kind === "manual_pause" ? "На паузе" : current && statuses[run.status];
-      return {...story, stage, status, branch: runStories.has(story.id) ? run.git_branch : null};
+      return {...story, stage};
     });
     group.progress = group.stories.length
       ? group.stories.reduce((sum, story) => sum + story.stage[2], 0) / group.stories.length
@@ -46,7 +44,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
   name.append(cursor);
   title.append(el("div", "Обзор проекта", "eyebrow"), name, el("p", project.path));
   intro.append(title);
-  const metrics = ["Задачи", "Стори", "Выполнено"].map(label => {
+  const metrics = ["Задачи", "Story", "Выполнено"].map(label => {
     const stat = el("div", undefined, "project-stat");
     const value = el("strong");
     stat.append(value, el("span", label));
@@ -93,12 +91,12 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     history.replaceState(null, "", "#" + params.toString());
   }
 
-  function progress(value, name, showLabel = true) {
+  function progress(value, name) {
     const meter = el("div", undefined, "workspace-progress");
-    const label = el("div");
-    if (showLabel) label.append(el("span", "Выполнение"));
+    const label = el("div", undefined, "meter-reading");
+    label.append(el("span", "Выполнение"));
     label.append(el("b", Math.round(value) + "%"));
-    const track = el("progress");
+    const track = el("progress", undefined, "segmented-meter");
     track.max = 100;
     track.value = value;
     track.setAttribute("aria-label", "Прогресс " + name);
@@ -177,30 +175,22 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       card.onclick = () => openDetails(target, kind);
       return card;
     }
-    function cardFooter(card, value, id, waiting) {
-      const status = value === 100 ? "Завершено" : waiting ? statuses.waiting : "Выполняется";
-      card.append(progress(value, id, false), el("small", status, "workspace-card-status"));
-    }
     function storyCard(story, group, epicIndex, storyIndex) {
       const target = group.ungrouped ? {snapshot: story} : {epicIndex, storyIndex};
-      const card = cardButton(group.ungrouped ? "snapshot" : "story", story, "Стори " + story.id + " · " + story.title, target);
+      const card = cardButton(group.ungrouped ? "snapshot" : "story", story, "Story " + story.id + " · " + story.title, target);
       const meta = el("div", undefined, "workspace-card-meta");
-      meta.append(el("span", story.id || "Стори"), el("span", group.id));
+      meta.append(el("span", story.id || "Story"), el("span", group.id));
       card.append(meta, el("strong", story.title || "Без названия"));
-      if (story.branch) {
-        const branch = el("small", "Ветка задачи · " + story.branch, "workspace-story-branch");
-        branch.title = story.branch;
-        card.append(branch);
-      }
-      cardFooter(card, story.stage[2], story.id, story.status === statuses.waiting);
+      card.append(progress(story.stage[2], story.id));
       return card;
     }
     function epicCard(group, epicIndex) {
-      const card = cardButton("epic", group, "Эпик " + group.id + " · " + group.title, {epicIndex});
-      const finished = group.stories.filter(s => s.stage[0] === "done").length;
-      card.append(el("small", group.id || "Без ID"), el("strong", group.title || "Без названия"),
-        el("p", finished + " / " + group.stories.length + " стори завершено"));
-      cardFooter(card, group.progress, group.id, group.stories.some(story => story.status === statuses.waiting));
+      const card = cardButton("epic", group, "Epic " + group.id + " · " + group.title, {epicIndex});
+      const meta = el("div", undefined, "workspace-card-meta");
+      const key = el("span");
+      key.append(icon("layers"), group.id || "Без ID");
+      meta.append(key);
+      card.append(meta, el("strong", group.title || "Без названия"), progress(group.progress, group.id));
       return card;
     }
     function drawBoard() {
@@ -233,14 +223,14 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       tree.replaceChildren();
       const realEpics = groups.filter(group => !group.ungrouped);
       hint.textContent = (hierarchy.draft !== null ? "Черновик · " : "")
-        + "Эпики: " + realEpics.length + " · Стори: " + groups.reduce((count, group) => count + group.stories.length, 0);
+        + "Epic: " + realEpics.length + " · Story: " + groups.reduce((count, group) => count + group.stories.length, 0);
       details.disabled = false;
       if (groups.length) {
         drawBoard();
       } else {
         tree.className = "workspace-empty";
-        tree.append(el("h3", "Разложите задачу на эпики"), el("p", "Добавьте первый эпик, чтобы создать стори."),
-          btn("Создать эпик", () => openDetails({add: "epic"}), "primary"));
+        tree.append(el("h3", "Разложите задачу на Epic"), el("p", "Добавьте первый Epic, чтобы создать Story."),
+          btn("Создать Epic", () => openDetails({add: "epic"}), "primary"));
       }
       if (focus) focusCard(focus);
     }
@@ -287,7 +277,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       status.dataset.state = task.status || "backlog";
       select.append(el("small", task.id, "project-task-key"), el("strong", task.prompt.split("\n")[0]),
         progress(task.story_count ? task.progress_sum / task.story_count : 0, task.id),
-        el("small", "Эпики: " + task.epic_count + " · Стори: " + task.story_count), status);
+        el("small", "Epic: " + task.epic_count + " · Story: " + task.story_count), status);
       if (task.phase && task.phase !== "complete") {
         status.append(" · " + (stageById.get(task.phase)?.[1] || (task.phase === "approve" ? "Approve" : task.phase)));
       }

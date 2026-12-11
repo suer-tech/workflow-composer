@@ -1,5 +1,6 @@
 /* Workflow Composer palette and shell from suer-tech/workflow-composer. */
 @import url("./fonts/plex.css");
+@import url("./meters.css");
 
 :root {
   color-scheme: dark;
@@ -121,6 +122,7 @@ details[open]>p { margin: 8px 0 }
 .metric { display: grid; align-content: center; gap: 5px; flex: 1 1 100px; padding: 9px 14px; border-right: 1px solid var(--border); font-family: var(--font-mono) }
 .metric>span { font-size: 10px; letter-spacing: .08em; color: var(--muted-foreground) }
 .metric strong { font-size: 17px; font-weight: 600 }
+.metric strong em { color: var(--muted-foreground); font-style: normal; }
 .metric-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 14px; flex: 1 0 auto }
 .metric-actions button { display: inline-flex; align-items: center; gap: 7px }
 .command-bar { position: sticky; bottom: 0; z-index: 3; display: flex; align-items: center; gap: 14px; min-height: 34px; padding: 5px 22px; font: 10px var(--font-mono); color: var(--muted-foreground); background: var(--surface-deep); border-top: 1px solid var(--border) }

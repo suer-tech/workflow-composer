@@ -150,7 +150,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(waiting['stories'], [])
         self.assertFalse(any('Decompose the following task' in call['prompt'] for call in c.calls))
         c.engine = engine_tests.Engine(c.store, runner=c.run_model)
-        with self.assertRaisesRegex(ValueError, 'хотя бы одну стори'):
+        with self.assertRaisesRegex(ValueError, 'хотя бы одну Story'):
             c.decide(run, waiting, 'accept', {'epics': [], 'hierarchy_revision': 0})
         tree = [{'id': 'E', 'title': 'Epic', 'stories': [{'id': sid, 'title': sid} for sid in ('A', 'B')]}]
         draft = c.engine.hierarchy.save_draft(c.task['id'], tree, revision=0)

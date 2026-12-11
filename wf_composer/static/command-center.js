@@ -15,6 +15,11 @@ function telemetry(ctx,runId,hasActiveRun) {
     box.append(el("span",label),value); bar.append(box); return value;
   }
   const tokens=metric("ТОКЕНЫ · ВХОД / ВЫХОД");
+  const tokenShare=el("progress",undefined,"segmented-meter");
+  tokenShare.max=1; tokenShare.hidden=true;
+  tokenShare.title="Доля входных токенов в общем числе";
+  tokenShare.setAttribute("aria-label",tokenShare.title);
+  tokens.after(tokenShare);
   const trees=metric("АКТИВНЫЕ WORKTREE"), elapsed=metric("ВРЕМЯ");
   trees.textContent="0"; elapsed.textContent="—";
   const right=el("div",undefined,"metric-actions"), presets=el("div",undefined,"command-preset");
@@ -28,10 +33,14 @@ function telemetry(ctx,runId,hasActiveRun) {
       const query=new URLSearchParams(runId?{run_id:runId}:{task_id:task.id});
       const {total}=await api("/analytics?"+query);
       function tokenCount(n,unknown) { return count.format(n)+(unknown?" + ?":""); }
-      tokens.textContent=tokenCount(total.input_tokens,total.unknown_input_calls)+" / "+tokenCount(total.output_tokens,total.unknown_output_calls);
+      tokens.replaceChildren(tokenCount(total.input_tokens,total.unknown_input_calls), el("em"," / "),
+        tokenCount(total.output_tokens,total.unknown_output_calls));
+      const knownTokens=total.input_tokens+total.output_tokens;
+      tokenShare.hidden=Boolean(total.unknown_input_calls || total.unknown_output_calls);
+      tokenShare.value=knownTokens ? total.input_tokens/knownTokens : 0;
       tokens.title="Вызовы агентов: "+count.format(total.calls);
     } catch {
-      tokens.textContent="—"; metricsRevision=undefined;
+      tokens.textContent="—"; tokenShare.hidden=true; metricsRevision=undefined;
     } finally { loading=false; }
   }
   function control(label,action) {
@@ -82,15 +91,15 @@ function telemetry(ctx,runId,hasActiveRun) {
 function draftHierarchy(ctx,initialEdit,initialTree) {
   const {el,btn}=ctx;
   const element=el("section",undefined,"task-stories");
-  element.tabIndex=0; element.dataset.commandZone="stories"; element.setAttribute("aria-label","Стори задачи");
-  const header=el("header"), title=el("h3","Стори"), count=el("small"), list=el("div",undefined,"story-list"), editor=el("div");
+  element.tabIndex=0; element.dataset.commandZone="stories"; element.setAttribute("aria-label","Story задачи");
+  const header=el("header"), title=el("h3","Story"), count=el("small"), list=el("div",undefined,"story-list"), editor=el("div");
   let editing=false,release=null, commands=[];
   let selected=new URLSearchParams(location.hash.slice(1)).get("story");
   const toggle=btn("Редактировать иерархию",()=>showEditor(!editing));
   title.append(count); header.append(title,toggle); element.append(header,list,editor);
   function showEditor(value) {
     editing=value; list.hidden=value; editor.hidden=!value;
-    toggle.textContent=value?"К списку стори":"Редактировать иерархию";
+    toggle.textContent=value?"К списку Story":"Редактировать иерархию";
     if(value && !release) release=mountMonitor(editor,{...ctx,view:"hierarchy",onChange:draw});
   }
   function draw(tree) {
@@ -98,7 +107,7 @@ function draftHierarchy(ctx,initialEdit,initialTree) {
     count.textContent=String(epics.reduce((n,e)=>n+e.stories.length,0));
     commands=[]; list.replaceChildren();
     if(tree.draft) list.append(el("p","Черновик иерархии"));
-    if(!epics.length) list.append(el("p","Добавьте эпики и стори или запросите разбиение у агента."));
+    if(!epics.length) list.append(el("p","Добавьте Epic и Story или запросите разбиение у агента."));
     for(const epic of epics){
       const group=el("section"), heading=el("h4");
       heading.append(el("small",epic.id),epic.title); group.append(heading); list.append(group);
@@ -111,7 +120,7 @@ function draftHierarchy(ctx,initialEdit,initialTree) {
         }
         summary.addEventListener("click",selectStory);
         summary.addEventListener("focus",selectStory);
-        commands.push({label:"Стори · "+story.id+" · "+story.title,action:()=>{
+        commands.push({label:"Story · "+story.id+" · "+story.title,action:()=>{
           showEditor(false); row.open=true; summary.focus();
         }});
       }

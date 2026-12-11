@@ -171,12 +171,12 @@ function monitor(root, ctx, live) {
   jumpToDecision.hidden = true;
   const mapTools = group("mon-map-tools",jumpToDecision,toggleSteps);
   const stories = group("mon-stories"), branch = node("p",undefined,"mon-story-branch");
-  const storyFilter = select([["","Все стори"]]), browserError = status();
+  const storyFilter = select([["","Все Story"]]), browserError = status();
   const filterKey = "wf-browser-story:" + runId;
   const params = new URLSearchParams(location.hash.slice(1));
   const rememberedStory = params.get("story") ?? sessionStorage.getItem(filterKey);
   if (rememberedStory) {storyFilter.add(new Option(rememberedStory,rememberedStory));storyFilter.value=rememberedStory;}
-  const storyPanel = summary("Стори запуска",[field("Стори",storyFilter),stories,branch]);
+  const storyPanel = summary("Story запуска",[field("Story",storyFilter),stories,branch]);
   storyPanel.classList.add("mon-command-stories");
   storyPanel.dataset.commandZone = "stories";
   storyPanel.tabIndex = 0;
@@ -265,7 +265,7 @@ function monitor(root, ctx, live) {
       if (focused === story.id) item.focus({preventScroll:true});
       commands.push({label:story.id + " · " + story.title,action:()=>selectStory(story.id)});
     }
-    if (!entries.length) stories.append(message("Стори ещё не определены."));
+    if (!entries.length) stories.append(message("Story ещё не определены."));
     ctx.onCommands?.(commands);
   }
   storyPanel.addEventListener("keydown", e => {
@@ -326,7 +326,7 @@ function monitor(root, ctx, live) {
       if (!live()) return;
       facts.dataset.status = state.status;
       ctx.onState?.(state);
-      facts.replaceChildren(...[["Запуск",runId],["Состояние",STATES[state.status] || state.status],["Фаза", PHASE[state.phase] ?? state.phase],["Стори",state.story_id]].filter(([,v])=>v).map(([k,v])=>group("mon-fact",node("small",k),node("strong",v))));
+      facts.replaceChildren(...[["Запуск",runId],["Состояние",STATES[state.status] || state.status],["Фаза", PHASE[state.phase] ?? state.phase],["Story",state.story_id]].filter(([,v])=>v).map(([k,v])=>group("mon-fact",node("small",k),node("strong",v))));
       const artifacts=state.artifacts ?? [], signature=JSON.stringify(artifacts);
       if (signature!==artifactKey) {
         artifactKey=signature;
@@ -411,13 +411,14 @@ const ACTIONS = {stop:"Остановить запуск",register:"Зареги
 function decisionForm(ctx,path,d,refresh,phase) {
   const info = d.details ?? {};
   const prompts = {
-    hierarchy:"Примите предложенные стори или отредактируйте их состав.",
+    hierarchy:"Примите предложенные Story или отредактируйте их состав.",
+    manual_hierarchy:"Введите Epic и Story, затем утвердите иерархию.",
     gate:"Принять результат фазы "+(PHASE[phase] ?? phase)+"?",
     attempt_limit:"Попытки проверки исчерпаны. Как поступить с последней версией?",
     correction_limit:"Достигнут лимит исправлений. Выберите дальнейшее действие.",
     context_edit:"Проверьте контекст задачи. Можно добавить файлы проекта, ссылки и заметки.",
     offer_review:"Запустить настроенную проверку?",
-    approve:"Принять общий результат всех стори?"
+    approve:"Принять общий результат всех Story?"
   };
   let prompt=prompts[d.kind] ?? d.prompt;
   if(d.kind?.startsWith("register_")) prompt="Зарегистрировать предложенную команду проверки проекта?";
@@ -462,7 +463,7 @@ function decisionForm(ctx,path,d,refresh,phase) {
       const phases = info.phases ?? info.allowed_phases;
       if (Array.isArray(phases) && phases.length) {const s=select(phases.map(p=>[p,PHASE[p]??p]));s.name="phase";inputs.append(field("Фаза доработки",s));}
       if (action==="rework" && info.stories?.length) {
-        const choices=node("fieldset");choices.append(node("legend","Стори на доработку"));
+        const choices=node("fieldset");choices.append(node("legend","Story на доработку"));
         for(const story of info.stories){
           const check=node("input");check.type="checkbox";check.name="story_ids";check.value=story;check.checked=true;
           const destination=select([["","Как у задачи"],...phases.map(p=>[p,PHASE[p]??p])]);
@@ -483,7 +484,7 @@ function decisionForm(ctx,path,d,refresh,phase) {
     for (const [key,val] of formData) if (val !== "" && key!=="story_ids") args[key]=key==="attempts"?Number(val):val;
     if (choice.value==="rework" && info.stories?.length) {
       args.story_ids=formData.getAll("story_ids");
-      if (!args.story_ids.length) {feedback.textContent="Выберите хотя бы одну стори.";send.disabled=false;return;}
+      if (!args.story_ids.length) {feedback.textContent="Выберите хотя бы одну Story.";send.disabled=false;return;}
       args.return_phases={};
       for (const s of form.querySelectorAll("[data-story-phase]")) if (!s.disabled && s.value) args.return_phases[s.dataset.storyPhase]=s.value;
     }
@@ -552,7 +553,7 @@ export function explorer(root, ctx, task) {
   load();
 }
 
-const GROUPS=[["phase","Фаза"],["agent","Агент"],["story","Стори"],["task","Задача"],["project","Проект"],["model","Модель"],["period","Период"]];
+const GROUPS=[["phase","Фаза"],["agent","Агент"],["story","Story"],["task","Задача"],["project","Проект"],["model","Модель"],["period","Период"]];
 function tariffEditor(ctx, live, reload) {
   const box=node("details"), form=node("form"), fields={}, feedback=status(), history=node("ul");
   box.append(node("summary","Тарифы моделей"));
@@ -646,7 +647,7 @@ function analytics(root,ctx,live) {
 }
 
 function hierarchy(root,ctx,live,approvePlan=null) {
-  root.append(node("h2","Эпики и стори"));
+  root.append(node("h2","Epic и Story"));
   if(!ctx.task) {root.append(message("Выберите задачу для редактирования её иерархии."));return;}
   const path="/tasks/"+enc(idOf(ctx.task))+"/hierarchy", err=status(), body=group("mon-hierarchy");
   root.append(err,body);let version,epics=[],accepted=[],draft=false,busy=false;
@@ -659,7 +660,7 @@ function hierarchy(root,ctx,live,approvePlan=null) {
     const elements=Array.from(body.querySelectorAll("button,input,textarea"));elements.forEach(e=>e.disabled=true);
     try{
       if (approvePlan && action === "accept") {
-        if (!epics.some(epic => epic.stories.length)) throw Error("Добавьте хотя бы одну стори для продолжения Plan.");
+        if (!epics.some(epic => epic.stories.length)) throw Error("Добавьте хотя бы одну Story для продолжения Plan.");
         await approvePlan(epics, version);
         return;
       }
@@ -685,25 +686,25 @@ function hierarchy(root,ctx,live,approvePlan=null) {
     body.replaceChildren();
     const actions=group("mon-controls");
     if(!approvePlan) actions.append(button("Предложить разбиение",()=>mutate("propose")));
-    actions.append(button("Добавить эпик",()=>{epics.push({id:"",title:"",description:"",stories:[]});draw();body.querySelector(".mon-epic:last-of-type input")?.focus();}));
+    actions.append(button("Добавить Epic",()=>{epics.push({id:"",title:"",description:"",stories:[]});draw();body.querySelector(".mon-epic:last-of-type input")?.focus();}));
     body.append(actions);
-    if(!epics.length)body.append(message(approvePlan ? "Добавьте эпик и его стори." :
-      "Иерархия пуста. Добавьте эпик вручную или запросите предложение по промпту задачи."));
+    if(!epics.length)body.append(message(approvePlan ? "Добавьте Epic и его Story." :
+      "Иерархия пуста. Добавьте Epic вручную или запросите предложение по промпту задачи."));
     epics.forEach((epic,idx)=>{
-      const box=node("fieldset",undefined,"mon-epic");box.append(node("legend","Эпик "+(idx+1)));
-      const head=group("mon-controls");edit(head,epic,"id","ID эпика");edit(head,epic,"title","Название эпика");box.append(head);
-      edit(box,epic,"description","Описание эпика",true);
+      const box=node("fieldset",undefined,"mon-epic");box.append(node("legend","Epic "+(idx+1)));
+      const head=group("mon-controls");edit(head,epic,"id","ID Epic");edit(head,epic,"title","Название Epic");box.append(head);
+      edit(box,epic,"description","Описание Epic",true);
       epic.stories??=[];
       const storyCards = group("mon-story-cards");
       box.append(storyCards);
       epic.stories.forEach((story,j)=>{
-        const inner=node("fieldset",undefined,"mon-story");inner.append(node("legend","Стори "+(j+1)));
-        const line=group("mon-controls");edit(line,story,"id","ID стори");edit(line,story,"title","Название стори");inner.append(line);
-        edit(inner,story,"description","Постановка стори",true);
-        inner.append(button("Убрать стори",()=>{epic.stories.splice(j,1);draw();}));storyCards.append(inner);
+        const inner=node("fieldset",undefined,"mon-story");inner.append(node("legend","Story "+(j+1)));
+        const line=group("mon-controls");edit(line,story,"id","ID Story");edit(line,story,"title","Название Story");inner.append(line);
+        edit(inner,story,"description","Постановка Story",true);
+        inner.append(button("Убрать Story",()=>{epic.stories.splice(j,1);draw();}));storyCards.append(inner);
       });
-      box.append(group("mon-controls",button("Добавить стори",()=>{epic.stories.push({id:"",title:"",description:""});draw();}),
-        button("Убрать эпик",()=>{epics.splice(idx,1);draw();})));body.append(box);
+      box.append(group("mon-controls",button("Добавить Story",()=>{epic.stories.push({id:"",title:"",description:""});draw();}),
+        button("Убрать Epic",()=>{epics.splice(idx,1);draw();})));body.append(box);
     });
     const footer=group("mon-controls",button("Сохранить черновик",()=>mutate("save")));
     if(approvePlan){

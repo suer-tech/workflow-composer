@@ -6,7 +6,7 @@ import type { Story } from '../lib/workflow';
 
 type Props = { projects: ComposerProject[]; projectId: string; taskId: string; view: string; query: string; onProjects: (projects: ComposerProject[]) => void; onSelect: (projectId: string, taskId?: string, view?: string) => void; onView: (view: string) => void; onQuery: (query: string) => void; onOpen: (task: ProjectTask) => void; onClose: () => void };
 function Progress({ value, label }: { value: number; label: string }) {
-  return <div className="item-progress"><div><span>ВЫПОЛНЕНИЕ</span><b>{value}%</b></div><div className="progress-track" role="progressbar" aria-label={label} aria-valuenow={value} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${value}%` }}/></div></div>;
+  return <div className="item-progress"><div className="meter-reading"><span>ВЫПОЛНЕНИЕ</span><b>{value}%</b></div><progress className="segmented-meter" aria-label={label} value={value} max={100}/></div>;
 }
 export function ProjectWorkspace(props: Props) {
   const { projects, projectId, taskId, view, query, onProjects, onSelect, onView, onQuery, onOpen, onClose } = props;

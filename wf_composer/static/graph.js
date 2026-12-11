@@ -94,7 +94,7 @@ const choices = {
   respondent: {human: "Человек", ai_panel: "AI-консилиум"},
   enrichment: {auto: "Автоматически", human_edit: "Черновик с правкой человеком"},
   engine: {"plan.md": "plan.md", bmad: "BMAD", openspec: "OpenSpec", speckit: "SpecKit", superpowers: "Superpowers"},
-  decomposition_mode: {existing: "Готовая иерархия или задача целиком", manual: "Вручную · подтвердить эпики и стори", auto: "Автоматически · предложить разбиение"},
+  decomposition_mode: {existing: "Готовая иерархия или задача целиком", manual: "Вручную · подтвердить Epic и Story", auto: "Автоматически · предложить разбиение"},
   trigger: {immediate: "После реализации", pre_commit: "Перед коммитом", manual: "Вручную"},
   threshold_verdict: {pass: "Продолжить", reject: "Вернуть на исправление"},
   condition: {always: "Всегда", any_trigger: "При срабатывании условия"},
@@ -432,8 +432,8 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     const enabledPhases = PHASES.filter(([id]) => draft.phases[id].enabled && (!dependants.has(id) || draft.phases.build.enabled));
     phaseCount.textContent = "Включено фаз · " + enabledPhases.length + " / " + PHASES.length;
     const buildEnabled = draft.phases.build.enabled;
-    flowTitle.textContent = buildEnabled ? (draft.phases.plan.enabled ? "Общий план → стори" : "Задача → стори") : "Build выключен";
-    flowDetail.textContent = buildEnabled ? "Стори выполняются последовательно в одном рабочем дереве задачи." :
+    flowTitle.textContent = buildEnabled ? (draft.phases.plan.enabled ? "Общий план → Story" : "Задача → Story") : "Build выключен";
+    flowDetail.textContent = buildEnabled ? "Story выполняются последовательно в одном рабочем дереве задачи." :
       "Фазы Verify, Review и Approve зависят от Build и будут пропущены.";
     for (const [index, [id, title, name]] of PHASES.entries()) {
       const phase = draft.phases[id];
@@ -693,7 +693,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       };
       field(parent, labels.decomposition_mode, select);
       if (mode === "manual" && onEditHierarchy && !readOnly) {
-        parent.append(button("Открыть эпики и стори", onEditHierarchy));
+        parent.append(button("Открыть Epic и Story", onEditHierarchy));
       }
     }
     if (id === "review") {
@@ -843,7 +843,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       }
     }
     if (id === "approve" && !compact) {
-      fields.append(el("p", "Когда приёмка требуется, человек принимает одно общее решение по всем стори: принять результат или вернуть выбранные стори на доработку.", "graph-note"));
+      fields.append(el("p", "Когда приёмка требуется, человек принимает одно общее решение по всем Story: принять результат или вернуть выбранные Story на доработку.", "graph-note"));
       if (["agent", "hybrid"].includes(gate.mode)) {
         fields.append(el("p", "Заключения Pass и Reject — рекомендации. Даже при Reject человек может принять результат.", "graph-note"));
       }
