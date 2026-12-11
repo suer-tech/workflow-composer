@@ -67,6 +67,9 @@ main:focus { outline: none }
 .top-right { margin-left: auto; font-size: 10px; gap: 16px }
 #open-project { gap: 6px; white-space: nowrap }
 .local i { width: 7px; height: 7px; background: var(--success) }
+#session-label.demo-session { display: flex; color: var(--primary) }
+.demo-session i { background: currentColor }
+#switch-session { color: var(--foreground); white-space: nowrap }
 .icon-button, .shortcut-button { display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; min-height: 28px; background: var(--card) }
 kbd { font: 11px var(--font-mono) }
 main { flex: 1; min-width: 0; padding: 20px 22px 30px }

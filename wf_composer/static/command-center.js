@@ -186,7 +186,11 @@ export async function mountCommandCenter(root,ctx) {
     const stories=draftHierarchy(ctx,ctx.view==="hierarchy",tree);
     const panes={config:el("div"),log:el("div"),diff:el("div"),browser:el("div")};
     for(const [id,text] of [["log","События появятся после запуска задачи."],["diff","Рабочее дерево выделяется при запуске с фазой Build."],["browser","Здесь появятся действия браузера и снимки экрана во время запуска."]]){
-      panes[id].append(el("p",text,"muted"));
+      panes[id].append(el("p",ctx.demo ? {
+        log:"Журнал исполнения доступен при запуске задачи локальным агентом.",
+        diff:"Git diff доступен для рабочего дерева локального запуска.",
+        browser:"Действия и снимки браузера доступны в локальном запуске.",
+      }[id] : text,"muted"));
     }
     const params=new URLSearchParams(location.hash.slice(1)), initial=params.get("panel");
     const inspector=commandInspector(panes,{initial:Object.hasOwn(panes,initial)?initial:"config",onSelect(id){
@@ -196,7 +200,7 @@ export async function mountCommandCenter(root,ctx) {
     canvas.tabIndex=0; canvas.dataset.commandZone="graph"; canvas.setAttribute("aria-label","Диаграмма фаз");
     const split=el("section",undefined,"mon-command-workspace preflight-workspace");
     split.append(stories.element,inspector.element); root.append(split);
-    editor=mountGraph(canvas,{task,config,api,projectId:project.id,models,onEditHierarchy:stories.openEditor,
+    editor=mountGraph(canvas,{task,config,api,projectId:project.id,models,demo:ctx.demo,onEditHierarchy:stories.openEditor,
       inspectorHost:panes.config,presetHost:bar.presets,onInspect:id=>{
       saveSelection("phase",id); inspector.show("config");
     }});

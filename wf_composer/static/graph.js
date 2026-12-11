@@ -164,7 +164,7 @@ function modelChoices(models) {
   return result;
 }
 
-export function mountGraph(container, {task, config, api, onSave, projectId, run = null, models = [], preview = false,
+export function mountGraph(container, {task, config, api, onSave, projectId, run = null, models = [], preview = false, demo = false,
   storiesPanel = null, inspectorHost = null, presetHost = null, onInspect = null, onEditHierarchy = null}) {
   let draft = clone(config);
   let currentRun = run;
@@ -970,6 +970,10 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     modules.placeholder = "Например, frontend, billing";
     field(router, "Затрагиваемые модули через запятую", modules);
     const suggest = button("Предложить граф", async () => {
+      if (demo) {
+        proposalBox.textContent = "Агент подбирает граф в локальной сессии. В демо можно выбрать пресет или настроить фазы вручную.";
+        return;
+      }
       const generation = ++routerRevision;
       suggest.disabled = true;
       proposalBox.textContent = "Агент анализирует задачу…";

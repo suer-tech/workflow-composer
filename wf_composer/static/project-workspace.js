@@ -36,6 +36,8 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
   const loadTasks = () => api("/projects/" + encodeURIComponent(project.id) + "/workspace");
   let tasks = await loadTasks();
   const state = new URLSearchParams(location.hash.slice(1));
+  let detailId = state.get("detail");
+  let detailKind = state.get("kind");
   let selected, refreshDetail;
   root.className = "project-workspace";
   const intro = el("header", undefined, "project-intro");
@@ -88,6 +90,10 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     const params = new URLSearchParams({p: project.id, v: "tasks"});
     if (selected) params.set("t", selected.id);
     if (search.value) params.set("q", search.value);
+    if (detailId) {
+      params.set("detail", detailId);
+      if (detailKind) params.set("kind", detailKind);
+    }
     history.replaceState(null, "", "#" + params.toString());
   }
 
@@ -105,6 +111,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
   }
 
   function selection(task) {
+    if ((selected?.id ?? state.get("t")) !== task?.id) detailId = null;
     selected = task;
     refreshDetail = null;
     if (task && root.isConnected) onSelect(task);
@@ -150,6 +157,10 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       (card || details).focus();
     }
     function openDetails(target, kind) {
+      detailKind = kind;
+      detailId = target.snapshot?.id ?? groups[target.epicIndex]?.stories[target.storyIndex]?.id
+        ?? groups[target.epicIndex]?.id ?? "task";
+      updateAddress();
       openWorkspaceDetails(detail, task, hierarchy, groups, target, {el, btn, field,
         save: async (epics, revision) => {
           try {
@@ -160,6 +171,10 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
         },
         openApproval: () => openTask(task, approvalView),
         restoreFocus: id => {
+          if (live()) {
+            detailId = null;
+            updateAddress();
+          }
           if (live() && (kind || document.activeElement === document.body)) {
             focusCard(id === undefined ? undefined : kind + ":" + id);
           }
@@ -251,6 +266,16 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
           groups = next;
           signature = key;
           draw();
+          if (detailId && !detail.querySelector("dialog")) {
+            if (!detailKind && detailId === "task") openDetails({});
+            else {
+              const target = Array.from(tree.querySelectorAll("[data-card-key]"))
+                .find(card => detailKind ? card.dataset.cardKey === detailKind + ":" + detailId
+                  : card.dataset.cardKey.slice(card.dataset.cardKey.indexOf(":") + 1) === detailId);
+              if (target) target.click();
+              else { detailId = null; updateAddress(); }
+            }
+          }
         }
       } catch (error) {
         if (live() && request === requestNumber) {

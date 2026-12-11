@@ -1,0 +1,526 @@
+{
+  "fast": {
+    "schema_version": 1,
+    "preset_name": "fast",
+    "phases": {
+      "enrich": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "depth": "short",
+          "respondent": "human",
+          "code_research": false,
+          "use_glossary": true,
+          "use_kb": true,
+          "enrichment": "auto"
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "architect": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "mermaid": false,
+          "use_kb": true
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "plan": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "engine": "plan.md",
+          "auto_slice": false
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "test_first": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "cfg": false
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "build": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "browser_tool": false,
+          "max_corrections": 3
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "verify": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "post_code": false,
+          "language": "auto",
+          "checks": [
+            "test",
+            "lint"
+          ]
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "review": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "trigger": "immediate",
+          "roles": [
+            "correctness"
+          ],
+          "adversarial": false,
+          "clean_runs_required": 2,
+          "threshold_verdict": "pass",
+          "thresholds": {
+            "cyclomatic": null,
+            "cognitive": null,
+            "duplication": null,
+            "crap": null
+          }
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "approve": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "condition": "always",
+          "triggers": []
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      }
+    },
+    "completion": {
+      "auto_commit": false,
+      "report": true
+    }
+  },
+  "standard": {
+    "schema_version": 1,
+    "preset_name": "standard",
+    "phases": {
+      "enrich": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "depth": "medium",
+          "respondent": "human",
+          "code_research": true,
+          "use_glossary": true,
+          "use_kb": true,
+          "enrichment": "auto"
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "architect": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "mermaid": false,
+          "use_kb": true
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "plan": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "engine": "bmad",
+          "auto_slice": false
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "test_first": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "cfg": false
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "build": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "browser_tool": false,
+          "max_corrections": 3
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "verify": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "post_code": true,
+          "language": "auto",
+          "checks": [
+            "test",
+            "lint"
+          ]
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "review": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "trigger": "immediate",
+          "roles": [
+            "correctness"
+          ],
+          "adversarial": false,
+          "clean_runs_required": 2,
+          "threshold_verdict": "pass",
+          "thresholds": {
+            "cyclomatic": null,
+            "cognitive": null,
+            "duplication": null,
+            "crap": null
+          }
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "approve": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "condition": "always",
+          "triggers": []
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      }
+    },
+    "completion": {
+      "auto_commit": false,
+      "report": true
+    }
+  },
+  "deep": {
+    "schema_version": 1,
+    "preset_name": "deep",
+    "phases": {
+      "enrich": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "depth": "edge_cases",
+          "respondent": "human",
+          "code_research": true,
+          "use_glossary": true,
+          "use_kb": true,
+          "enrichment": "auto"
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "architect": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "mermaid": true,
+          "use_kb": true
+        },
+        "gate": {
+          "mode": "hybrid",
+          "model": null,
+          "reviewers": [
+            "architecture_compliance"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "plan": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "engine": "bmad",
+          "auto_slice": false
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "test_first": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "cfg": true
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "build": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "browser_tool": false,
+          "max_corrections": 3
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "verify": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "post_code": false,
+          "language": "auto",
+          "checks": [
+            "test",
+            "lint",
+            "mutation",
+            "sast",
+            "complexity"
+          ]
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "review": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "trigger": "immediate",
+          "roles": [
+            "security",
+            "correctness",
+            "test_completeness",
+            "architecture_compliance"
+          ],
+          "adversarial": true,
+          "clean_runs_required": 2,
+          "threshold_verdict": "pass",
+          "thresholds": {
+            "cyclomatic": null,
+            "cognitive": null,
+            "duplication": null,
+            "crap": null
+          }
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "approve": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "condition": "any_trigger",
+          "triggers": [
+            "ddd_core"
+          ]
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      }
+    },
+    "completion": {
+      "auto_commit": false,
+      "report": true
+    }
+  }
+}

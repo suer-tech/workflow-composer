@@ -8,9 +8,21 @@
 // hosting already compresses at the edge.
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { viteStaticCopy } from "vite-plugin-static-copy";
 
 export default defineConfig({
+  plugins: [
+    viteStaticCopy({
+      targets: [{
+        src: ["wf_composer/static/**/*", "!wf_composer/static/index.html"],
+        dest: "static",
+        rename: { stripBase: 2 },
+      }],
+    }),
+  ],
   tanstackStart: {
+    prerender: { enabled: true, crawlLinks: false },
+    pages: [{ path: "/" }],
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
     server: { entry: "server" },

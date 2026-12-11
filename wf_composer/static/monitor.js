@@ -656,6 +656,10 @@ function hierarchy(root,ctx,live,approvePlan=null) {
     control.oninput=()=>{data[key]=control.value;};parent.append(field(title,control));
   }
   async function mutate(action) {
+    if(ctx.demo && action==="propose") {
+      err.textContent="Предложение агента доступно в локальной сессии. В демо можно добавить Epic и Story вручную.";
+      return;
+    }
     if(busy)return; busy=true;
     const elements=Array.from(body.querySelectorAll("button,input,textarea"));elements.forEach(e=>e.disabled=true);
     try{

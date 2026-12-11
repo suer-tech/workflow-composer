@@ -1,0 +1,171 @@
+[
+  {
+    "id": "atlas",
+    "name": "Atlas Platform",
+    "path": "~/projects/atlas",
+    "tasks": [
+      {
+        "id": "TSK-024",
+        "title": "Добавить авторизацию и управление пользователями",
+        "description": "JWT-авторизация, роли пользователей и защищённые маршруты для Atlas Platform.",
+        "epics": [
+          {
+            "id": "EPIC-01",
+            "title": "Авторизация и пользователи"
+          },
+          {
+            "id": "EPIC-02",
+            "title": "Профиль и управление доступом"
+          }
+        ],
+        "stories": [
+          {
+            "id": "STR-01",
+            "title": "Модель данных и миграции",
+            "branch": "feat/str-01",
+            "added": 186,
+            "removed": 24,
+            "phase": "REVIEW",
+            "status": "READY TO MERGE",
+            "tone": "success",
+            "epicId": "EPIC-01"
+          },
+          {
+            "id": "STR-02",
+            "title": "API авторизации и сессии",
+            "branch": "feat/str-02",
+            "added": 142,
+            "removed": 18,
+            "phase": "VERIFY",
+            "status": "WAITING FOR HUMAN",
+            "tone": "primary",
+            "epicId": "EPIC-01"
+          },
+          {
+            "id": "STR-03",
+            "title": "Интерфейс входа и регистрации",
+            "branch": "feat/str-03",
+            "added": 238,
+            "removed": 42,
+            "phase": "BUILD",
+            "status": "RUNNING",
+            "tone": "info",
+            "epicId": "EPIC-01"
+          },
+          {
+            "id": "STR-04",
+            "title": "Интеграционные тесты",
+            "branch": "feat/str-04",
+            "added": 94,
+            "removed": 6,
+            "phase": "TEST-FIRST",
+            "status": "RUNNING",
+            "tone": "info",
+            "epicId": "EPIC-01"
+          },
+          {
+            "id": "STR-05",
+            "epicId": "EPIC-02",
+            "title": "Редактирование профиля",
+            "branch": "feat/str-05",
+            "added": 0,
+            "removed": 0,
+            "phase": "BACKLOG",
+            "status": "PENDING",
+            "tone": "dim"
+          },
+          {
+            "id": "STR-06",
+            "epicId": "EPIC-02",
+            "title": "Настройки прав доступа",
+            "branch": "feat/str-06",
+            "added": 0,
+            "removed": 0,
+            "phase": "TEST-FIRST",
+            "status": "RUNNING",
+            "tone": "info"
+          }
+        ]
+      },
+      {
+        "id": "TSK-023",
+        "title": "Базовая структура проекта",
+        "description": "Каркас приложения, окружение и первые проверки.",
+        "epics": [
+          {
+            "id": "EPIC-01",
+            "title": "Основа приложения"
+          }
+        ],
+        "stories": [
+          {
+            "id": "STR-01",
+            "title": "Настройка окружения",
+            "branch": "feat/str-01",
+            "added": 186,
+            "removed": 24,
+            "phase": "MERGED",
+            "status": "MERGED",
+            "tone": "success",
+            "epicId": "EPIC-01"
+          }
+        ]
+      },
+      {
+        "id": "TSK-025",
+        "title": "Центр уведомлений",
+        "description": "События, настройки и история уведомлений.",
+        "epics": [
+          {
+            "id": "EPIC-01",
+            "title": "События и доставка"
+          }
+        ],
+        "stories": [
+          {
+            "id": "STR-01",
+            "title": "Схема событий",
+            "branch": "feat/str-01",
+            "added": 0,
+            "removed": 0,
+            "phase": "BACKLOG",
+            "status": "PENDING",
+            "tone": "dim",
+            "epicId": "EPIC-01"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "orbit",
+    "name": "Orbit Console",
+    "path": "~/projects/orbit",
+    "tasks": [
+      {
+        "id": "TSK-001",
+        "title": "Мониторинг сервисов",
+        "description": "Состояние сервисов и журнал событий.",
+        "epics": [
+          {
+            "id": "EPIC-01",
+            "title": "Телеметрия"
+          }
+        ],
+        "stories": [
+          {
+            "id": "STR-01",
+            "title": "Панель состояния сервисов",
+            "branch": "feat/str-03",
+            "added": 238,
+            "removed": 42,
+            "phase": "BUILD",
+            "status": "RUNNING",
+            "tone": "info",
+            "epicId": "EPIC-01"
+          }
+        ]
+      }
+    ]
+  }
+]

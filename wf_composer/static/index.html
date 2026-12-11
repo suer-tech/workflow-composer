@@ -27,7 +27,11 @@
         <label class="project-choice" hidden><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#folder"></use></svg><select id="project-picker" aria-label="Проект"></select></label>
         <button id="open-project" class="icon-button" title="Открыть папку или создать проект"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"></use></svg>Добавить проект</button>
       </div>
-      <div class="top-right"><span class="local"><i></i> LOCAL SESSION</span><button class="shortcut-button" id="open-commands" aria-label="Палитра команд" title="Палитра команд"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#search"></use></svg><kbd>Ctrl K</kbd></button><button type="button" id="open-help" aria-label="Горячие клавиши" title="Горячие клавиши">?</button></div>
+      <div class="top-right">
+        <span class="local" id="session-label"><i></i><span></span></span>
+        <a id="switch-session" href="/?demo=1" hidden>Открыть демо</a>
+        <button class="shortcut-button" id="open-commands" aria-label="Палитра команд" title="Палитра команд"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#search"></use></svg><kbd>Ctrl K</kbd></button><button type="button" id="open-help" aria-label="Горячие клавиши" title="Горячие клавиши">?</button>
+      </div>
     </header>
     <main id="main" tabindex="-1">
       <div id="notice" role="status" hidden></div>

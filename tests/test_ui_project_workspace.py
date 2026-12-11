@@ -234,3 +234,16 @@ def test_stale_story_editor_preserves_other_tabs_save(workspace):
     hierarchy = server.app.engine.hierarchy.get(task["id"])
     assert hierarchy["draft"][0]["stories"][0]["title"] == "Вторая правка"
     assert hierarchy["accepted"][0]["stories"][0]["title"] == "Email"
+
+
+def test_card_link_can_restore_a_story_named_task(workspace):
+    server, _, task, page, url = workspace
+    server.app.engine.hierarchy.save(task["id"], [
+        {"id": "E", "title": "Доступ", "stories": [{"id": "task", "title": "Вход"}]},
+    ])
+    page.goto(url)
+    page.get_by_role("button", name="Story task · Вход").click()
+    page.reload()
+    expect(page.get_by_role("dialog").get_by_role("heading", name="Вход", exact=True)).to_be_visible()
+    page.goto(url + "&detail=task")
+    expect(page.get_by_role("dialog").get_by_role("heading", name="Авторизация", exact=True)).to_be_visible()

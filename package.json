@@ -7,7 +7,7 @@
     "dev": "vite dev",
     "build": "vite build",
     "build:dev": "vite build --mode development",
-    "preview": "vite preview",
+    "preview": "vite preview .output/public --outDir .",
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "vitest run",
@@ -93,6 +93,7 @@
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.73.0",
     "vite": "8.1.7",
+    "vite-plugin-static-copy": "4.1.1",
     "vitest": "^4.1.12"
   }
 }

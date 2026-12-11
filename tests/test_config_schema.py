@@ -2,11 +2,16 @@ import copy
 import json
 import math
 import unittest
+from importlib.resources import files
 
 from wf_composer.config import PHASES, effective_phases, factory_preset, factory_presets, normalise_config
 
 
 class ConfigSchemaTest(unittest.TestCase):
+    def test_browser_demo_presets_match_local_graphs(self):
+        snapshot = files("wf_composer").joinpath("static", "demo-presets.json")
+        self.assertEqual(json.loads(snapshot.read_text(encoding="utf-8")), factory_presets())
+
     def test_inspector_choices_survive_json_round_trip(self):
         cfg = factory_preset("standard")
         phases = cfg["phases"]

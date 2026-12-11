@@ -2,6 +2,9 @@ import {icon, setupCommands, setupTheme, setupShortcuts} from "./shell.js";
 
 const $ = id => document.getElementById(id);
 const esc = encodeURIComponent;
+const hostedDemo = document.documentElement.hasAttribute("data-composer-demo");
+const demo = hostedDemo || new URLSearchParams(location.search).get("demo") === "1";
+let api = localApi;
 let token, projects = [], current, graph, cleanup, generation = 0;
 const nav = {tasks:"Задачи",analytics:"Аналитика",settings:"Настройки проекта"};
 const taskViews = new Set(["graph","hierarchy","monitor"]);
@@ -29,7 +32,7 @@ function btn(text, action, cls) {
   return b;
 }
 function notice(msg) { $("notice").textContent=msg; $("notice").hidden=!msg; }
-async function api(path, body) {
+async function localApi(path, body) {
   const init = body === undefined ? {} : {method:"POST",headers:{"Content-Type":"application/json","X-WF-Token":token},body:JSON.stringify(body)};
   const res = await fetch("/api"+path,{cache:"no-store",...init});
   const data = await res.json();
@@ -77,6 +80,10 @@ document.querySelector(".skip").onclick=e=>{
   $("main").focus();
 };
 function projectDialog(){
+  if(demo) {
+    notice("Папки проектов открываются в локальной сессии. В демо доступны Atlas Platform и Orbit Console.");
+    return;
+  }
   const path=field("Папка проекта","text",{hint:"Если папки ещё нет, Composer создаст её."});
   const manual=el("details",undefined,"folder-manual");
   manual.append(el("summary","Ввести путь вручную"),path.wrap);
@@ -262,7 +269,7 @@ async function render() {
     const {mountCommandCenter}=await import("./command-center.js");
     if(id!==generation) return;
     const release=await mountCommandCenter(root,{
-      project:p,task,view,runId:rid,api,el,btn,field,notice,
+      project:p,task,view,runId:rid,api,el,btn,field,notice,demo,
       live:()=>id===generation && root.isConnected,
       selectRun:run=>go(p.id,"graph",tid,run),
       launch:()=>launchDialog(p,task),
@@ -280,6 +287,10 @@ async function taskList(root,p){
     createTask:()=>taskDialog(p)});
 }
 async function launchDialog(p,t){
+  if(demo) {
+    notice("Запуск агентов и создание рабочего дерева Git доступны в локальной сессии с вашим проектом.");
+    return;
+  }
   const editor=graph;
   await editor.flush();
   const git=await api("/projects/"+esc(p.id)+"/branches");
@@ -377,9 +388,44 @@ async function settingsView(root,p){
   await Promise.all([refreshCommands(),reloadPrompts()]);
 }
 window.addEventListener("popstate",()=>render().catch(e=>notice(e.message)));
+async function migratePreviewLink() {
+  const url = new URL(location.href);
+  const query = url.searchParams;
+  const keys = ["project","task","view","kind","story","panel","q"];
+  if (url.hash || !keys.some(key => query.has(key))) return;
+  const project = projects.find(p => p.id === query.get("project")) || projects[0];
+  if (!project) return;
+  const tasks = await api("/projects/" + esc(project.id) + "/workspace");
+  const task = tasks.find(t => t.id === query.get("task")) || tasks[0];
+  const view = query.get("view");
+  const inspector = task && !view && (query.has("panel") || query.has("story"));
+  const params = new URLSearchParams(hashFor(project.id, inspector ? "graph" : "tasks", task?.id));
+  for (const key of inspector ? ["panel","story"] : ["q"]) {
+    if (query.get(key)) params.set(key, query.get(key));
+  }
+  if (!inspector && view && view !== "kanban" && task) params.set("detail", view);
+  for (const key of keys) query.delete(key);
+  url.hash = params.toString();
+  history.replaceState(null, "", url);
+}
 async function init(){
   try{
-    token=(await api("/session")).token;projects=await api("/projects");await render();
+    const label = $("session-label");
+    label.lastElementChild.textContent = demo ? "ДЕМО · В ПАМЯТИ" : "LOCAL SESSION";
+    label.classList.toggle("demo-session", demo);
+    label.title = demo ? "Демоданные хранятся до перезагрузки страницы" : "Локальный Python-сервер";
+    const switcher = $("switch-session");
+    switcher.hidden = hostedDemo;
+    if (demo) {
+      switcher.href = "/";
+      switcher.textContent = "Мои проекты";
+      api = await (await import("./demo-api.js")).createDemoApi();
+    } else {
+      token = (await localApi("/session")).token;
+    }
+    projects = await api("/projects");
+    if (demo) await migratePreviewLink();
+    await render();
   }catch(e){notice(e.message);$("content").replaceChildren(btn("Подключиться повторно",init));}
 }
 init();

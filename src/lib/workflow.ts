@@ -1,3 +1,5 @@
+import projectSeed from '../../wf_composer/static/demo-projects.json';
+
 export type Gate = 'OFF' | 'AGENT' | 'HUMAN' | 'HYBRID';
 export type Phase = { id: number; name: string; model: string; enabled: boolean; gate: Gate; steps: { label: string; enabled: boolean }[] };
 export const gates: Gate[] = ['OFF', 'AGENT', 'HUMAN', 'HYBRID'];
@@ -16,9 +18,6 @@ export function makePhases(): Phase[] {
   ].map((row, i) => ({ id: i + 1, name: row[0] as string, model: row[1] as string, gate: row[2] as Gate, enabled: true, steps: (row[3] as string[]).map(label => ({ label, enabled: true })) }));
 }
 export type Story = { description?: string; epicId?: string; id: string; title: string; branch: string; added: number; removed: number; phase: string; status: string; tone: string };
-export const initialStories: Story[] = [
-  { id: 'STR-01', title: 'Модель данных и миграции', branch: 'feat/str-01', added: 186, removed: 24, phase: 'REVIEW', status: 'READY TO MERGE', tone: 'success' },
-  { id: 'STR-02', title: 'API авторизации и сессии', branch: 'feat/str-02', added: 142, removed: 18, phase: 'VERIFY', status: 'WAITING FOR HUMAN', tone: 'primary' },
-  { id: 'STR-03', title: 'Интерфейс входа и регистрации', branch: 'feat/str-03', added: 238, removed: 42, phase: 'BUILD', status: 'RUNNING', tone: 'info' },
-  { id: 'STR-04', title: 'Интеграционные тесты', branch: 'feat/str-04', added: 94, removed: 6, phase: 'TEST-FIRST', status: 'RUNNING', tone: 'info' },
-];
+export const initialStories: Story[] = projectSeed[0]!.tasks[0]!.stories
+  .filter(story => story.epicId === 'EPIC-01')
+  .map(({ epicId, ...story }) => story);
