@@ -126,38 +126,39 @@
   font: 500 12px/1.35 var(--font-sans);
   overflow-wrap: anywhere;
 }
-.enrich-edit-button {
+.timeline-edit-button {
   display: inline-flex; align-items: center; vertical-align: middle;
   margin-left: 5px; padding: 3px; color: var(--muted-foreground);
 }
-.enrich-edit-button[aria-expanded=true] { border-color: var(--info); color: var(--info); }
-.enrich-edit-button .ui-icon { width: 14px; height: 14px; }
-.editing-enrich [data-lane=enrich] > h4 { display: flex; align-items: center; gap: 3px; }
-.editing-enrich [data-lane=enrich] > h4 .enrich-edit-button { margin-inline-start: auto; }
-.enrich-phase-switch {
+.timeline-edit-button[aria-expanded=true] { border-color: var(--info); color: var(--info); }
+.timeline-edit-button .ui-icon { width: 14px; height: 14px; }
+.editing-phase [data-editing] > h4 { display: flex; align-items: center; gap: 3px; }
+.editing-phase [data-editing] > h4 .timeline-edit-button { flex: none; margin-inline-start: auto; }
+.timeline-phase-title { min-width: 0; overflow-wrap: anywhere; }
+.timeline-phase-switch {
   display: inline-flex; align-items: center; flex: none;
   width: 24px; height: 14px; padding: 2px;
   border: 1px solid var(--border); border-radius: 999px;
   background: var(--surface-deep); color: var(--muted-foreground);
 }
-.enrich-phase-switch::before {
+.timeline-phase-switch::before {
   width: 8px; height: 8px; border-radius: 50%; background: currentColor; content: "";
 }
-.enrich-phase-switch[aria-checked=true] {
+.timeline-phase-switch[aria-checked=true] {
   justify-content: flex-end; color: var(--info); border-color: var(--info);
 }
-.enrich-general { grid-column: var(--column); grid-row: 2; min-width: 0; margin: 0 0 6px 4px; padding-inline: 4px; }
-.enrich-general > .graph-field { max-width: 16rem; margin: 0 0 4px; }
-.enrich-general > .graph-field select { padding: 4px; font: 11px/1.35 var(--font-sans); }
-.enrich-general .enrich-settings { max-width: 24rem; }
-.enrich-disclosure > summary { cursor: pointer; }
-.editing-enrich .workflow-steps > li > .graph-field { margin: 0; font: inherit; gap: 5px; }
-.editing-enrich .workflow-steps > li > .graph-field input { flex-shrink: 0; }
-.editing-enrich .workflow-steps > li > .graph-field + details { margin-top: 4px; }
-.enrich-settings .graph-field { margin: 4px 0; gap: 3px; font-size: 12px; }
-.enrich-settings :is(select,input:not([type=checkbox])) { padding: 4px 6px; min-width: 0; }
+.timeline-general { grid-column: var(--column); grid-row: 2; min-width: 0; margin: 0 0 6px 4px; padding-inline: 4px; }
+.timeline-general > .graph-field { max-width: 16rem; margin: 0 0 4px; }
+.timeline-general > .graph-field select { padding: 4px; font: 11px/1.35 var(--font-sans); }
+.timeline-general .timeline-settings { max-width: 24rem; }
+.timeline-disclosure > summary { cursor: pointer; }
+.editing-phase .workflow-steps > li > .graph-field { margin: 0; font: inherit; gap: 5px; }
+.editing-phase .workflow-steps > li > .graph-field input { flex-shrink: 0; }
+.editing-phase .workflow-steps > li > .graph-field + details { margin-top: 4px; }
+.timeline-settings .graph-field { margin: 4px 0; gap: 3px; font-size: 12px; }
+.timeline-settings :is(select,input:not([type=checkbox])) { padding: 4px 6px; min-width: 0; }
 @container (min-width: 791px) {
-  :is(.workflow-steps, .enrich-general) .enrich-settings {
+  :is(.workflow-steps, .timeline-general) .timeline-settings {
     box-sizing: border-box;
     width: max(100%, 13rem);
     padding: 4px 6px;
@@ -167,21 +168,21 @@
     background: var(--card);
   }
 }
-.editing-enrich [data-lane=enrich][data-active=false] > h4 { color: var(--muted-foreground); }
-.editing-enrich [data-lane=enrich][data-active=false] > h4::after { background: var(--border); }
-.enrich-reviewers { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.enrich-component {
+.editing-phase [data-editing][data-active=false] > h4 { color: var(--muted-foreground); }
+.editing-phase [data-editing][data-active=false] > h4::after { background: var(--border); }
+.timeline-reviewers { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.timeline-reviewer {
   min-width: 0; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--lane-color) 45%, var(--border));
   border-left: 3px solid var(--lane-color); border-radius: 3px;
   background: color-mix(in srgb, var(--lane-color) 20%, var(--card)); overflow-wrap: anywhere;
 }
-.enrich-reviewers { --lane-color: var(--primary); }
-.enrich-reviewers .enrich-component > .graph-field { margin: 0; }
-.enrich-reviewers .phase-prompts { margin-top: 6px; }
-:is(.enrich-component, .editing-enrich .workflow-steps > li)[data-active=false] {
+.timeline-reviewers { --lane-color: var(--primary); }
+.timeline-reviewers .timeline-reviewer > .graph-field { margin: 0; }
+.timeline-reviewers .phase-prompts { margin-top: 6px; }
+:is(.timeline-reviewer, .editing-phase .workflow-steps > li)[data-active=false] {
   background: var(--card); color: var(--muted-foreground); border-color: var(--border);
 }
-.enrich-save-error { display: block; }
+.timeline-save-error { display: block; }
 .workflow-omitted:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 12px 0 0; }
 .workflow-omitted span + span { padding: 0 5px; background: var(--card); border: 1px dashed var(--border); border-radius: 2px; }
 .workflow-diagram > p:first-of-type { margin: 0; }

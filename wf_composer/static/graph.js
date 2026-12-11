@@ -50,6 +50,13 @@ function field(parent, title, input, hideCaption = false) {
   }
   parent.append(label);
 }
+function checkboxField(parent, title, checked, onChange) {
+  const checkbox = el("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = checked;
+  checkbox.addEventListener("change", () => onChange(checkbox.checked));
+  field(parent, title, checkbox);
+}
 function inputFor(parent, object, key, title, options, changed) {
   const value = object[key];
   let input;
@@ -137,8 +144,18 @@ const enrichComponents = [
 ];
 const usesReviewers = gate => ["agent", "hybrid"].includes(gate.mode);
 const usesHumanReview = gate => ["human", "hybrid"].includes(gate.mode);
+const phaseIndents = {
+  architect: {use_kb:0, design:6, mermaid:12},
+  plan: {engine:0, decomposition_mode:18},
+  test_first: {cfg:0, tests:12},
+  build: {implementation:0, classification:12},
+  verify: {post_code:0, language:3, checks:6, results:12},
+  review: {trigger:0, roles:3, adversarial:6, thresholds:9, verdict:12, clean_runs_required:18},
+  approve: {condition:0},
+};
+const gateIndents = {gate:13, reviewers:15, human:17};
 
-function enrichPosition(bar, key, indent) {
+function positionStep(bar, key, indent) {
   bar.dataset.step = key;
   bar.style.setProperty("--indent", indent + "%");
   return bar;
@@ -189,6 +206,10 @@ function timelineSteps(id, config) {
   if (id === "commit") return [timelineBar("Итоговый коммит")];
   const {settings, gate} = config.phases[id];
   const steps = [];
+  function add(key, bar, slot = key) {
+    steps.push(positionStep(typeof bar === "string" ? timelineBar(bar) : bar, key,
+      phaseIndents[id]?.[slot] ?? gateIndents[slot]));
+  }
   switch (id) {
     case "enrich":
       for (const [key, title, indent] of enrichComponents) {
@@ -196,47 +217,47 @@ function timelineSteps(id, config) {
         const bar = key === "briefing" ?
           timelineBar(title + " · " + choices.respondent[settings.respondent], choices.depth[settings.depth]) :
           timelineBar(title, key === "enrichment" ? choices.enrichment[settings.enrichment] : null);
-        steps.push(enrichPosition(bar, key, indent));
+        steps.push(positionStep(bar, key, indent));
       }
       break;
     case "architect":
-      if (settings.use_kb) steps.push("База знаний");
-      steps.push("Технический дизайн");
-      if (settings.mermaid) steps.push("Построение диаграммы Mermaid");
+      if (settings.use_kb) add("use_kb", "База знаний");
+      add("design", "Технический дизайн");
+      if (settings.mermaid) add("mermaid", "Построение диаграммы Mermaid");
       break;
     case "plan":
-      steps.push("План · " + (choices.engine[settings.engine] ?? settings.engine));
+      add("engine", "План · " + (choices.engine[settings.engine] ?? settings.engine));
       break;
     case "test_first":
-      if (settings.cfg) steps.push("Карта ветвлений");
-      steps.push("Написание тестов");
+      if (settings.cfg) add("cfg", "Карта ветвлений");
+      add("tests", "Написание тестов");
       break;
     case "build":
-      steps.push(settings.browser_tool ? "Реализация с доступом к браузеру" : "Реализация");
-      steps.push("Классификация изменений при наличии правок");
+      add("implementation", settings.browser_tool ? "Реализация с доступом к браузеру" : "Реализация");
+      add("classification", "Классификация изменений при наличии правок");
       break;
     case "verify":
-      if (settings.post_code && !config.phases.test_first.enabled) steps.push("Тесты после реализации");
-      steps.push(...settings.checks.map(check => lists.checks[check]));
-      steps.push(settings.checks.length ? defectBar("Итоги проверок", config) : "Итоги проверок");
+      if (settings.post_code && !config.phases.test_first.enabled) add("post_code", "Тесты после реализации");
+      for (const check of settings.checks) add("check:" + check, lists.checks[check], "checks");
+      add("results", settings.checks.length ? defectBar("Итоги проверок", config) : "Итоги проверок");
       break;
     case "review": {
-      steps.push(...settings.roles.map(role => roles[role]));
-      if (settings.adversarial) steps.push("Adversarial при наличии заключений");
+      for (const role of settings.roles) add("role:" + role, roles[role], "roles");
+      if (settings.adversarial) add("adversarial", "Adversarial при наличии заключений");
       for (const [metric, threshold] of Object.entries(settings.thresholds)) {
-        if (threshold != null) steps.push(labels[metric] + " · порог " + threshold);
+        if (threshold != null) add("threshold:" + metric, labels[metric] + " · порог " + threshold, "thresholds");
       }
       const verify = config.phases.verify;
       const scans = verify.enabled && verify.settings.checks.some(key => ["sast", "dast"].includes(key));
       const thresholdCanReject = Object.values(settings.thresholds).some(value => value != null) &&
         (settings.threshold_verdict === "reject" || ["human", "hybrid"].includes(gate.mode));
-      steps.push(settings.roles.length || scans || thresholdCanReject ? defectBar("Вердикт ревью", config) : "Вердикт ревью");
+      add("verdict", settings.roles.length || scans || thresholdCanReject ? defectBar("Вердикт ревью", config) : "Вердикт ревью");
       break;
     }
     case "approve":
       if (settings.condition === "any_trigger") {
         const triggers = settings.triggers.map(key => lists.triggers[key]);
-        steps.push("Условия приёмки · " + (triggers.join(", ") || "условия не выбраны"));
+        add("condition", "Условия приёмки · " + (triggers.join(", ") || "условия не выбраны"));
       }
       break;
   }
@@ -251,25 +272,28 @@ function timelineSteps(id, config) {
     for (const role of gate.reviewers) {
       const name = Object.hasOwn(lists.reviewers, role) ? lists.reviewers[role] : role;
       const step = gateStep(action + " · " + name);
-      steps.push(id === "enrich" ? enrichPosition(step, "reviewer:" + role, 15) : step);
+      add("reviewer:" + role, step, "reviewers");
     }
   }
   if (id === "approve") {
-    steps.push(settings.condition === "always" ? "Решение человека" : "Решение при эскалации");
+    add("human", settings.condition === "always" ? "Решение человека" : "Решение при эскалации");
   } else if (usesHumanReview(gate)) {
     const step = gateStep(id === "architect" && gate.mode === "hybrid" && gate.human_condition === "on_findings" ?
       "Решение при замечаниях" : "Решение человека");
-    steps.push(id === "enrich" ? enrichPosition(step, "human", 18) : step);
+    add("human", step);
   }
   if (id === "plan") {
     const mode = decompositionMode(settings);
-    if (mode === "manual") steps.push("Утверждение иерархии при необходимости");
-    if (mode === "auto") steps.push("Предложение Epic и Story при необходимости", "Согласование разбиения");
+    if (mode === "manual") add("decomposition_mode", "Утверждение иерархии при необходимости");
+    if (mode === "auto") {
+      add("decomposition_mode", "Предложение Epic и Story при необходимости");
+      add("decomposition_approval", "Согласование разбиения", "decomposition_mode");
+    }
   }
   if (id === "review" && settings.clean_runs_required > 1) {
-    steps.push(returnBar("Чистых раундов подряд · " + settings.clean_runs_required, "Повтор до набора серии", id, "clean"));
+    add("clean_runs_required", returnBar("Чистых раундов подряд · " + settings.clean_runs_required, "Повтор до набора серии", id, "clean"));
   }
-  return steps.map(step => typeof step === "string" ? timelineBar(step) : step);
+  return steps;
 }
 
 function listField(parent, object, key, title, source, onChange) {
@@ -308,10 +332,11 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   const passed = new Map();
   const pendingRework = new Map();
   const readOnly = preview || Boolean(run);
-  let editingEnrich = false;
-  let enrichReviewerRoles = new Set(draft.phases.enrich.gate.reviewers);
+  let editingPhase = null;
+  const phaseReviewerRoles = new Map();
+  const timelineSelections = new Map();
   const openReviewerSettings = new Set();
-  const openEnrichSettings = new Set();
+  const openPhaseSettings = new Set();
   const taskId = typeof task === "string" ? task : task?.id;
   const path = "/tasks/" + idPath(taskId) + "/config";
   const projectPath = "/projects/" + idPath(projectId ?? task?.project_id);
@@ -615,7 +640,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   function effectivePhases() {
     return PHASES.filter(([id]) => draft.phases[id].enabled && (!dependants.has(id) || draft.phases.build.enabled));
   }
-  async function toggleEnrichEditor() {
+  async function togglePhaseEditor(id) {
     if (readOnly) return;
     const invalid = invalidField();
     if (invalid) {
@@ -623,51 +648,59 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       invalid.reportValidity();
       return;
     }
-    const opening = !editingEnrich;
-    if (!opening) {
+    const next = editingPhase === id ? null : id;
+    if (editingPhase) {
       try { await flush(); } catch (e) {
-        const notice = diagram.querySelector(".enrich-save-error");
+        const notice = diagram.querySelector(".timeline-save-error");
         if (notice) notice.textContent = e.message;
         return;
       }
       if (!valid()) { invalidField()?.reportValidity(); return; }
     }
-    editingEnrich = opening;
+    editingPhase = next;
     drawDiagram(effectivePhases());
-    diagram.querySelector(".enrich-edit-button")?.focus({preventScroll:true});
+    diagram.querySelector('[data-edit-phase="' + id + '"]')?.focus({preventScroll:true});
   }
-  function enrichEditButton() {
-    const control = button("", toggleEnrichEditor);
-    control.className = "enrich-edit-button";
-    control.title = editingEnrich ? "Сохранить и закрыть настройки Enrich" : "Настроить Enrich на карте";
+  function phaseEditButton(id, title) {
+    const open = editingPhase === id;
+    const control = button("", () => togglePhaseEditor(id));
+    control.dataset.editPhase = id;
+    control.className = "timeline-edit-button";
+    control.title = open ? "Сохранить и закрыть настройки " + title : "Настроить " + title + " на карте";
     control.setAttribute("aria-label", control.title);
-    control.setAttribute("aria-expanded", String(editingEnrich));
-    control.append(icon(editingEnrich ? "x" : "settings-2"));
+    control.setAttribute("aria-expanded", String(open));
+    control.append(icon(open ? "x" : "settings-2"));
     return control;
   }
-  function enrichEditor(lane, heading) {
-    const phase = draft.phases.enrich, {settings, gate} = phase;
+  function phaseEditor(lane, heading, id, title, enabled) {
+    const phase = draft.phases[id], {settings, gate} = phase;
     const stages = el("ol", null, "workflow-steps");
-    stages.setAttribute("aria-label", "Этапы Enrich");
     function disclosure(parent, key, title) {
-      const details = el("details", null, "enrich-disclosure");
+      const details = el("details", null, "timeline-disclosure");
+      const stateKey = id + "/" + key;
       details.append(el("summary", title));
-      details.open = openEnrichSettings.has(key);
+      details.dataset.disclosure = stateKey;
+      details.open = openPhaseSettings.has(stateKey);
       details.addEventListener("toggle", () => {
         if (!details.isConnected) return;
-        if (details.open) openEnrichSettings.add(key);
-        else openEnrichSettings.delete(key);
+        if (details.open) openPhaseSettings.add(stateKey);
+        else openPhaseSettings.delete(stateKey);
       });
-      const body = el("div", null, "enrich-settings");
+      const body = el("div", null, "timeline-settings");
       details.append(body);
       parent.append(details);
       return body;
     }
-    function updateReturns() {
-      for (const bar of stages.querySelectorAll("[data-gate-step]")) {
-        if (bar.dataset.active === "true" && gate.max_retries) {
-          bar.dataset.returnTo = "enrich";
-          bar.dataset.returnKind = "gate";
+    function refreshSteps() {
+      const currentSteps = new Map(timelineSteps(id, draft).map(bar => [bar.dataset.step, bar]));
+      for (const bar of stages.children) {
+        const key = bar.dataset.step;
+        if (key === "thresholds") bar.dataset.active = String(enabled && Object.values(settings.thresholds).some(value => value != null));
+        if (key === "clean_runs_required") bar.dataset.active = String(enabled && settings.clean_runs_required > 1);
+        const current = currentSteps.get(key);
+        if (enabled && current?.dataset.returnTo) {
+          bar.dataset.returnTo = current.dataset.returnTo;
+          bar.dataset.returnKind = current.dataset.returnKind;
         } else {
           delete bar.dataset.returnTo;
           delete bar.dataset.returnKind;
@@ -678,96 +711,211 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     function update(ok = true, structural = false) {
       markChanged(ok, true);
       if (!ok) return;
-      updateReturns();
-      const focus = diagram.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
+      const active = document.activeElement;
+      const label = lane.contains(active) && active.getAttribute("aria-label");
+      const step = active.closest("[data-step]")?.dataset.step;
+      if (structural) {
+        for (const details of lane.querySelectorAll(".timeline-disclosure[open][data-disclosure]")) {
+          openPhaseSettings.add(details.dataset.disclosure);
+        }
+      } else refreshSteps();
       drawMap(structural);
-      if (selected === "enrich") drawInspector();
-      if (structural && focus) diagram.querySelector('[aria-label="' + CSS.escape(focus) + '"]')?.focus({preventScroll:true});
+      if (selected === id) drawInspector();
+      if (structural && label) {
+        const editedLane = diagram.querySelector("[data-editing]");
+        const scope = step ? editedLane?.querySelector('[data-step="' + CSS.escape(step) + '"]') : editedLane;
+        scope?.querySelector('[aria-label="' + CSS.escape(label) + '"]')?.focus({preventScroll:true});
+      }
     }
+
     const toggle = button("", () => {
       if (!valid()) { invalidField()?.reportValidity(); return; }
       phase.enabled = !phase.enabled;
       update(true, true);
     });
-    toggle.className = "enrich-phase-switch";
+    toggle.className = "timeline-phase-switch";
     toggle.setAttribute("role", "switch");
-    toggle.setAttribute("aria-label", "Фаза Enrich");
+    toggle.setAttribute("aria-label", "Фаза " + title);
     toggle.setAttribute("aria-checked", String(phase.enabled));
-    heading.append(toggle, enrichEditButton());
+    heading.append(toggle, phaseEditButton(id, title));
 
-    const execution = el("div", null, "enrich-general");
+    const execution = el("div", null, "timeline-general");
     inputFor(execution, phase, "model", "Модель исполнителя", {choices:activeCatalog, nullable:true, hideCaption:true}, update);
-    promptField(disclosure(execution, "executor", "Промпт"), "enrich", "executor");
-    const notice = el("span", null, "enrich-save-error");
+    promptField(disclosure(execution, "executor", "Промпт"), id, "executor");
+    if (dependants.has(id) && !draft.phases.build.enabled) {
+      execution.append(el("p", "Фаза выполняется при включённом Build.", "graph-note"));
+    }
+    const notice = el("span", null, "timeline-save-error");
     notice.setAttribute("role", "alert");
     execution.append(notice);
     lane.append(execution, stages);
 
-    for (const [key, title, indent] of enrichComponents) {
-      const bar = enrichPosition(el("li"), key, indent);
-      bar.dataset.active = String(phase.enabled && Boolean(settings[key]));
+    function add(key, title, active = true, slot = key, indent) {
+      const bar = positionStep(el("li", title), key, indent ?? phaseIndents[id]?.[slot] ?? gateIndents[slot]);
+      bar.dataset.active = String(enabled && active);
       stages.append(bar);
-      if (key === "enrichment") {
-        const details = disclosure(bar, key, title);
-        inputFor(details, settings, key, "Режим обогащения", {choices:choices.enrichment}, update);
-        continue;
-      }
-      if (key === "briefing") {
-        inputFor(bar, settings, key, title, {}, ok => {
-          if (settings[key]) openEnrichSettings.add(key);
-          else openEnrichSettings.delete(key);
-          update(ok, true);
-        });
-        if (settings[key]) {
-          const details = disclosure(bar, key, "Настройки брифинга");
-          for (const fieldKey of ["depth", "respondent"]) {
-            inputFor(details, settings, fieldKey, labels[fieldKey], {choices:choices[fieldKey]}, update);
-          }
-        }
-      } else {
-        inputFor(bar, settings, key, title, {}, ok => {
-          bar.dataset.active = String(phase.enabled && settings[key]);
-          update(ok);
-        });
-      }
+      return bar;
+    }
+    function settingsStep(key, title, keys = [key], active = true) {
+      const body = disclosure(add(key, null, active), key, title);
+      for (const fieldKey of keys) renderSetting(body, id, fieldKey, update);
+      return body;
+    }
+    function optional(key, title, indent, effective = true) {
+      const bar = add(key, null, effective && settings[key], key, indent);
+      inputFor(bar, settings, key, title, {}, ok => {
+        bar.dataset.active = String(enabled && effective && settings[key]);
+        update(ok);
+      });
+    }
+    function settingOrder(key, catalog) {
+      const stateKey = id + "/" + key;
+      if (!timelineSelections.has(stateKey)) timelineSelections.set(stateKey, new Set(settings[key]));
+      const order = timelineSelections.get(stateKey);
+      for (const value of [...settings[key], ...Object.keys(catalog)]) order.add(value);
+      return [...order];
+    }
+    function settingCheckbox(parent, key, value, title, order, afterChange = () => {}) {
+      const selected = settings[key].includes(value);
+      checkboxField(parent, title, selected, checked => {
+        settings[key] = order.filter(item => item === value ? checked : settings[key].includes(item));
+        afterChange(checked);
+        update(true, true);
+      });
     }
 
-    const gateBar = enrichPosition(el("li", null, "enrich-gate"), "gate", 13);
-    gateBar.dataset.active = String(phase.enabled && gate.mode !== "off");
-    if (gate.mode === "off") gateBar.textContent = "Проверка результата";
-    else renderGateRetries(disclosure(gateBar, "gate", "Проверка результата"), gate, update);
-    stages.append(gateBar, ...enrichReviewerBars(update, true));
-    const human = enrichPosition(el("li"), "human", 18);
-    human.dataset.active = String(phase.enabled && usesHumanReview(gate));
-    human.dataset.gateStep = "";
-    renderEnrichHumanCheckbox(human, update);
-    stages.append(human);
-    updateReturns();
+    switch (id) {
+      case "enrich":
+        for (const [key, title, indent] of enrichComponents) {
+          if (key === "enrichment") {
+            const bar = add(key, null, true, key, indent);
+            inputFor(disclosure(bar, key, title), settings, key, "Режим обогащения", {choices:choices.enrichment}, update);
+          } else if (key === "briefing") {
+            const bar = add(key, null, settings.briefing, key, indent);
+            inputFor(bar, settings, key, title, {}, ok => {
+              if (settings.briefing) openPhaseSettings.add(id + "/" + key);
+              else bar.querySelector("details")?.remove();
+              update(ok, true);
+            });
+            if (settings.briefing) {
+              const body = disclosure(bar, key, "Настройки брифинга");
+              for (const fieldKey of ["depth", "respondent"]) renderSetting(body, id, fieldKey, update);
+            }
+          } else optional(key, title, indent);
+        }
+        break;
+      case "architect":
+        optional("use_kb", "База знаний");
+        add("design", "Технический дизайн");
+        optional("mermaid", "Построение диаграммы Mermaid");
+        break;
+      case "plan":
+        settingsStep("engine", "План");
+        break;
+      case "test_first":
+        optional("cfg", "Карта ветвлений");
+        add("tests", "Написание тестов");
+        break;
+      case "build":
+        settingsStep("implementation", "Реализация", ["browser_tool", "max_corrections"]);
+        add("classification", "Классификация изменений при наличии правок");
+        break;
+      case "verify": {
+        optional("post_code", "Тесты после реализации", undefined, !draft.phases.test_first.enabled);
+        settingsStep("language", "Команды проверки");
+        const checks = settingOrder("checks", lists.checks);
+        for (const check of checks) {
+          const bar = add("check:" + check, null, settings.checks.includes(check), "checks");
+          settingCheckbox(bar, "checks", check, lists.checks[check], checks);
+        }
+        add("results", "Итоги проверок");
+        break;
+      }
+      case "review": {
+        settingsStep("trigger", "Запуск ревью");
+        const reviewRoles = settingOrder("roles", roles);
+        for (const role of [...reviewRoles, "adversarial"]) {
+          const adversarial = role === "adversarial";
+          const key = adversarial ? role : "role:" + role;
+          const checked = adversarial ? settings.adversarial : settings.roles.includes(role);
+          const bar = add(key, null, checked, adversarial ? role : "roles");
+          const open = value => {
+            if (value) openPhaseSettings.add(id + "/" + key);
+            else bar.querySelector("details")?.remove();
+          };
+          if (adversarial) {
+            inputFor(bar, settings, role, labels.adversarial, {}, ok => {
+              open(settings.adversarial);
+              update(ok, true);
+            });
+          } else settingCheckbox(bar, "roles", role, roles[role], reviewRoles, open);
+          if (checked) {
+            const body = disclosure(bar, key, "Настройки · " + reviewerName(role));
+            reviewerModel(body, gate, role, update);
+            promptField(body, id, "reviewer:" + role);
+          }
+        }
+        settingsStep("thresholds", "Пороги качества", ["thresholds", "threshold_verdict"]);
+        add("verdict", "Вердикт ревью");
+        break;
+      }
+      case "approve":
+        settingsStep("condition", "Условия приёмки",
+          settings.condition === "any_trigger" ? ["condition", "triggers"] : ["condition"]);
+        break;
+    }
 
+    if (id !== "approve") {
+      const gateBar = add("gate", null, gate.mode !== "off");
+      if (gate.mode === "off") gateBar.textContent = "Проверка результата";
+      else renderGateRetries(disclosure(gateBar, "gate", "Проверка результата"), gate, update);
+    }
+    stages.append(...phaseGateReviewerBars(id, update, enabled));
+    if (id === "approve") {
+      add("human", settings.condition === "always" ? "Решение человека" : "Решение при эскалации");
+    } else {
+      const human = add("human", null, usesHumanReview(gate));
+      renderGateHumanCheckbox(human, gate, update);
+      if (id === "architect" && gate.mode === "hybrid") {
+        inputFor(disclosure(human, "human", "Условие решения"), gate, "human_condition",
+          "Когда запрашивать решение", {choices:choices.human_condition}, update);
+      }
+    }
+    if (id === "plan") {
+      const mode = decompositionMode(settings);
+      const body = disclosure(add("decomposition_mode", null, mode !== "existing"), "decomposition_mode", "Декомпозиция");
+      renderDecomposition(body, settings, update);
+      add("decomposition_approval", "Согласование разбиения", mode === "auto", "decomposition_mode");
+    }
+    if (id === "review") settingsStep("clean_runs_required", "Чистые раунды");
+    refreshSteps();
     return stages;
   }
   function drawDiagram(enabledPhases) {
-    const lanes = [...enabledPhases];
-    if (editingEnrich && !draft.phases.enrich.enabled) lanes.unshift(PHASES[0]);
+    const enabledIds = new Set(enabledPhases.map(([id]) => id));
+    const lanes = PHASES.filter(([id]) => enabledIds.has(id) || id === editingPhase);
     if (draft.phases.build.enabled && draft.completion.auto_commit) lanes.push(["commit", "Commit"]);
-    let row = 2; // The first grid row is the shared phase axis.
+    let row = editingPhase ? 3 : 2;
     diagram.style.setProperty("--lane-count", Math.max(1, lanes.length));
-    diagram.classList.toggle("editing-enrich", editingEnrich);
+    diagram.classList.toggle("editing-phase", Boolean(editingPhase));
     route.replaceChildren(...lanes.map(([id, title], index) => {
       const lane = el("li", null, "workflow-lane");
       lane.dataset.lane = id;
       lane.style.setProperty("--column", index + 1);
-      const inlineEditor = id === "enrich" && editingEnrich;
-      const heading = el("h4", title);
-      if (!readOnly && id === "enrich" && !inlineEditor) heading.append(enrichEditButton());
+      const inlineEditor = id === editingPhase;
+      const heading = el("h4", inlineEditor ? null : title);
+      if (!readOnly && id !== "commit" && !inlineEditor) heading.append(phaseEditButton(id, title));
       lane.append(heading);
-      if (inlineEditor) lane.dataset.active = String(draft.phases.enrich.enabled);
-      if (id === "review" && draft.phases.review.settings.trigger !== "immediate") {
+      if (inlineEditor) {
+        lane.dataset.editing = "";
+        lane.dataset.active = String(enabledIds.has(id));
+        heading.append(el("span", title, "timeline-phase-title"));
+      }
+      if (id === "review" && !inlineEditor && draft.phases.review.settings.trigger !== "immediate") {
         heading.append(el("small", choices.trigger[draft.phases.review.settings.trigger]));
       }
-      const steps = inlineEditor ? enrichEditor(lane, heading) : el("ol", null, "workflow-steps");
+      const steps = inlineEditor ? phaseEditor(lane, heading, id, title, lane.dataset.active === "true") : el("ol", null, "workflow-steps");
       steps.setAttribute("aria-label", "Этапы " + title);
-      if (inlineEditor) row++;
       const bars = inlineEditor ? [...steps.children] : timelineSteps(id, draft);
       for (const [i, bar] of bars.entries()) {
         bar.style.setProperty("--row", row++);
@@ -785,7 +933,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     omitted.hidden = !skipped.length;
     omitted.replaceChildren(el("span", "Вне маршрута"), ...skipped.map(([id, title]) => {
       const label = el("span", title);
-      if (!readOnly && id === "enrich") label.append(enrichEditButton());
+      if (!readOnly) label.append(phaseEditButton(id, title));
       return label;
     }));
     queueLinks();
@@ -1022,55 +1170,60 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     if (rebuild) drawMap();
     else drawDiagram(effectivePhases());
   }
+  function renderSetting(parent, id, key, update) {
+    const object = draft.phases[id].settings, value = object[key];
+    const onChange = ok => update(ok, ["roles", "adversarial", "condition", "briefing"].includes(key));
+    if (Array.isArray(value)) {
+      listField(parent, object, key, labels[key] ?? key, lists[key], onChange);
+    } else if (key === "thresholds") {
+      const box = group(labels[key]);
+      box.append(el("small", "Пустое поле отключает порог.", "graph-note"));
+      for (const k of Object.keys(value)) {
+        const input = el("input");
+        input.type = "number"; input.step = "any"; input.min = "0";
+        input.value = value[k] ?? "";
+        if (k === "duplication") input.max = "100";
+        input.addEventListener("input", () => {
+          if (input.validity.valid) value[k] = input.value === "" ? null : input.valueAsNumber;
+          update(input.validity.valid);
+        });
+        field(box, labels[k] ?? k, input);
+      }
+      parent.append(box);
+    } else {
+      const input = inputFor(parent, object, key, labels[key] ?? key, {choices: choices[key]}, onChange);
+      if (id === "enrich" && ["depth", "respondent"].includes(key)) input.disabled = !object.briefing;
+      if (key === "language") input.required = true;
+      if (typeof value === "number") {
+        input.min = key === "clean_runs_required" ? "1" : "0";
+        input.step = "1";
+      }
+    }
+  }
+  function renderDecomposition(parent, settings, update) {
+    const mode = decompositionMode(settings);
+    const select = el("select");
+    for (const [key, label] of Object.entries(choices.decomposition_mode)) select.append(option(key, label));
+    select.value = mode;
+    select.onchange = () => {
+      settings.decomposition_mode = select.value;
+      settings.auto_slice = select.value === "auto";
+      update(true, true);
+    };
+    field(parent, labels.decomposition_mode, select);
+    if (mode === "manual" && onEditHierarchy && !readOnly) {
+      parent.append(button("Открыть Epic и Story", onEditHierarchy));
+    }
+  }
   function renderSettings(parent, id, compact, update) {
     const phase = draft.phases[id], object = phase.settings;
     for (const [key, value] of Object.entries(object)) {
       if (key === "auto_slice" || key === "decomposition_mode") continue;
       if (key === "triggers" && object.condition !== "any_trigger") continue;
       if (compact && (Array.isArray(value) || typeof value === "boolean")) continue;
-      const onChange = ok => update(ok, ["roles","adversarial","condition","briefing"].includes(key));
-      if (Array.isArray(value)) {
-        listField(parent, object, key, labels[key] ?? key, lists[key], onChange);
-      } else if (key === "thresholds") {
-        const box = group(labels[key]);
-        box.append(el("small", "Пустое поле отключает порог.", "graph-note"));
-        for (const k of Object.keys(value)) {
-          const input = el("input");
-          input.type = "number"; input.step = "any"; input.min = "0";
-          input.value = value[k] ?? "";
-          if (k === "duplication") input.max = "100";
-          input.addEventListener("input", () => {
-            if (input.validity.valid) value[k] = input.value === "" ? null : input.valueAsNumber;
-            update(input.validity.valid);
-          });
-          field(box, labels[k] ?? k, input);
-        }
-        parent.append(box);
-      } else {
-        const input = inputFor(parent, object, key, labels[key] ?? key, {choices: choices[key]}, onChange);
-        if (id === "enrich" && ["depth", "respondent"].includes(key)) input.disabled = !object.briefing;
-        if (key === "language") input.required = true;
-        if (typeof value === "number") {
-          input.min = key === "clean_runs_required" ? "1" : "0";
-          input.step = "1";
-        }
-      }
+      renderSetting(parent, id, key, update);
     }
-    if (id === "plan") {
-      const mode = decompositionMode(object);
-      const select = el("select");
-      for (const [key, label] of Object.entries(choices.decomposition_mode)) select.append(option(key, label));
-      select.value = mode;
-      select.onchange = () => {
-        object.decomposition_mode = select.value;
-        object.auto_slice = select.value === "auto";
-        update(true, true);
-      };
-      field(parent, labels.decomposition_mode, select);
-      if (mode === "manual" && onEditHierarchy && !readOnly) {
-        parent.append(button("Открыть Epic и Story", onEditHierarchy));
-      }
-    }
+    if (id === "plan") renderDecomposition(parent, object, update);
     if (id === "review") {
       const participants = [...object.roles];
       if (object.adversarial) participants.push("adversarial");
@@ -1146,7 +1299,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         hint.textContent = "Пустая версия не сохраняется. При выходе из поля восстановится последняя сохранённая инструкция.";
       }
       syncPrompts(phase, input);
-      schedule(Boolean(input.closest(".editing-enrich")));
+      schedule(Boolean(input.closest(".editing-phase")));
     });
     input.addEventListener("blur", () => {
       if (!input.value.trim()) input.value = snapshotPrompts?.[phase]?.[role]?.text ?? "";
@@ -1202,70 +1355,60 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       }
     } else renderGate(fields, selected, false, update);
   }
-  function updateEnrichGate(gate, reviewers, human, update) {
+  function updateGateParticipants(gate, reviewers, human, update) {
     gate.reviewers = reviewers;
     if (human) gate.mode = reviewers.length ? "hybrid" : "human";
     else gate.mode = reviewers.length ? "agent" : "off";
     update(true, true);
   }
-  function renderEnrichHumanCheckbox(parent, update) {
-    const gate = draft.phases.enrich.gate;
-    const checkbox = el("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = usesHumanReview(gate);
-    checkbox.addEventListener("change", () => {
-      updateEnrichGate(gate, usesReviewers(gate) ? gate.reviewers : [], checkbox.checked, update);
+  function renderGateHumanCheckbox(parent, gate, update) {
+    checkboxField(parent, "Решение человека", usesHumanReview(gate), checked => {
+      updateGateParticipants(gate, usesReviewers(gate) ? gate.reviewers : [], checked, update);
     });
-    field(parent, "Решение человека", checkbox);
   }
-  function enrichReviewerBars(update, onTimeline = false) {
-    const phase = draft.phases.enrich, gate = phase.gate;
-    for (const role of [...Object.keys(lists.reviewers), ...gate.reviewers, ...Object.keys(gate.reviewer_models ?? {})]) {
-      enrichReviewerRoles.add(role);
-    }
+  function phaseGateReviewerBars(id, update, enabled = null) {
+    const phase = draft.phases[id], gate = phase.gate;
+    const onTimeline = enabled !== null;
+    if (!phaseReviewerRoles.has(id)) phaseReviewerRoles.set(id, new Set(gate.reviewers));
+    const reviewerRoles = phaseReviewerRoles.get(id);
+    for (const role of [...Object.keys(lists.reviewers), ...gate.reviewers, ...Object.keys(gate.reviewer_models ?? {})]) reviewerRoles.add(role);
     const fallback = gate.model ? "По умолчанию · " + (activeCatalog[gate.model] || gate.model) : activeCatalog[""];
-    return [...enrichReviewerRoles].map(role => {
-      const card = el("li", null, onTimeline ? null : "enrich-component");
-      if (onTimeline) {
-        enrichPosition(card, "reviewer:" + role, 15);
-        card.dataset.gateStep = "";
-      }
+    return [...reviewerRoles].map(role => {
+      const card = el("li", null, onTimeline ? null : "timeline-reviewer");
+      if (onTimeline) positionStep(card, "reviewer:" + role, gateIndents.reviewers);
       const name = reviewerName(role);
-      const checkbox = el("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = usesReviewers(gate) && gate.reviewers.includes(role);
-      card.dataset.active = String(phase.enabled && checkbox.checked);
-      field(card, name, checkbox);
+      const stateKey = id + "/" + role;
+      const checked = usesReviewers(gate) && gate.reviewers.includes(role);
+      card.dataset.active = String((enabled ?? phase.enabled) && checked);
+      checkboxField(card, name, checked, selected => {
+        const selectedReviewers = usesReviewers(gate) ? gate.reviewers : [];
+        let reviewers;
+        if (selected) {
+          reviewers = [...reviewerRoles].filter(value => value === role || selectedReviewers.includes(value));
+          openReviewerSettings.add(stateKey);
+        } else {
+          reviewers = selectedReviewers.filter(value => value !== role);
+          openReviewerSettings.delete(stateKey);
+        }
+        updateGateParticipants(gate, reviewers, usesHumanReview(gate), update);
+      });
 
-      const details = el("details", null, onTimeline ? "enrich-disclosure" : "phase-prompts");
+      const details = el("details", null, onTimeline ? "timeline-disclosure" : "phase-prompts");
       const summary = el("summary", "Настройки");
       summary.setAttribute("aria-label", "Настройки · " + name);
       details.append(summary);
-      details.hidden = !checkbox.checked;
-      details.open = !details.hidden && openReviewerSettings.has(role);
+      details.hidden = !checked;
+      details.open = checked && openReviewerSettings.has(stateKey);
       details.addEventListener("toggle", () => {
         if (!details.isConnected) return;
-        if (details.open) openReviewerSettings.add(role);
-        else openReviewerSettings.delete(role);
+        if (details.open) openReviewerSettings.add(stateKey);
+        else openReviewerSettings.delete(stateKey);
       });
-      const body = onTimeline ? el("div", null, "enrich-settings") : details;
+      const body = onTimeline ? el("div", null, "timeline-settings") : details;
       if (onTimeline) details.append(body);
       reviewerModel(body, gate, role, update, fallback);
-      promptField(body, "enrich", "reviewer:" + role);
+      promptField(body, id, "reviewer:" + role);
       card.append(details);
-
-      checkbox.addEventListener("change", () => {
-        const selectedReviewers = usesReviewers(gate) ? gate.reviewers : [];
-        let reviewers;
-        if (checkbox.checked) {
-          reviewers = [...enrichReviewerRoles].filter(value => value === role || selectedReviewers.includes(value));
-          openReviewerSettings.add(role);
-        } else {
-          reviewers = selectedReviewers.filter(value => value !== role);
-          openReviewerSettings.delete(role);
-        }
-        updateEnrichGate(gate, reviewers, usesHumanReview(gate), update);
-      });
       return card;
     });
   }
@@ -1284,11 +1427,11 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     if (id === "enrich") {
       if (gate.mode !== "off") renderGateRetries(fields, gate, update);
       if (!compact) {
-        const blocks = el("ul", null, "enrich-reviewers");
+        const blocks = el("ul", null, "timeline-reviewers");
         blocks.setAttribute("aria-label", "Ревьюеры");
-        blocks.append(...enrichReviewerBars(update));
+        blocks.append(...phaseGateReviewerBars(id, update));
         fields.append(blocks);
-        renderEnrichHumanCheckbox(fields, update);
+        renderGateHumanCheckbox(fields, gate, update);
       }
       return;
     }
@@ -1355,7 +1498,8 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   function applyConfig(value, source) {
     if (!value?.phases || !PHASES.every(([id]) => value.phases[id])) throw Error("Получен неполный граф");
     draft = workflowDraft(value);
-    enrichReviewerRoles = new Set(draft.phases.enrich.gate.reviewers);
+    phaseReviewerRoles.clear();
+    timelineSelections.clear();
     activeSource = source ?? "p/" + draft.preset_name;
     syncQuick();
     proposal = null;

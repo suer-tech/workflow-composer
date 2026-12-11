@@ -115,9 +115,9 @@ def test_enrich_editor_changes_components_and_saves_on_close(graph_browser):
     positions = {step.get_attribute("data-step"): step.bounding_box()["x"] for step in steps.all()}
     headings = diagram.locator(".workflow-lane > h4")
     columns = [heading.bounding_box()["x"] for heading in headings.all()]
-    expect(diagram.get_by_role("button")).to_have_count(1)
+    expect(diagram.locator("[data-edit-phase]")).to_have_count(8)
     open_editor.click()
-    general = lane.locator(".enrich-general")
+    general = lane.locator(".timeline-general")
     model = general.get_by_role("combobox", name="Модель исполнителя")
     expect(model.locator("option:checked")).to_have_text("Модель окружения")
     for label in ("Общие настройки фазы", "Модель исполнителя", "Фаза включена"):
@@ -157,7 +157,7 @@ def test_enrich_editor_changes_components_and_saves_on_close(graph_browser):
     lane.get_by_text("Обогащение контекста", exact=True).click()
     lane.get_by_label("Режим обогащения").select_option("human_edit")
     lane.get_by_label("Модель исполнителя").select_option("fixture-executor")
-    gate = lane.locator(".enrich-gate")
+    gate = lane.locator('[data-step="gate"]')
     reviewers = lane.locator("[data-step^='reviewer:']")
     expect(reviewers).to_have_count(5)
     expect(reviewers.first.get_by_role("checkbox")).to_be_enabled()
@@ -228,7 +228,7 @@ def test_enrich_editor_changes_components_and_saves_on_close(graph_browser):
     page.route("**/config", lambda route: route.fulfill(status=503, content_type="application/json",
                                                          body='{"error":"offline"}'))
     close_editor.click()
-    expect(lane.locator(".enrich-save-error")).not_to_be_empty()
+    expect(lane.locator(".timeline-save-error")).not_to_be_empty()
     page.unroute("**/config")
     close_editor.click()
     expect(open_editor).to_be_visible()
@@ -261,6 +261,89 @@ def test_enrich_gate_checkboxes_save_all_modes(graph_browser):
         expect(open_editor).to_be_visible()
         saved = app.settings.get_workflow(tid)["phases"]["enrich"]["gate"]
         assert (saved["mode"], saved["reviewers"]) == (expected_mode, reviewers)
+
+
+def test_timeline_editors_save_phase_specific_settings(graph_browser):
+    from playwright.sync_api import expect
+    page, app, pid, tid = graph_browser
+    diagram = page.get_by_role("region", name="Схема воркфлоу")
+
+    def open_editor(phase, title):
+        diagram.get_by_role("button", name=f"Настроить {title} на карте").click()
+        lane = diagram.locator(f'[data-lane="{phase}"][data-editing]')
+        expect(diagram.locator("[data-editing]")).to_have_count(1)
+        expect(lane.get_by_role("switch", name=f"Фаза {title}")).to_be_visible()
+        return lane
+
+    def expand(lane, step):
+        block = lane.locator(f'[data-step="{step}"]')
+        block.locator("summary").click()
+        return block
+
+    architect = open_editor("architect", "Architect")
+    architect.get_by_role("checkbox", name="Построение диаграммы Mermaid").check()
+    architect.get_by_role("checkbox", name="Security", exact=True).check()
+    architect.get_by_role("checkbox", name="Решение человека", exact=True).check()
+    expand(architect, "human").get_by_label("Когда запрашивать решение").select_option("on_findings")
+    architect.locator('[data-step="reviewer:security"]').get_by_label("Модель · Security").select_option("fixture-judge")
+
+    plan = open_editor("plan", "Plan")
+    expand(plan, "engine").get_by_label("Движок SDD").select_option("openspec")
+    expand(plan, "decomposition_mode").get_by_label("Декомпозиция", exact=True).select_option("auto")
+
+    test_first = open_editor("test_first", "Test-First")
+    phase_switch = test_first.get_by_role("switch")
+    if phase_switch.get_attribute("aria-checked") == "false":
+        phase_switch.click()
+    expect(phase_switch).to_be_checked()
+    test_first.get_by_role("checkbox", name="Карта ветвлений").check()
+
+    build = open_editor("build", "Build")
+    implementation = expand(build, "implementation")
+    implementation.get_by_role("checkbox", name="Доступ к браузеру").check()
+    implementation.get_by_label("Лимит исправлений Build").fill("5")
+
+    verify = open_editor("verify", "Verify")
+    verify.get_by_role("checkbox", name="Мутационные тесты").check()
+    expand(verify, "language").get_by_label("Язык команд проекта").fill("python")
+    verify.get_by_text("Промпт", exact=True).click()
+    verify.get_by_label("Промпт исполнителя").fill("Проверь результаты тестов.")
+
+    review = open_editor("review", "Review")
+    participants = review.locator('[data-step="role:security"]')
+    participants.get_by_role("checkbox", name="Security").check()
+    participants.get_by_label("Модель · Security").select_option("fixture-executor")
+    expand(review, "thresholds").get_by_label("Дублирование, %").fill("11")
+    expand(review, "clean_runs_required").get_by_label("Чистых раундов подряд").fill("3")
+
+    approve = open_editor("approve", "Approve")
+    condition = expand(approve, "condition")
+    condition.get_by_label("Участие человека").select_option("any_trigger")
+    condition.get_by_role("checkbox", name="Подтверждена находка Security").check()
+    approve.get_by_role("checkbox", name="Security", exact=True).check()
+    expect(approve.get_by_role("checkbox", name="Решение человека")).to_have_count(0)
+    approve.get_by_role("button", name="Сохранить и закрыть настройки Approve").click()
+    expect(diagram.locator("[data-editing]")).to_have_count(0)
+
+    saved = app.settings.get_workflow(tid)["phases"]
+    assert saved["architect"]["settings"]["mermaid"]
+    gate = saved["architect"]["gate"]
+    assert (gate["mode"], gate["human_condition"], gate["reviewers"]) == ("hybrid", "on_findings", ["security"])
+    assert gate["reviewer_models"]["security"] == "fixture-judge"
+    assert saved["plan"]["settings"]["engine"] == "openspec"
+    assert saved["plan"]["settings"]["decomposition_mode"] == "auto"
+    assert saved["test_first"]["enabled"] and saved["test_first"]["settings"]["cfg"]
+    assert saved["build"]["settings"]["browser_tool"] and saved["build"]["settings"]["max_corrections"] == 5
+    assert "mutation" in saved["verify"]["settings"]["checks"]
+    assert saved["verify"]["settings"]["language"] == "python"
+    assert app.settings.prompt_snapshot(pid)["verify"]["executor"]["text"] == "Проверь результаты тестов."
+    assert "security" in saved["review"]["settings"]["roles"]
+    assert saved["review"]["settings"]["thresholds"]["duplication"] == 11
+    assert saved["review"]["settings"]["clean_runs_required"] == 3
+    assert saved["review"]["gate"]["reviewer_models"]["security"] == "fixture-executor"
+    assert saved["approve"]["settings"]["condition"] == "any_trigger"
+    assert "security" in saved["approve"]["settings"]["triggers"]
+    assert "security" in saved["approve"]["gate"]["reviewers"]
 
 
 def test_timeline_review_return_paths_follow_limits(graph_browser):
@@ -656,7 +739,7 @@ def test_run_map_marks_completed_stories_and_invalidates_on_rework(graph_browser
     }""", factory_preset("fast"))
     assert result == ["on", "past", "running", "on", 0, "on", "past"]
     run_map = page.locator("#run-map")
-    expect(run_map.locator(".enrich-edit-button")).to_have_count(0)
+    expect(run_map.locator(".timeline-edit-button")).to_have_count(0)
     expect(run_map.locator(".phase-option:enabled, .gate:enabled, select.model-badge")).to_have_count(0)
 
 def test_per_reviewer_prompts_survive_tab_switch_and_reload(graph_browser):
