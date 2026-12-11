@@ -51,14 +51,26 @@
   font: 11px/1.5 var(--font-mono);
   color: var(--muted-foreground);
 }
-.graph-map > .graph-note { margin: 0; padding: 8px 14px; border-top: 1px solid var(--border); }
+.timeline-column > .graph-note { margin: 0; padding: 8px 14px; border-top: 1px solid var(--border); }
 .graph-map { container-type: inline-size; }
+.phase-workspace { display: grid; --panel-height: clamp(16rem, 65dvh, 52rem); }
+.timeline-column, .phase-settings-panel { min-width: 0; }
+.graph-map .pipeline-viewport {
+  max-height: var(--panel-height);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.phase-settings-panel { border-top: 1px solid var(--border); }
+@container (min-width: 791px) {
+  .phase-workspace { grid-template-columns: minmax(0, 1fr) clamp(272px, 30%, 380px); }
+  .phase-settings-panel { border-top: 0; border-left: 1px solid var(--border); }
+  .timeline-viewport { max-height: var(--panel-height); overflow: auto; scrollbar-gutter: stable; }
+  .workflow-diagram { min-width: calc(var(--lane-count, 1) * 108px + 28px); }
+}
 .workflow-diagram {
   position: relative;
   padding: 18px 14px;
   background-color: var(--surface-deep);
-  background-image: radial-gradient(var(--border) .8px, transparent .8px);
-  background-size: 12px 12px;
 }
 .workflow-returns { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .workflow-returns > path { fill: none; stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: 4 3; }
@@ -114,10 +126,65 @@
   font: 500 12px/1.35 var(--font-sans);
   overflow-wrap: anywhere;
 }
+.enrich-edit-button {
+  display: inline-flex; align-items: center; vertical-align: middle;
+  margin-left: 5px; padding: 3px; color: var(--muted-foreground);
+}
+.enrich-edit-button[aria-expanded=true] { border-color: var(--info); color: var(--info); }
+.enrich-edit-button .ui-icon { width: 14px; height: 14px; }
+.editing-enrich [data-lane=enrich] > h4 { display: flex; align-items: center; gap: 3px; }
+.editing-enrich [data-lane=enrich] > h4 .enrich-edit-button { margin-inline-start: auto; }
+.enrich-phase-switch {
+  display: inline-flex; align-items: center; flex: none;
+  width: 24px; height: 14px; padding: 2px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface-deep); color: var(--muted-foreground);
+}
+.enrich-phase-switch::before {
+  width: 8px; height: 8px; border-radius: 50%; background: currentColor; content: "";
+}
+.enrich-phase-switch[aria-checked=true] {
+  justify-content: flex-end; color: var(--info); border-color: var(--info);
+}
+.enrich-general { grid-column: var(--column); grid-row: 2; min-width: 0; margin: 0 0 6px 4px; padding-inline: 4px; }
+.enrich-general > .graph-field { max-width: 16rem; margin: 0 0 4px; }
+.enrich-general > .graph-field select { padding: 4px; font: 11px/1.35 var(--font-sans); }
+.enrich-general .enrich-settings { max-width: 24rem; }
+.enrich-disclosure > summary { cursor: pointer; }
+.editing-enrich .workflow-steps > li > .graph-field { margin: 0; font: inherit; gap: 5px; }
+.editing-enrich .workflow-steps > li > .graph-field input { flex-shrink: 0; }
+.editing-enrich .workflow-steps > li > .graph-field + details { margin-top: 4px; }
+.enrich-settings .graph-field { margin: 4px 0; gap: 3px; font-size: 12px; }
+.enrich-settings :is(select,input:not([type=checkbox])) { padding: 4px 6px; min-width: 0; }
+@container (min-width: 791px) {
+  :is(.workflow-steps, .enrich-general) .enrich-settings {
+    box-sizing: border-box;
+    width: max(100%, 13rem);
+    padding: 4px 6px;
+    margin-top: 4px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--card);
+  }
+}
+.editing-enrich [data-lane=enrich][data-active=false] > h4 { color: var(--muted-foreground); }
+.editing-enrich [data-lane=enrich][data-active=false] > h4::after { background: var(--border); }
+.enrich-reviewers { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.enrich-component {
+  min-width: 0; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--lane-color) 45%, var(--border));
+  border-left: 3px solid var(--lane-color); border-radius: 3px;
+  background: color-mix(in srgb, var(--lane-color) 20%, var(--card)); overflow-wrap: anywhere;
+}
+.enrich-reviewers { --lane-color: var(--primary); }
+.enrich-reviewers .enrich-component > .graph-field { margin: 0; }
+.enrich-reviewers .phase-prompts { margin-top: 6px; }
+:is(.enrich-component, .editing-enrich .workflow-steps > li)[data-active=false] {
+  background: var(--card); color: var(--muted-foreground); border-color: var(--border);
+}
+.enrich-save-error { display: block; }
 .workflow-omitted:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 12px 0 0; }
 .workflow-omitted span + span { padding: 0 5px; background: var(--card); border: 1px dashed var(--border); border-radius: 2px; }
 .workflow-diagram > p:first-of-type { margin: 0; }
-.phase-settings-heading { border-top: 1px solid var(--border); }
 @container (max-width: 790px) {
   .workflow-route:not([hidden]) { display: block; background: none; }
   .workflow-lane { display: block; border-left: 1px solid var(--border); }
@@ -125,7 +192,7 @@
   .workflow-steps { display: grid; gap: 3px; }
   .workflow-steps > li { grid-area: auto; }
 }
-.graph-map .pipeline-viewport { padding: 8px 12px 10px; overflow: auto; }
+.graph-map .pipeline-viewport { padding: 8px 12px 10px; scrollbar-gutter: stable; }
 .graph-map-tools { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: 8px; }
 .graph-map-tools button { padding: 3px 6px; font: 10px/1.2 var(--font-mono); }
 .graph-map .pipeline-content { position: relative; display: grid; min-width: 0; gap: 10px; padding-inline-end: 8px; }
@@ -148,7 +215,6 @@
   margin: 0;
   padding: 0;
 }
-.graph-map .context-tier { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .graph-map .graph-context-row { min-width: 0; }
 .graph-map .fanout-info {
   display: flex;
@@ -162,12 +228,10 @@
 .graph-map .flow-icon { color: var(--success); font: 20px/1 var(--font-mono); }
 .graph-map .fanout-info strong { font: 600 14px/1.35 var(--font-sans); }
 .graph-map .fanout-info small { color: var(--muted-foreground); font: 10px/1.45 var(--font-mono); }
-.graph-map .execution-tier { grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(65px, .43fr); }
 .graph-map .graph-context-row + .tier-label { margin-top: 3px; border-top: 1px dashed var(--border); padding-top: 6px; }
 .graph-map :is(.context-tier,.execution-tier) > li { position: relative; display: flex; flex-direction: column; align-self: center; width: 100%; min-width: 0; }
 .graph-editor .graph-node {
   display: flex;
-  height: var(--phase-height, 252px);
   flex-direction: column;
   align-items: stretch;
   gap: 0;
@@ -228,9 +292,7 @@
 .graph-editor .square-switch:hover:enabled { border-color: var(--primary); }
 .graph-editor .phase-steps {
   display: grid;
-  flex: 1;
   min-height: 0;
-  overflow: auto;
   gap: 3px 6px;
   align-content: start;
   justify-items: stretch;
@@ -331,7 +393,6 @@
 .graph-map li.graph-merge { align-self: center; }
 .graph-delivery {
   display: grid; place-items: center; align-content: center; gap: 5px; padding: 10px 4px;
-  height: var(--phase-height, 252px);
   border: 1px solid var(--border); border-radius: 2px; color: var(--success);
   background: var(--surface-deep); font: 11px/1.3 var(--font-mono);
 }
@@ -342,15 +403,10 @@
 .graph-map .graph-bypass { padding: 3px 6px; border-inline-start: 1px dashed var(--success); }
 .graph-editor .graph-node:is([data-phase=verify],[data-phase=review],[data-phase=enrich]) .phase-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .graph-editor .phase-steps > :is(small,.phase-name) { grid-column: 1 / -1; }
-@container (max-width: 1000px) {
-  .graph-map .execution-tier { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
 @container (max-width: 640px) {
-  .graph-map .context-tier, .graph-map .execution-tier { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .graph-editor .phase-top { gap: 4px; padding-inline: 5px; }
 }
 @container (max-width: 390px) {
-  .graph-map .context-tier, .graph-map .execution-tier { grid-template-columns: minmax(0, 1fr); }
   .graph-editor .phase-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .graph-editor .phase-name { grid-column: 1 / -1; }
 }

@@ -48,6 +48,19 @@ class ContentTests(unittest.TestCase):
         self.assertIn("Which duplicate wins?\n\nfirst", ctx.files["context_pack.md"])
         self.assertIn("unsure", ctx.prompts[1])
 
+    def test_disabled_interview_keeps_glossary_and_research(self):
+        metadata = self.root / ".wf-composer"
+        metadata.mkdir()
+        (metadata / "glossary.md").write_text("Order = sale")
+        ctx = Context(self.root, "enrich", {"briefing": False, "respondent": "ai_panel",
+                      "code_research": True, "use_glossary": True}, ["Researched context"])
+        self.assertEqual(execute_content(ctx, "enrich"), "Researched context")
+        self.assertEqual(len(ctx.prompts), 1)
+        self.assertIn("Code Researcher", ctx.prompts[0])
+        self.assertIn("Order = sale", ctx.prompts[0])
+        self.assertIn(ctx.task["prompt"], ctx.prompts[0])
+        self.assertEqual(ctx.requests, [])
+
     def test_invalid_finite_interview_lengths_rejected_before_answers(self):
         for depth, count in (("short", 0), ("short", 4), ("medium", 4), ("medium", 8)):
             with self.subTest(depth=depth, count=count):

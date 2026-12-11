@@ -163,9 +163,10 @@ def _enrich(ctx, settings):
         glossary = _file(root, root / ".wf-composer/glossary.md")
         if glossary:
             task += "\n\n## Project glossary\n" + glossary
-    brief = _brief(ctx, settings, task)
-    ctx.artifact("brief.md", brief)
-    context = brief
+    context = task
+    if settings.get("briefing", True):
+        context = _brief(ctx, settings, task)
+        ctx.artifact("brief.md", context)
     rules = architecture_rules(ctx) if settings.get("use_kb") else ""
     if rules:
         context += "\n\n## Project architectural rules\n" + rules

@@ -1,3 +1,5 @@
+import {icon} from "./shell.js";
+
 const PHASES = [
   ["enrich", "Enrich", "Бриф и контекст"], ["architect", "Architect", "Системный дизайн"],
   ["plan", "Plan", "Планирование"], ["test_first", "Test-First", "Тесты до кода"],
@@ -9,6 +11,11 @@ const APPROVE_GATES = {off: "Без заключений агентов", agent:
 const dependants = new Set(["verify", "review", "approve"]);
 const clone = value => structuredClone(value);
 const idPath = value => encodeURIComponent(value);
+function workflowDraft(config) {
+  const draft = clone(config);
+  draft.phases.enrich.settings.briefing ??= true;
+  return draft;
+}
 
 function el(tag, content, className) {
   const node = document.createElement(tag);
@@ -32,12 +39,15 @@ function option(value, title) {
   node.value = value;
   return node;
 }
-function field(parent, title, input) {
+function field(parent, title, input, hideCaption = false) {
   const label = el("label", null, "graph-field");
   input.setAttribute("aria-label", title);
-  const caption = el("span", title);
-  if (input.type === "checkbox") label.append(input, caption);
-  else label.append(caption, input);
+  if (hideCaption) label.append(input);
+  else {
+    const caption = el("span", title);
+    if (input.type === "checkbox") label.append(input, caption);
+    else label.append(caption, input);
+  }
   parent.append(label);
 }
 function inputFor(parent, object, key, title, options, changed) {
@@ -72,11 +82,11 @@ function inputFor(parent, object, key, title, options, changed) {
     object[key] = input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value || (options?.nullable ? null : "");
     changed(true);
   });
-  field(parent, title, input);
+  field(parent, title, input, options?.hideCaption);
   return input;
 }
 const labels = {
-  depth: "Глубина брифинга", respondent: "Кто отвечает", code_research: "Исследовать код проекта",
+  briefing: "Брифинг", depth: "Глубина брифинга", respondent: "Кто отвечает", code_research: "Исследовать код проекта",
   use_glossary: "Сверяться с глоссарием", use_kb: "Использовать базу знаний",
   enrichment: "Обогащение контекста", mermaid: "Создавать диаграммы Mermaid",
   engine: "Движок SDD", decomposition_mode: "Декомпозиция",
@@ -109,7 +119,7 @@ const lists = {
 const presetNames = {fast: "Лёгкий · Fast Track", standard: "Средний · Standard SDD", deep: "Сложный · Deep Engineering"};
 const decompositionMode = settings => settings.decomposition_mode ?? (settings.auto_slice ? "auto" : "existing");
 const cardOptions = {
-  enrich: [["code_research", "Исследование кода"], ["use_glossary", "Глоссарий"], ["use_kb", "База знаний"]],
+  enrich: [["code_research", "Исследование кода"], ["briefing", "Брифинг"], ["use_glossary", "Глоссарий"], ["use_kb", "База знаний"]],
   architect: [["mermaid", "Диаграммы Mermaid"], ["use_kb", "База знаний"]],
   test_first: [["cfg", "Карта ветвлений"]],
   build: [["browser_tool", "Доступ к браузеру"]],
@@ -120,6 +130,19 @@ const shortStepLabels = {
   adversarial:"Adversarial", "roles-test_completeness":"Полнота тестов", "roles-architecture_compliance":"Архитектура",
   "checks-mutation":"Мутации", "checks-complexity":"Сложность", post_code:"Пост-тесты",
 };
+const enrichComponents = [
+  ["use_glossary", "Глоссарий", 0], ["briefing", "Брифинг", 3],
+  ["use_kb", "База знаний", 6], ["code_research", "Исследование кода", 9],
+  ["enrichment", "Обогащение контекста", 12],
+];
+const usesReviewers = gate => ["agent", "hybrid"].includes(gate.mode);
+const usesHumanReview = gate => ["human", "hybrid"].includes(gate.mode);
+
+function enrichPosition(bar, key, indent) {
+  bar.dataset.step = key;
+  bar.style.setProperty("--indent", indent + "%");
+  return bar;
+}
 
 function phaseSteps(id, settings) {
   const steps = (cardOptions[id] || []).map(([key, label]) => ({
@@ -168,16 +191,18 @@ function timelineSteps(id, config) {
   const steps = [];
   switch (id) {
     case "enrich":
-      if (settings.use_glossary) steps.push("Глоссарий");
-      steps.push(timelineBar("Брифинг · " + choices.respondent[settings.respondent], choices.depth[settings.depth]));
-      if (settings.use_kb) steps.push("База знаний");
-      if (settings.code_research) steps.push("Исследование кода");
-      if (settings.enrichment === "human_edit") steps.push("Правка контекста");
+      for (const [key, title, indent] of enrichComponents) {
+        if (!settings[key]) continue;
+        const bar = key === "briefing" ?
+          timelineBar(title + " · " + choices.respondent[settings.respondent], choices.depth[settings.depth]) :
+          timelineBar(title, key === "enrichment" ? choices.enrichment[settings.enrichment] : null);
+        steps.push(enrichPosition(bar, key, indent));
+      }
       break;
     case "architect":
       if (settings.use_kb) steps.push("База знаний");
       steps.push("Технический дизайн");
-      if (settings.mermaid) steps.push("Проверка диаграммы Mermaid");
+      if (settings.mermaid) steps.push("Построение диаграммы Mermaid");
       break;
     case "plan":
       steps.push("План · " + (choices.engine[settings.engine] ?? settings.engine));
@@ -221,18 +246,20 @@ function timelineSteps(id, config) {
     return returnBar(caption, limit ? "Отклонено → повтор · лимит " + limit : "Отклонено → решение человека",
       limit ? id : null, "gate");
   }
-  if (["agent", "hybrid"].includes(gate.mode)) {
+  if (usesReviewers(gate)) {
     const action = id === "approve" ? "Заключение" : "Проверка";
     for (const role of gate.reviewers) {
       const name = Object.hasOwn(lists.reviewers, role) ? lists.reviewers[role] : role;
-      steps.push(gateStep(action + " · " + name));
+      const step = gateStep(action + " · " + name);
+      steps.push(id === "enrich" ? enrichPosition(step, "reviewer:" + role, 15) : step);
     }
   }
   if (id === "approve") {
     steps.push(settings.condition === "always" ? "Решение человека" : "Решение при эскалации");
-  } else if (["hybrid", "human"].includes(gate.mode)) {
-    steps.push(gateStep(id === "architect" && gate.mode === "hybrid" && gate.human_condition === "on_findings" ?
-      "Решение при замечаниях" : "Решение человека"));
+  } else if (usesHumanReview(gate)) {
+    const step = gateStep(id === "architect" && gate.mode === "hybrid" && gate.human_condition === "on_findings" ?
+      "Решение при замечаниях" : "Решение человека");
+    steps.push(id === "enrich" ? enrichPosition(step, "human", 18) : step);
   }
   if (id === "plan") {
     const mode = decompositionMode(settings);
@@ -274,13 +301,17 @@ function modelChoices(models) {
 
 export function mountGraph(container, {task, config, api, onSave, projectId, run = null, models = [], preview = false, demo = false,
   storiesPanel = null, inspectorHost = null, presetHost = null, onInspect = null, onEditHierarchy = null}) {
-  let draft = clone(config);
+  let draft = workflowDraft(config);
   let currentRun = run;
   let returned = null;
   const repeated = new Set();
   const passed = new Map();
   const pendingRework = new Map();
   const readOnly = preview || Boolean(run);
+  let editingEnrich = false;
+  let enrichReviewerRoles = new Set(draft.phases.enrich.gate.reviewers);
+  const openReviewerSettings = new Set();
+  const openEnrichSettings = new Set();
   const taskId = typeof task === "string" ? task : task?.id;
   const path = "/tasks/" + idPath(taskId) + "/config";
   const projectPath = "/projects/" + idPath(projectId ?? task?.project_id);
@@ -310,6 +341,9 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   const extra = el("details", null, "graph-extra");
   const tools = el("details", null, "graph-extra");
   const list = el("div", null, "pipeline-viewport");
+  list.tabIndex = 0;
+  list.setAttribute("role", "region");
+  list.setAttribute("aria-label", "Карточки фаз");
   const pipeline = el("div", null, "pipeline-content");
   const svg = name => document.createElementNS("http://www.w3.org/2000/svg", name);
   const links = svg("svg"), defs = svg("defs"), arrow = svg("marker"), tip = svg("path");
@@ -387,7 +421,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     const box = returns.getBoundingClientRect();
     const paths = [];
     for (const source of route.querySelectorAll("[data-return-to]")) {
-      const target = route.querySelector('[data-lane="' + source.dataset.returnTo + '"] .workflow-steps > li');
+      const target = route.querySelector('[data-lane="' + source.dataset.returnTo + '"] .workflow-steps > li:not([data-active=false])');
       if (!target || !box.width) continue;
       const from = source.getBoundingClientRect(), to = target.getBoundingClientRect();
       const kind = source.dataset.returnKind;
@@ -410,20 +444,17 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   const phaseCount = el("span", null, "graph-note");
   const mapTools = el("div", null, "graph-map-tools");
   let zoom = 1;
-  let naturalHeight;
   const resetZoom = button("100%", () => scaleMap(1));
   resetZoom.setAttribute("aria-label", "Сбросить масштаб карты");
   resetZoom.title = "Ctrl/⌘ + колесо — масштаб. Нажмите для возврата к 100%.";
   function scaleMap(next, cursorX = 0, cursorY = 0) {
     if (next === zoom) return;
-    if (zoom === 1) naturalHeight = list.offsetHeight;
     const ratio = next / zoom;
     const anchorX = (list.scrollLeft + cursorX) * ratio - cursorX;
     const anchorY = (list.scrollTop + cursorY) * ratio - cursorY;
     zoom = next;
     pipeline.style.zoom = String(next);
     pipeline.style.width = next === 1 ? "" : Math.round(next * 100) + "%";
-    list.style.maxHeight = next > 1 ? "min(75vh, " + naturalHeight + "px)" : "";
     list.scrollTo(anchorX, anchorY);
     resetZoom.textContent = Math.round(next * 100) + "%";
     queueLinks();
@@ -443,7 +474,16 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   settingsHeading.append(el("h3", readOnly ? "Параметры фаз" : "Настройка фаз"), zoomTools);
   const recentTransition = el("p", null, "graph-note");
   recentTransition.hidden = true;
-  map.append(mapHeading, diagram, settingsHeading, list, storyFlow, recentTransition);
+  const columns = el("div", null, "phase-workspace");
+  const timelineColumn = el("div", null, "timeline-column");
+  const timelineViewport = el("div", null, "timeline-viewport");
+  timelineViewport.append(diagram);
+  timelineColumn.append(mapHeading, timelineViewport, storyFlow, recentTransition);
+  const settingsColumn = el("section", null, "phase-settings-panel");
+  settingsColumn.setAttribute("aria-label", readOnly ? "Параметры фаз" : "Настройка фаз");
+  settingsColumn.append(settingsHeading, list);
+  columns.append(timelineColumn, settingsColumn);
+  map.append(columns);
   layout.append(map);
   if (storiesPanel) layout.append(storiesPanel);
   (inspectorHost || layout).append(inspector);
@@ -461,19 +501,19 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   editor.append(error, layout, settingsBar);
   container.replaceChildren(editor);
 
-  const invalidField = () => list.querySelector(":is(input,textarea):invalid") || inspector.querySelector(":is(input,textarea):invalid");
+  const invalidField = () => map.querySelector(":is(input,select,textarea):invalid") || inspector.querySelector(":is(input,select,textarea):invalid");
   const valid = () => !invalidField();
   function beforeUnload(event) {
     event.preventDefault();
     event.returnValue = "";
   }
-  function schedule() {
+  function schedule(onClose = false) {
     revision++;
     window.addEventListener("beforeunload", beforeUnload);
     error.textContent = "";
-    saveStatus.textContent = "Сохранение…";
+    saveStatus.textContent = onClose ? "Есть изменения" : "Сохранение…";
     clearTimeout(timer);
-    timer = setTimeout(() => flush().catch(() => {}), 280);
+    if (!onClose) timer = setTimeout(() => flush().catch(() => {}), 280);
   }
   async function flush() {
     clearTimeout(timer);
@@ -512,10 +552,11 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     } finally { saving = null; }
   }
 
-  function selectPhase(id, inspect = true) {
+  function selectPhase(id, inspect = true, section = tab) {
     if (!PHASES.some(([key]) => key === id)) return;
     if (!valid()) { invalidField()?.reportValidity(); return; }
     selected = id;
+    tab = section;
     drawMap();
     drawInspector();
     if (!inspect) return;
@@ -574,45 +615,189 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   function effectivePhases() {
     return PHASES.filter(([id]) => draft.phases[id].enabled && (!dependants.has(id) || draft.phases.build.enabled));
   }
+  async function toggleEnrichEditor() {
+    if (readOnly) return;
+    const invalid = invalidField();
+    if (invalid) {
+      if (diagram.contains(invalid) && invalid.closest("details")) invalid.closest("details").open = true;
+      invalid.reportValidity();
+      return;
+    }
+    const opening = !editingEnrich;
+    if (!opening) {
+      try { await flush(); } catch (e) {
+        const notice = diagram.querySelector(".enrich-save-error");
+        if (notice) notice.textContent = e.message;
+        return;
+      }
+      if (!valid()) { invalidField()?.reportValidity(); return; }
+    }
+    editingEnrich = opening;
+    drawDiagram(effectivePhases());
+    diagram.querySelector(".enrich-edit-button")?.focus({preventScroll:true});
+  }
+  function enrichEditButton() {
+    const control = button("", toggleEnrichEditor);
+    control.className = "enrich-edit-button";
+    control.title = editingEnrich ? "Сохранить и закрыть настройки Enrich" : "Настроить Enrich на карте";
+    control.setAttribute("aria-label", control.title);
+    control.setAttribute("aria-expanded", String(editingEnrich));
+    control.append(icon(editingEnrich ? "x" : "settings-2"));
+    return control;
+  }
+  function enrichEditor(lane, heading) {
+    const phase = draft.phases.enrich, {settings, gate} = phase;
+    const stages = el("ol", null, "workflow-steps");
+    stages.setAttribute("aria-label", "Этапы Enrich");
+    function disclosure(parent, key, title) {
+      const details = el("details", null, "enrich-disclosure");
+      details.append(el("summary", title));
+      details.open = openEnrichSettings.has(key);
+      details.addEventListener("toggle", () => {
+        if (!details.isConnected) return;
+        if (details.open) openEnrichSettings.add(key);
+        else openEnrichSettings.delete(key);
+      });
+      const body = el("div", null, "enrich-settings");
+      details.append(body);
+      parent.append(details);
+      return body;
+    }
+    function updateReturns() {
+      for (const bar of stages.querySelectorAll("[data-gate-step]")) {
+        if (bar.dataset.active === "true" && gate.max_retries) {
+          bar.dataset.returnTo = "enrich";
+          bar.dataset.returnKind = "gate";
+        } else {
+          delete bar.dataset.returnTo;
+          delete bar.dataset.returnKind;
+        }
+      }
+      queueLinks();
+    }
+    function update(ok = true, structural = false) {
+      markChanged(ok, true);
+      if (!ok) return;
+      updateReturns();
+      const focus = diagram.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
+      drawMap(structural);
+      if (selected === "enrich") drawInspector();
+      if (structural && focus) diagram.querySelector('[aria-label="' + CSS.escape(focus) + '"]')?.focus({preventScroll:true});
+    }
+    const toggle = button("", () => {
+      if (!valid()) { invalidField()?.reportValidity(); return; }
+      phase.enabled = !phase.enabled;
+      update(true, true);
+    });
+    toggle.className = "enrich-phase-switch";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-label", "Фаза Enrich");
+    toggle.setAttribute("aria-checked", String(phase.enabled));
+    heading.append(toggle, enrichEditButton());
+
+    const execution = el("div", null, "enrich-general");
+    inputFor(execution, phase, "model", "Модель исполнителя", {choices:activeCatalog, nullable:true, hideCaption:true}, update);
+    promptField(disclosure(execution, "executor", "Промпт"), "enrich", "executor");
+    const notice = el("span", null, "enrich-save-error");
+    notice.setAttribute("role", "alert");
+    execution.append(notice);
+    lane.append(execution, stages);
+
+    for (const [key, title, indent] of enrichComponents) {
+      const bar = enrichPosition(el("li"), key, indent);
+      bar.dataset.active = String(phase.enabled && Boolean(settings[key]));
+      stages.append(bar);
+      if (key === "enrichment") {
+        const details = disclosure(bar, key, title);
+        inputFor(details, settings, key, "Режим обогащения", {choices:choices.enrichment}, update);
+        continue;
+      }
+      if (key === "briefing") {
+        inputFor(bar, settings, key, title, {}, ok => {
+          if (settings[key]) openEnrichSettings.add(key);
+          else openEnrichSettings.delete(key);
+          update(ok, true);
+        });
+        if (settings[key]) {
+          const details = disclosure(bar, key, "Настройки брифинга");
+          for (const fieldKey of ["depth", "respondent"]) {
+            inputFor(details, settings, fieldKey, labels[fieldKey], {choices:choices[fieldKey]}, update);
+          }
+        }
+      } else {
+        inputFor(bar, settings, key, title, {}, ok => {
+          bar.dataset.active = String(phase.enabled && settings[key]);
+          update(ok);
+        });
+      }
+    }
+
+    const gateBar = enrichPosition(el("li", null, "enrich-gate"), "gate", 13);
+    gateBar.dataset.active = String(phase.enabled && gate.mode !== "off");
+    if (gate.mode === "off") gateBar.textContent = "Проверка результата";
+    else renderGateRetries(disclosure(gateBar, "gate", "Проверка результата"), gate, update);
+    stages.append(gateBar, ...enrichReviewerBars(update, true));
+    const human = enrichPosition(el("li"), "human", 18);
+    human.dataset.active = String(phase.enabled && usesHumanReview(gate));
+    human.dataset.gateStep = "";
+    renderEnrichHumanCheckbox(human, update);
+    stages.append(human);
+    updateReturns();
+
+    return stages;
+  }
   function drawDiagram(enabledPhases) {
     const lanes = [...enabledPhases];
+    if (editingEnrich && !draft.phases.enrich.enabled) lanes.unshift(PHASES[0]);
     if (draft.phases.build.enabled && draft.completion.auto_commit) lanes.push(["commit", "Commit"]);
     let row = 2; // The first grid row is the shared phase axis.
-    route.style.setProperty("--lane-count", lanes.length);
+    diagram.style.setProperty("--lane-count", Math.max(1, lanes.length));
+    diagram.classList.toggle("editing-enrich", editingEnrich);
     route.replaceChildren(...lanes.map(([id, title], index) => {
       const lane = el("li", null, "workflow-lane");
       lane.dataset.lane = id;
       lane.style.setProperty("--column", index + 1);
+      const inlineEditor = id === "enrich" && editingEnrich;
       const heading = el("h4", title);
+      if (!readOnly && id === "enrich" && !inlineEditor) heading.append(enrichEditButton());
+      lane.append(heading);
+      if (inlineEditor) lane.dataset.active = String(draft.phases.enrich.enabled);
       if (id === "review" && draft.phases.review.settings.trigger !== "immediate") {
         heading.append(el("small", choices.trigger[draft.phases.review.settings.trigger]));
       }
-      const steps = el("ol", null, "workflow-steps");
+      const steps = inlineEditor ? enrichEditor(lane, heading) : el("ol", null, "workflow-steps");
       steps.setAttribute("aria-label", "Этапы " + title);
-      const bars = timelineSteps(id, draft);
+      if (inlineEditor) row++;
+      const bars = inlineEditor ? [...steps.children] : timelineSteps(id, draft);
       for (const [i, bar] of bars.entries()) {
         bar.style.setProperty("--row", row++);
-        bar.style.setProperty("--indent", (bars.length > 1 ? 18 * i / (bars.length - 1) : 0) + "%");
-        steps.append(bar);
+        if (!bar.style.getPropertyValue("--indent")) {
+          bar.style.setProperty("--indent", (bars.length > 1 ? 18 * i / (bars.length - 1) : 0) + "%");
+        }
+        if (!inlineEditor) steps.append(bar);
       }
-      lane.append(heading, steps);
+      if (!inlineEditor) lane.append(steps);
       return lane;
     }));
     route.hidden = !lanes.length;
     emptyRoute.hidden = Boolean(lanes.length);
-    const skipped = PHASES.filter(phase => !enabledPhases.includes(phase));
+    const skipped = PHASES.filter(phase => !lanes.includes(phase));
     omitted.hidden = !skipped.length;
-    omitted.replaceChildren(el("span", "Вне маршрута"), ...skipped.map(([, title]) => el("span", title)));
+    omitted.replaceChildren(el("span", "Вне маршрута"), ...skipped.map(([id, title]) => {
+      const label = el("span", title);
+      if (!readOnly && id === "enrich") label.append(enrichEditButton());
+      return label;
+    }));
     queueLinks();
   }
-  function drawMap() {
+  function drawMap(refreshDiagram = true) {
     const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
-    const offsets = [...list.querySelectorAll(".phase-steps")].map(node => node.scrollTop);
+    const scrollTop = list.scrollTop;
     const openPrompts = new Set([...list.querySelectorAll(".phase-prompts[open]")].map(node => node.dataset.phasePrompts));
     contextTier.replaceChildren();
     executionTier.replaceChildren();
     const enabledPhases = effectivePhases();
-    drawDiagram(enabledPhases);
+    if (refreshDiagram) drawDiagram(enabledPhases);
     phaseCount.textContent = "Включено фаз · " + enabledPhases.length + " / " + PHASES.length;
     const buildEnabled = draft.phases.build.enabled;
     flowTitle.textContent = buildEnabled ? (draft.phases.plan.enabled ? "Общий план → Story" : "Задача → Story") : "Build выключен";
@@ -726,7 +911,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
           inputs.disabled = readOnly;
           const participants = new Set(id === "review" ? phase.settings.roles : []);
           if (id === "review" && phase.settings.adversarial) participants.add("adversarial");
-          const judges = ["agent", "hybrid"].includes(phase.gate.mode);
+          const judges = id !== "enrich" && ["agent", "hybrid"].includes(phase.gate.mode);
           if (judges) for (const role of phase.gate.reviewers) participants.add(role);
           promptField(inputs, id, "executor");
           if (judges || id === "review") promptField(inputs, id, "reviewer");
@@ -763,7 +948,8 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         steps.append(el("small", "↩ Возврат в " + returned.to[1], "graph-actual-return"));
       }
       const footer = el("span", null, "phase-bottom");
-      const gateBadge = button(phase.gate.mode.toUpperCase(), () => cycleGate(id));
+      const gateBadge = button(phase.gate.mode.toUpperCase(), () =>
+        id === "enrich" ? selectPhase(id, true, "gate") : cycleGate(id));
       gateBadge.className = "gate gate-" + phase.gate.mode;
       gateBadge.title = (id === "approve" ? APPROVE_GATES : GATES)[phase.gate.mode];
       gateBadge.setAttribute("aria-label", "Гейт " + title + " · " + phase.gate.mode);
@@ -784,7 +970,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     const delivery = el("li", null, "graph-merge");
     delivery.append(deliveryNode());
     executionTier.append(delivery);
-    list.querySelectorAll(".phase-steps").forEach((node, index) => { node.scrollTop = offsets[index] || 0; });
+    list.scrollTop = scrollTop;
     if (focusKey) list.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]')?.focus({preventScroll:true});
     queueLinks();
   }
@@ -821,16 +1007,20 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     }
   }
   container.addEventListener("keydown", handleMapKey);
-  function changed(ok = true, rebuild = true) {
+  function markChanged(ok, onClose = false) {
     if (ok) {
       draft.preset_name = "custom";
       activeSource = "";
       if (quick) quick.value = "";
-      schedule();
-      if (rebuild) drawMap();
-      else drawDiagram(effectivePhases());
+      schedule(onClose);
     }
     else { clearTimeout(timer); saveStatus.textContent = "Нужно исправление"; }
+  }
+  function changed(ok = true, rebuild = true) {
+    markChanged(ok);
+    if (!ok) return;
+    if (rebuild) drawMap();
+    else drawDiagram(effectivePhases());
   }
   function renderSettings(parent, id, compact, update) {
     const phase = draft.phases[id], object = phase.settings;
@@ -838,7 +1028,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       if (key === "auto_slice" || key === "decomposition_mode") continue;
       if (key === "triggers" && object.condition !== "any_trigger") continue;
       if (compact && (Array.isArray(value) || typeof value === "boolean")) continue;
-      const onChange = ok => update(ok, ["roles","adversarial","condition"].includes(key));
+      const onChange = ok => update(ok, ["roles","adversarial","condition","briefing"].includes(key));
       if (Array.isArray(value)) {
         listField(parent, object, key, labels[key] ?? key, lists[key], onChange);
       } else if (key === "thresholds") {
@@ -858,6 +1048,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         parent.append(box);
       } else {
         const input = inputFor(parent, object, key, labels[key] ?? key, {choices: choices[key]}, onChange);
+        if (id === "enrich" && ["depth", "respondent"].includes(key)) input.disabled = !object.briefing;
         if (key === "language") input.required = true;
         if (typeof value === "number") {
           input.min = key === "clean_runs_required" ? "1" : "0";
@@ -890,13 +1081,13 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     if (Object.hasOwn(lists.reviewers, role)) return lists.reviewers[role];
     return role === "adversarial" ? "Adversarial" : role;
   }
-  function reviewerModel(parent, gate, role, update) {
+  function reviewerModel(parent, gate, role, update, fallback = "Наследовать общую модель") {
     gate.reviewer_models ??= {};
     if (role in gate.reviewer_models && !Object.hasOwn(gate.reviewer_models, role)) {
       Object.defineProperty(gate.reviewer_models, role, {value: null, writable: true, enumerable: true});
     }
     inputFor(parent, gate.reviewer_models, role, "Модель · " + reviewerName(role),
-      {choices:{...activeCatalog, "":"Наследовать общую модель"}, nullable:true}, update);
+      {choices:{...activeCatalog, "":fallback}, nullable:true}, update);
   }
   function promptField(parent, phase, role) {
     if (preview) return;
@@ -955,7 +1146,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         hint.textContent = "Пустая версия не сохраняется. При выходе из поля восстановится последняя сохранённая инструкция.";
       }
       syncPrompts(phase, input);
-      schedule();
+      schedule(Boolean(input.closest(".editing-enrich")));
     });
     input.addEventListener("blur", () => {
       if (!input.value.trim()) input.value = snapshotPrompts?.[phase]?.[role]?.text ?? "";
@@ -989,8 +1180,12 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     fields.disabled = readOnly;
     inspector.append(tabs, fields);
     const update = (ok = true, rebuildInspector = false) => {
+      const focus = rebuildInspector && fields.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
       changed(ok);
-      if (ok && rebuildInspector) drawInspector();
+      if (ok && rebuildInspector) {
+        drawInspector();
+        if (focus) inspector.querySelector('[aria-label="' + CSS.escape(focus) + '"]')?.focus({preventScroll:true});
+      }
     };
     if (tab === "phase") {
       inputFor(fields, phase, "enabled", "Фаза включена", {}, changed);
@@ -1007,13 +1202,98 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       }
     } else renderGate(fields, selected, false, update);
   }
-  function renderGate(fields, id, compact, update) {
-    const gate = draft.phases[id].gate;
-    if (!compact) inputFor(fields, gate, "mode", "Режим проверки", {choices:id === "approve" ? APPROVE_GATES : GATES}, () => {
-      if (["agent", "hybrid"].includes(gate.mode) && !gate.reviewers.length) gate.reviewers = ["judge"];
+  function updateEnrichGate(gate, reviewers, human, update) {
+    gate.reviewers = reviewers;
+    if (human) gate.mode = reviewers.length ? "hybrid" : "human";
+    else gate.mode = reviewers.length ? "agent" : "off";
+    update(true, true);
+  }
+  function renderEnrichHumanCheckbox(parent, update) {
+    const gate = draft.phases.enrich.gate;
+    const checkbox = el("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = usesHumanReview(gate);
+    checkbox.addEventListener("change", () => {
+      updateEnrichGate(gate, usesReviewers(gate) ? gate.reviewers : [], checkbox.checked, update);
+    });
+    field(parent, "Решение человека", checkbox);
+  }
+  function enrichReviewerBars(update, onTimeline = false) {
+    const phase = draft.phases.enrich, gate = phase.gate;
+    for (const role of [...Object.keys(lists.reviewers), ...gate.reviewers, ...Object.keys(gate.reviewer_models ?? {})]) {
+      enrichReviewerRoles.add(role);
+    }
+    const fallback = gate.model ? "По умолчанию · " + (activeCatalog[gate.model] || gate.model) : activeCatalog[""];
+    return [...enrichReviewerRoles].map(role => {
+      const card = el("li", null, onTimeline ? null : "enrich-component");
+      if (onTimeline) {
+        enrichPosition(card, "reviewer:" + role, 15);
+        card.dataset.gateStep = "";
+      }
+      const name = reviewerName(role);
+      const checkbox = el("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = usesReviewers(gate) && gate.reviewers.includes(role);
+      card.dataset.active = String(phase.enabled && checkbox.checked);
+      field(card, name, checkbox);
+
+      const details = el("details", null, onTimeline ? "enrich-disclosure" : "phase-prompts");
+      const summary = el("summary", "Настройки");
+      summary.setAttribute("aria-label", "Настройки · " + name);
+      details.append(summary);
+      details.hidden = !checkbox.checked;
+      details.open = !details.hidden && openReviewerSettings.has(role);
+      details.addEventListener("toggle", () => {
+        if (!details.isConnected) return;
+        if (details.open) openReviewerSettings.add(role);
+        else openReviewerSettings.delete(role);
+      });
+      const body = onTimeline ? el("div", null, "enrich-settings") : details;
+      if (onTimeline) details.append(body);
+      reviewerModel(body, gate, role, update, fallback);
+      promptField(body, "enrich", "reviewer:" + role);
+      card.append(details);
+
+      checkbox.addEventListener("change", () => {
+        const selectedReviewers = usesReviewers(gate) ? gate.reviewers : [];
+        let reviewers;
+        if (checkbox.checked) {
+          reviewers = [...enrichReviewerRoles].filter(value => value === role || selectedReviewers.includes(value));
+          openReviewerSettings.add(role);
+        } else {
+          reviewers = selectedReviewers.filter(value => value !== role);
+          openReviewerSettings.delete(role);
+        }
+        updateEnrichGate(gate, reviewers, usesHumanReview(gate), update);
+      });
+      return card;
+    });
+  }
+  function renderGateMode(fields, id, gate, update) {
+    inputFor(fields, gate, "mode", "Режим проверки", {choices:id === "approve" ? APPROVE_GATES : GATES}, () => {
+      if (usesReviewers(gate) && !gate.reviewers.length) gate.reviewers = ["judge"];
       update(true, true);
     });
-    if (["agent", "hybrid"].includes(gate.mode)) {
+  }
+  function renderGateRetries(fields, gate, update) {
+    const input = inputFor(fields, gate, "max_retries", "Лимит повторов при отклонении", {}, update);
+    input.min = "0"; input.step = "1";
+  }
+  function renderGate(fields, id, compact, update) {
+    const gate = draft.phases[id].gate;
+    if (id === "enrich") {
+      if (gate.mode !== "off") renderGateRetries(fields, gate, update);
+      if (!compact) {
+        const blocks = el("ul", null, "enrich-reviewers");
+        blocks.setAttribute("aria-label", "Ревьюеры");
+        blocks.append(...enrichReviewerBars(update));
+        fields.append(blocks);
+        renderEnrichHumanCheckbox(fields, update);
+      }
+      return;
+    }
+    if (!compact) renderGateMode(fields, id, gate, update);
+    if (usesReviewers(gate)) {
       listField(fields, gate, "reviewers", "Ревьюеры", lists.reviewers, () => update(true, true));
       inputFor(fields, gate, "model", "Общая модель ревьюеров", {choices:activeCatalog, nullable:true}, update);
       for (const role of gate.reviewers) {
@@ -1028,7 +1308,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     }
     if (id === "approve" && !compact) {
       fields.append(el("p", "Когда приёмка требуется, человек принимает одно общее решение по всем Story: принять результат или вернуть выбранные Story на доработку.", "graph-note"));
-      if (["agent", "hybrid"].includes(gate.mode)) {
+      if (usesReviewers(gate)) {
         fields.append(el("p", "Заключения Pass и Reject — рекомендации. Даже при Reject человек может принять результат.", "graph-note"));
       }
     } else if (id === "architect" && gate.mode === "hybrid") {
@@ -1038,10 +1318,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     } else if (gate.mode === "human" && !compact) {
       fields.append(el("p", "Решение человека запрашивается всегда.", "graph-note"));
     }
-    if (id !== "approve" && gate.mode !== "off") {
-      const input = inputFor(fields, gate, "max_retries", "Лимит повторов при отклонении", {}, update);
-      input.min = "0"; input.step = "1";
-    }
+    if (id !== "approve" && gate.mode !== "off") renderGateRetries(fields, gate, update);
   }
 
   function drawCompletion() {
@@ -1077,7 +1354,8 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   function sourceError(e) { error.textContent = e.message; }
   function applyConfig(value, source) {
     if (!value?.phases || !PHASES.every(([id]) => value.phases[id])) throw Error("Получен неполный граф");
-    draft = clone(value);
+    draft = workflowDraft(value);
+    enrichReviewerRoles = new Set(draft.phases.enrich.gate.reviewers);
     activeSource = source ?? "p/" + draft.preset_name;
     syncQuick();
     proposal = null;

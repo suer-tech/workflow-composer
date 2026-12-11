@@ -124,7 +124,6 @@
 .mon-map-tools button { padding: 4px 9px; }
 .mon-map-tools button:first-child { border-color: var(--primary); color: var(--primary); }
 .mon-graph .graph-heading { flex-wrap: wrap; justify-content: flex-start; }
-.mon-graph:not(.mon-expanded-steps) { --phase-height: 128px; }
 .mon-graph.mon-expanded-steps .phase-overview { display: none; }
 .mon-graph:not(.mon-expanded-steps) .phase-top { min-height: 26px; padding: 3px 8px; }
 .mon-graph:not(.mon-expanded-steps) .phase-bottom { min-height: auto; padding: 3px 8px; }

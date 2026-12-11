@@ -73,6 +73,20 @@ class EngineTests(unittest.TestCase):
         d=s['decision']
         return self.engine.decide(rid,d['decision_id'],d['revision'],action,args)
 
+    def test_enrich_without_briefing_runs_reviewers_then_plan(self):
+        self.enable("enrich", "plan")
+        phase = self.cfg["phases"]["enrich"]
+        phase["settings"].update(briefing=False, respondent="human")
+        phase["gate"].update(mode="agent", reviewers=["judge", "security"],
+                             reviewer_models={"judge": "judge-model", "security": "security-model"})
+        run = self.wait(self.start(), "done")
+        self.assertEqual(["judge-model", "security-model"], [call["model"] for call in self.calls[:2]])
+        self.assertEqual(3, len(self.calls))
+        self.assertIn("Planning engine", self.calls[2]["prompt"])
+        names = {artifact["name"] for artifact in run["artifacts"]}
+        self.assertIn("context_pack.md", names)
+        self.assertNotIn("brief.md", names)
+
     def test_exact_plan_edit_is_reviewed_after_rejection_and_restart(self):
         self.enable('plan','verify','review','approve')
         gate=self.cfg['phases']['plan']['gate']

@@ -73,6 +73,7 @@ _GATE = {
 }
 _PHASE_SETTINGS = {
     "enrich": {
+        "briefing": ("bool", True),
         "depth": (("short", "medium", "edge_cases"), "short"),
         "respondent": (("human", "ai_panel"), "human"),
         "code_research": ("bool", False),

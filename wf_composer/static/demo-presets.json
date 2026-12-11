@@ -7,6 +7,7 @@
         "enabled": true,
         "model": null,
         "settings": {
+          "briefing": true,
           "depth": "short",
           "respondent": "human",
           "code_research": false,
@@ -179,6 +180,7 @@
         "enabled": true,
         "model": null,
         "settings": {
+          "briefing": true,
           "depth": "medium",
           "respondent": "human",
           "code_research": true,
@@ -351,6 +353,7 @@
         "enabled": true,
         "model": null,
         "settings": {
+          "briefing": true,
           "depth": "edge_cases",
           "respondent": "human",
           "code_research": true,

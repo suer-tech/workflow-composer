@@ -95,6 +95,7 @@ def test_timeline_follows_selected_steps_in_engine_order(graph_browser):
     card.get_by_label("Глубина брифинга").select_option("medium")
     expect(enrich).to_have_text([
         "Глоссарий", "Брифинг · AI-консилиум Средний · 5–7 вопросов", "База знаний", "Исследование кода",
+        "Обогащение контекста Автоматически",
     ], use_inner_text=True)
     verify = page.locator(".graph-node[data-phase=verify]")
     checks = timeline.locator("[data-lane=verify] li")
@@ -102,6 +103,164 @@ def test_timeline_follows_selected_steps_in_engine_order(graph_browser):
     tests.click()
     tests.click()
     assert checks.all_text_contents().index("Линтер") < checks.all_text_contents().index("Тесты")
+
+
+def test_enrich_editor_changes_components_and_saves_on_close(graph_browser):
+    from playwright.sync_api import expect
+    page, app, pid, tid = graph_browser
+    diagram = page.get_by_role("region", name="Схема воркфлоу")
+    open_editor = diagram.get_by_role("button", name="Настроить Enrich на карте")
+    lane = diagram.locator("[data-lane=enrich]")
+    steps = lane.locator(".workflow-steps > li")
+    positions = {step.get_attribute("data-step"): step.bounding_box()["x"] for step in steps.all()}
+    headings = diagram.locator(".workflow-lane > h4")
+    columns = [heading.bounding_box()["x"] for heading in headings.all()]
+    expect(diagram.get_by_role("button")).to_have_count(1)
+    open_editor.click()
+    general = lane.locator(".enrich-general")
+    model = general.get_by_role("combobox", name="Модель исполнителя")
+    expect(model.locator("option:checked")).to_have_text("Модель окружения")
+    for label in ("Общие настройки фазы", "Модель исполнителя", "Фаза включена"):
+        expect(general.get_by_text(label, exact=True)).to_have_count(0)
+    prompt = general.get_by_text("Промпт", exact=True)
+    prompt.click()
+    expect(general.get_by_label("Промпт исполнителя")).to_be_visible()
+    prompt.click()
+    assert general.bounding_box()["y"] < steps.first.bounding_box()["y"]
+    assert [heading.bounding_box()["x"] for heading in headings.all()] == columns
+    for key, x in positions.items():
+        assert lane.locator(f'[data-step="{key}"]').bounding_box()["x"] == x
+    heading = lane.locator(":scope > h4")
+    phase_toggle = heading.get_by_role("switch", name="Фаза Enrich")
+    close_editor = heading.get_by_role("button", name="Сохранить и закрыть настройки Enrich")
+    expect(lane.get_by_role("button", name="Сохранить и закрыть", exact=True)).to_have_count(0)
+    assert close_editor.bounding_box()["x"] > phase_toggle.bounding_box()["x"]
+    assert model.bounding_box()["x"] + model.bounding_box()["width"] <= headings.nth(1).bounding_box()["x"]
+    expect(phase_toggle).to_be_checked()
+    phase_toggle.click()
+    expect(phase_toggle).not_to_be_checked()
+    expect(phase_toggle).to_be_focused()
+    expect(steps.locator("xpath=self::*[@data-active='true']")).to_have_count(0)
+    phase_toggle.click()
+    expect(phase_toggle).to_be_checked()
+    optional = lane.locator('[data-step="code_research"]')
+    research = optional.get_by_role("checkbox")
+    research_x = optional.bounding_box()["x"]
+    research.uncheck()
+    expect(optional).to_have_attribute("data-active", "false")
+    assert optional.bounding_box()["x"] == research_x
+    research.check()
+    expect(optional).to_have_attribute("data-active", "true")
+    expect(lane.get_by_label("Глубина брифинга")).to_be_hidden()
+    lane.get_by_text("Настройки брифинга", exact=True).click()
+    lane.get_by_label("Глубина брифинга").select_option("medium")
+    lane.get_by_text("Обогащение контекста", exact=True).click()
+    lane.get_by_label("Режим обогащения").select_option("human_edit")
+    lane.get_by_label("Модель исполнителя").select_option("fixture-executor")
+    gate = lane.locator(".enrich-gate")
+    reviewers = lane.locator("[data-step^='reviewer:']")
+    expect(reviewers).to_have_count(5)
+    expect(reviewers.first.get_by_role("checkbox")).to_be_enabled()
+    expect(gate).to_have_attribute("data-active", "false")
+    human = lane.locator('[data-step="human"]')
+    expect(human).to_have_attribute("data-active", "false")
+    for label in ("Режим проверки", "Добавить ревьюера", "Общая модель ревьюеров", "Промпт ревьюера"):
+        expect(lane.get_by_label(label, exact=True)).to_have_count(0)
+    judge = reviewers.get_by_role("checkbox", name="Судья")
+    security = lane.locator('[data-step="reviewer:security"]')
+    security_toggle = security.get_by_role("checkbox")
+    expect(judge).not_to_be_checked()
+    expect(security.get_by_label("Модель · Security")).to_be_hidden()
+    security_toggle.check()
+    expect(gate).to_have_attribute("data-active", "true")
+    expect(security.locator("details")).to_have_attribute("open", "")
+    security.get_by_label("Модель · Security").select_option("fixture-judge")
+    security.get_by_label("Промпт · Security", exact=True).fill("Проверь итог брифинга.")
+    security_toggle.uncheck()
+    expect(security.get_by_label("Модель · Security")).to_be_hidden()
+    expect(gate).to_have_attribute("data-active", "false")
+    security_toggle.check()
+    expect(security.get_by_label("Модель · Security")).to_have_value("fixture-judge")
+    expect(security.get_by_label("Промпт · Security", exact=True)).to_have_value("Проверь итог брифинга.")
+    gate.get_by_text("Проверка результата", exact=True).click()
+    limit = gate.get_by_label("Лимит повторов при отклонении")
+    limit.fill("-1")
+    close_editor.click()
+    expect(limit).to_be_focused()
+    limit.fill("4")
+    card = page.locator(".graph-node[data-phase=enrich]")
+    expect(card.get_by_label("Глубина брифинга")).to_have_value("medium")
+    expect(card.get_by_label("Лимит повторов при отклонении")).to_have_value("4")
+    assert app.workflow(tid)["phases"]["enrich"]["model"] != "fixture-executor"
+    close_editor.click()
+    expect(open_editor).to_have_attribute("aria-expanded", "false")
+    expect(lane.locator("input,select,textarea")).to_have_count(0)
+    expect(lane).to_contain_text("Черновик с правкой человеком")
+    saved = app.settings.get_workflow(tid)["phases"]["enrich"]
+    assert saved["settings"]["code_research"] and saved["gate"]["max_retries"] == 4
+    assert saved["gate"]["reviewers"] == ["security"]
+    assert saved["gate"]["reviewer_models"]["security"] == "fixture-judge"
+    assert app.settings.prompt_snapshot(pid)["enrich"]["reviewer:security"]["text"] == "Проверь итог брифинга."
+    card.get_by_role("button", name="Открыть настройки Enrich").click()
+    inspector = page.locator(".graph-inspector")
+    inspector.get_by_role("button", name="Проверка результата", exact=True).click()
+    expect(inspector.get_by_role("checkbox", name="Security", exact=True)).to_be_checked()
+    expect(inspector.get_by_label("Режим проверки", exact=True)).to_have_count(0)
+    expect(inspector.get_by_label("Общая модель ревьюеров", exact=True)).to_have_count(0)
+    expect(inspector.get_by_label("Промпт ревьюера", exact=True)).to_have_count(0)
+    expect(inspector.get_by_label("Промпт · Security", exact=True)).to_have_value("Проверь итог брифинга.")
+    page.reload()
+    open_editor.click()
+    expect(lane.get_by_label("Модель исполнителя")).to_have_value("fixture-executor")
+    expect(security_toggle).to_be_checked()
+    expect(judge).not_to_be_checked()
+    expect(security.get_by_label("Модель · Security")).to_be_hidden()
+    security.get_by_label("Настройки · Security").click()
+    expect(security.get_by_label("Модель · Security")).to_have_value("fixture-judge")
+    expect(security.get_by_label("Промпт · Security", exact=True)).to_have_value("Проверь итог брифинга.")
+    page.set_viewport_size({"width": 390, "height": 844})
+    lane.get_by_text("Настройки брифинга", exact=True).click()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    lane.get_by_label("Глубина брифинга").select_option("short")
+    lane.get_by_label("Брифинг", exact=True).uncheck()
+    expect(lane.get_by_label("Глубина брифинга")).to_have_count(0)
+    expect(card.get_by_label("Глубина брифинга")).to_be_disabled()
+    page.route("**/config", lambda route: route.fulfill(status=503, content_type="application/json",
+                                                         body='{"error":"offline"}'))
+    close_editor.click()
+    expect(lane.locator(".enrich-save-error")).not_to_be_empty()
+    page.unroute("**/config")
+    close_editor.click()
+    expect(open_editor).to_be_visible()
+    assert app.workflow(tid)["phases"]["enrich"]["settings"]["depth"] == "short"
+    assert app.workflow(tid)["phases"]["enrich"]["settings"]["briefing"] is False
+    expect(lane.locator(".workflow-steps > li").filter(has_text="Брифинг")).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_enrich_gate_checkboxes_save_all_modes(graph_browser):
+    from playwright.sync_api import expect
+    page, app, _, tid = graph_browser
+    diagram = page.get_by_role("region", name="Схема воркфлоу")
+    open_editor = diagram.get_by_role("button", name="Настроить Enrich на карте")
+    close_editor = diagram.get_by_role("button", name="Сохранить и закрыть настройки Enrich")
+    human = diagram.get_by_role("checkbox", name="Решение человека", exact=True)
+    security = diagram.get_by_role("checkbox", name="Security", exact=True)
+    judge = diagram.get_by_role("checkbox", name="Судья", exact=True)
+    for checkbox, checked, expected_mode, reviewers in [
+        (human, True, "human", []),
+        (security, True, "hybrid", ["security"]),
+        (human, False, "agent", ["security"]),
+        (security, False, "off", []),
+    ]:
+        open_editor.click()
+        expect(judge).not_to_be_checked()
+        checkbox.set_checked(checked)
+        expect(checkbox).to_be_checked(checked=checked)
+        close_editor.click()
+        expect(open_editor).to_be_visible()
+        saved = app.settings.get_workflow(tid)["phases"]["enrich"]["gate"]
+        assert (saved["mode"], saved["reviewers"]) == (expected_mode, reviewers)
 
 
 def test_timeline_review_return_paths_follow_limits(graph_browser):
@@ -295,7 +454,8 @@ def assert_map_geometry(page):
       if (cards.length !== 9 || paths.length !== 8) return false;
       const bounds = cards.map(c => c.getBoundingClientRect());
       const similar = (a,b) => Math.abs(a-b) < 1.5;
-      if (!bounds.every(b => similar(b.height, bounds[0].height))) return false;
+      if (!bounds.every((b, i) => similar(b.left, bounds[0].left) && (!i || b.top >= bounds[i-1].bottom))) return false;
+      if (bounds.every(b => similar(b.height, bounds[0].height))) return false;
       return paths.every((path, i) => {
         const from = bounds[i], to = bounds[i+1];
         const transform = path.getScreenCTM();
@@ -309,6 +469,24 @@ def assert_map_geometry(page):
             similar(start.y,from.bottom) && similar(end.y,to.top));
       });
     }""")
+
+
+def test_settings_scroll_independently_beside_timeline(graph_browser):
+    page, _, _, _ = graph_browser
+    timeline = page.locator(".timeline-viewport")
+    panel = page.get_by_role("region", name="Карточки фаз")
+    chart = timeline.bounding_box()
+    settings = panel.bounding_box()
+    assert settings["x"] >= chart["x"] + chart["width"] - 1
+    assert abs(settings["y"] - chart["y"]) < 2
+    assert panel.evaluate("el => el.scrollHeight > el.clientHeight")
+    assert page.locator(".phase-steps").evaluate_all("els => els.every(el => el.scrollHeight <= el.clientHeight + 1)")
+    panel.hover()
+    page_scroll = page.evaluate("window.scrollY")
+    page.mouse.wheel(0, 360)
+    page.wait_for_function("() => document.querySelector('.pipeline-viewport').scrollTop > 0")
+    assert timeline.evaluate("el => el.scrollTop") == 0
+    assert page.evaluate("window.scrollY") == page_scroll
 
 
 def test_plan_fields_commit_and_launch_options(graph_browser):
@@ -420,6 +598,7 @@ def test_card_keyboard_steps_model_gate_and_responsive_layout(graph_browser):
     step.press("k")
     expect(enrich).to_be_focused()
     enrich.press("g")
+    page.locator(".graph-inspector").get_by_role("checkbox", name="Судья").check()
     expect(page.get_by_role("button", name="Гейт Enrich · agent")).to_be_visible()
     page.get_by_label("Модель фазы Enrich").select_option("fixture-judge")
     expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
@@ -477,6 +656,7 @@ def test_run_map_marks_completed_stories_and_invalidates_on_rework(graph_browser
     }""", factory_preset("fast"))
     assert result == ["on", "past", "running", "on", 0, "on", "past"]
     run_map = page.locator("#run-map")
+    expect(run_map.locator(".enrich-edit-button")).to_have_count(0)
     expect(run_map.locator(".phase-option:enabled, .gate:enabled, select.model-badge")).to_have_count(0)
 
 def test_per_reviewer_prompts_survive_tab_switch_and_reload(graph_browser):
