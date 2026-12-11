@@ -104,6 +104,50 @@ def test_timeline_follows_selected_steps_in_engine_order(graph_browser):
     assert checks.all_text_contents().index("Линтер") < checks.all_text_contents().index("Тесты")
 
 
+def test_timeline_review_return_paths_follow_limits(graph_browser):
+    from playwright.sync_api import expect
+    page, _, _, _ = graph_browser
+    diagram = page.get_by_role("region", name="Схема воркфлоу")
+    review = diagram.locator("[data-lane=review]")
+    settings = page.locator(".graph-node[data-phase=review]")
+    defect = review.locator("[data-return-kind=defect]")
+    expect(defect).to_have_attribute("data-return-to", "build")
+    expect(review.locator("[data-return-kind=clean]")).to_have_attribute("data-return-to", "review")
+    expect(review.locator("[data-return-kind=gate]")).to_have_count(0)
+    settings.locator(".gate").click()
+    retry = review.locator("[data-return-kind=gate]")
+    expect(retry).to_have_attribute("data-return-to", "review")
+    for width in (390, 1280):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_function("""() => {
+          const route = document.querySelector('.workflow-route');
+          const sources = [...route.querySelectorAll('[data-return-to]')];
+          const paths = [...document.querySelectorAll('.workflow-returns > path')];
+          return sources.length > 0 && sources.length === paths.length && paths.every((path, i) => {
+            const source = sources[i], from = source.getBoundingClientRect();
+            const to = route.querySelector('[data-lane="'+source.dataset.returnTo+'"] li').getBoundingClientRect();
+            const transform = path.getScreenCTM();
+            const start = path.getPointAtLength(0).matrixTransform(transform);
+            const end = path.getPointAtLength(path.getTotalLength()).matrixTransform(transform);
+            return path.hasAttribute('marker-end') && Math.abs(start.x-from.left) < 1 &&
+              Math.abs(start.y-(from.top+from.height/2)) < 1 && Math.abs(end.x-to.left) < 1 &&
+              end.y >= to.top && end.y <= to.bottom && end.y < start.y;
+          });
+        }""")
+    settings.get_by_label("Лимит повторов при отклонении").fill("0")
+    expect(retry).to_have_count(0)
+    expect(review).to_contain_text("Отклонено → решение человека")
+    settings.get_by_label("Чистых раундов подряд").fill("1")
+    expect(review.locator("[data-return-kind=clean]")).to_have_count(0)
+    build = page.locator(".graph-node[data-phase=build]")
+    build.get_by_label("Лимит исправлений Build").fill("0")
+    expect(defect).to_have_count(0)
+    expect(review).to_contain_text("Дефект → решение человека")
+    settings.locator(".square-switch").click()
+    expect(review).to_have_count(0)
+    expect(diagram.locator(".workflow-returns > path")).to_have_count(0)
+
+
 def test_graph_build_dependencies_and_gate_role_settings(graph_browser):
     from playwright.sync_api import expect
     page, app, pid, tid = graph_browser

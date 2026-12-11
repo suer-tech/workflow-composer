@@ -143,6 +143,24 @@ function timelineBar(caption, detail) {
   return bar;
 }
 
+function returnBar(caption, detail, target, kind) {
+  const bar = timelineBar(caption, detail);
+  if (target) {
+    bar.dataset.returnTo = target;
+    bar.dataset.returnKind = kind;
+  }
+  return bar;
+}
+
+function defectBar(caption, config) {
+  const limit = config.phases.build.settings.max_corrections;
+  const detail = limit ? "Дефект → Build · лимит " + limit : "Дефект → решение человека";
+  const bar = returnBar(caption, detail, limit ? "build" : null, "defect");
+  bar.title = "Лимит исправлений общий для Verify и Review одной Story. После исчерпания человек может добавить попытки" +
+    (config.phases.architect.enabled ? " или вернуть Story в Architect." : ".");
+  return bar;
+}
+
 // The engine checks the phase output before Plan decomposition and Review's clean-round count.
 function timelineSteps(id, config) {
   if (id === "commit") return [timelineBar("Итоговый коммит")];
@@ -174,16 +192,22 @@ function timelineSteps(id, config) {
       break;
     case "verify":
       if (settings.post_code && !config.phases.test_first.enabled) steps.push("Тесты после реализации");
-      steps.push(...settings.checks.map(check => lists.checks[check]), timelineBar("Итоги проверок", "При ошибке → Build"));
+      steps.push(...settings.checks.map(check => lists.checks[check]));
+      steps.push(settings.checks.length ? defectBar("Итоги проверок", config) : "Итоги проверок");
       break;
-    case "review":
+    case "review": {
       steps.push(...settings.roles.map(role => roles[role]));
       if (settings.adversarial) steps.push("Adversarial при наличии заключений");
       for (const [metric, threshold] of Object.entries(settings.thresholds)) {
         if (threshold != null) steps.push(labels[metric] + " · порог " + threshold);
       }
-      steps.push(timelineBar("Вердикт ревью", "При ошибке → Build"));
+      const verify = config.phases.verify;
+      const scans = verify.enabled && verify.settings.checks.some(key => ["sast", "dast"].includes(key));
+      const thresholdCanReject = Object.values(settings.thresholds).some(value => value != null) &&
+        (settings.threshold_verdict === "reject" || ["human", "hybrid"].includes(gate.mode));
+      steps.push(settings.roles.length || scans || thresholdCanReject ? defectBar("Вердикт ревью", config) : "Вердикт ревью");
       break;
+    }
     case "approve":
       if (settings.condition === "any_trigger") {
         const triggers = settings.triggers.map(key => lists.triggers[key]);
@@ -191,18 +215,24 @@ function timelineSteps(id, config) {
       }
       break;
   }
+  function gateStep(caption) {
+    if (id === "approve") return caption;
+    const limit = gate.max_retries;
+    return returnBar(caption, limit ? "Отклонено → повтор · лимит " + limit : "Отклонено → решение человека",
+      limit ? id : null, "gate");
+  }
   if (["agent", "hybrid"].includes(gate.mode)) {
     const action = id === "approve" ? "Заключение" : "Проверка";
     for (const role of gate.reviewers) {
       const name = Object.hasOwn(lists.reviewers, role) ? lists.reviewers[role] : role;
-      steps.push(action + " · " + name);
+      steps.push(gateStep(action + " · " + name));
     }
   }
   if (id === "approve") {
     steps.push(settings.condition === "always" ? "Решение человека" : "Решение при эскалации");
   } else if (["hybrid", "human"].includes(gate.mode)) {
-    steps.push(id === "architect" && gate.mode === "hybrid" && gate.human_condition === "on_findings" ?
-      "Решение при замечаниях" : "Решение человека");
+    steps.push(gateStep(id === "architect" && gate.mode === "hybrid" && gate.human_condition === "on_findings" ?
+      "Решение при замечаниях" : "Решение человека"));
   }
   if (id === "plan") {
     const mode = decompositionMode(settings);
@@ -210,7 +240,7 @@ function timelineSteps(id, config) {
     if (mode === "auto") steps.push("Предложение Epic и Story при необходимости", "Согласование разбиения");
   }
   if (id === "review" && settings.clean_runs_required > 1) {
-    steps.push("Чистых раундов подряд · " + settings.clean_runs_required);
+    steps.push(returnBar("Чистых раундов подряд · " + settings.clean_runs_required, "Повтор до набора серии", id, "clean"));
   }
   return steps.map(step => typeof step === "string" ? timelineBar(step) : step);
 }
@@ -295,6 +325,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   let linkFrame = 0;
   function updateLinks() {
     linkFrame = 0;
+    updateReturnLinks();
     const box = links.getBoundingClientRect();
     if (!box.width || !box.height) return;
     links.setAttribute("viewBox", [0, 0, box.width, box.height].join(" "));
@@ -345,9 +376,37 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   diagram.setAttribute("aria-label", "Схема воркфлоу");
   const route = el("ol", null, "workflow-route");
   route.setAttribute("aria-label", "Порядок выполнения");
+  const returns = svg("svg");
+  returns.classList.add("workflow-returns");
+  returns.setAttribute("aria-hidden", "true");
+  const returnDefs = defs.cloneNode(true);
+  const returnArrowId = arrowId + "-return";
+  returnDefs.firstElementChild.id = returnArrowId;
+  returnDefs.querySelector("path").setAttribute("fill", "context-stroke");
+  function updateReturnLinks() {
+    const box = returns.getBoundingClientRect();
+    const paths = [];
+    for (const source of route.querySelectorAll("[data-return-to]")) {
+      const target = route.querySelector('[data-lane="' + source.dataset.returnTo + '"] .workflow-steps > li');
+      if (!target || !box.width) continue;
+      const from = source.getBoundingClientRect(), to = target.getBoundingClientRect();
+      const kind = source.dataset.returnKind;
+      const startX = from.left - box.left, endX = to.left - box.left;
+      const rail = endX - ({defect: 12, gate: 7, clean: 14}[kind]);
+      const startY = from.top + from.height / 2 - box.top;
+      const endY = to.top + to.height / 2 - box.top + (kind === "clean" ? 4 : 0);
+      const path = svg("path");
+      path.setAttribute("d", `M ${startX} ${startY} H ${rail} V ${endY} H ${endX}`);
+      path.setAttribute("marker-end", "url(#" + returnArrowId + ")");
+      path.dataset.kind = kind;
+      paths.push(path);
+    }
+    returns.replaceChildren(returnDefs, ...paths);
+  }
+  layoutObserver.observe(diagram);
   const emptyRoute = el("p", "Нет участвующих фаз", "graph-note");
   const omitted = el("p", null, "workflow-omitted graph-note");
-  diagram.append(route, emptyRoute, omitted);
+  diagram.append(route, returns, emptyRoute, omitted);
   const phaseCount = el("span", null, "graph-note");
   const mapTools = el("div", null, "graph-map-tools");
   let zoom = 1;
@@ -544,6 +603,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     const skipped = PHASES.filter(phase => !enabledPhases.includes(phase));
     omitted.hidden = !skipped.length;
     omitted.replaceChildren(el("span", "Вне маршрута"), ...skipped.map(([, title]) => el("span", title)));
+    queueLinks();
   }
   function drawMap() {
     const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;

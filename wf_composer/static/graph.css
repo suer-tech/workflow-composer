@@ -54,11 +54,19 @@
 .graph-map > .graph-note { margin: 0; padding: 8px 14px; border-top: 1px solid var(--border); }
 .graph-map { container-type: inline-size; }
 .workflow-diagram {
+  position: relative;
   padding: 18px 14px;
   background-color: var(--surface-deep);
   background-image: radial-gradient(var(--border) .8px, transparent .8px);
   background-size: 12px 12px;
 }
+.workflow-returns { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.workflow-returns > path { fill: none; stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.workflow-returns > [data-kind=gate] { stroke: var(--primary); }
+.workflow-returns > [data-kind=clean] { stroke: var(--info); stroke-dasharray: 2 3; }
+.workflow-steps [data-return-kind=defect] small { color: var(--danger); }
+.workflow-steps [data-return-kind=gate] small { color: var(--primary); }
+.workflow-steps [data-return-kind=clean] small { color: var(--info); }
 .workflow-route, .workflow-steps { margin: 0; padding: 0; list-style: none; }
 .workflow-route:not([hidden]) {
   display: grid;
