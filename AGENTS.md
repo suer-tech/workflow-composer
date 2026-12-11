@@ -35,3 +35,4 @@ use the editor.
 - Use the Python API for local projects. The hosted page and the explicit local `/?demo=1` entry use the same in-memory adapter. Demo actions must explain when Git, files or agents require a local session.
 - Keep both demo projects in `wf_composer/static/demo-projects.json`. Preserve task-scoped story IDs, epic membership and stage progress. Keep demo presets aligned with `wf_composer/config.py`.
 - Rebuild the tracked installable wheel in `dist/` when updating the Python package or shared UI.
+- Keep workspace hierarchy editing in `workspace-details.js` on a cloned revision so board polling cannot overwrite unsaved form input.

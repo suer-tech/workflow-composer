@@ -75,7 +75,7 @@ def test_mixed_columns_follow_rework_without_resetting_editor(workspace):
         "(card) => [getComputedStyle(card).minHeight, getComputedStyle(card).borderLeftWidth]"
     )
     assert epic_style == ["156px", "3px"]
-    expect(page.locator(".workspace-toolbar button")).to_have_text(["Детали задачи"])
+    expect(page.locator(".workspace-toolbar button")).to_have_text(["Детали задачи", "+ Epic", "+ Story"])
     expect(page.locator(".project-stat strong")).to_have_text(["01", "03", "53%"])
     expect(page.get_by_label("Колонка Завершено")).to_contain_text("Вход")
     expect(review.get_by_role("progressbar", name="Прогресс E1")).to_have_attribute("value", "80")

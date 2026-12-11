@@ -142,6 +142,13 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     const details = btn("Детали задачи", () => openDetails({}));
     details.disabled = true;
     toolbar.append(details);
+    const addEpic = btn("+ Epic", () => openDetails({add: "epic"}));
+    const addStory = btn("+ Story", () => openDetails({add: "story", epicIndex: 0}));
+    addEpic.disabled = addStory.disabled = true;
+    toolbar.append(addEpic, addStory);
+    const legend = el("div", undefined, "workspace-board-legend");
+    legend.append(el("span", "Epic", "legend-epic"), el("span", "Story", "legend-story"));
+    toolbar.append(legend);
     const hint = el("small", undefined, "workspace-tree-summary");
     const feedback = el("div", undefined, "workspace-data-error");
     feedback.setAttribute("role", "status");
@@ -194,7 +201,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       const target = group.ungrouped ? {snapshot: story} : {epicIndex, storyIndex};
       const card = cardButton(group.ungrouped ? "snapshot" : "story", story, "Story " + story.id + " · " + story.title, target);
       const meta = el("div", undefined, "workspace-card-meta");
-      meta.append(el("span", story.id || "Story"), el("span", group.id));
+      meta.append(el("span", "STORY · " + (story.id || "Без ID")), el("span", group.id));
       card.append(meta, el("strong", story.title || "Без названия"));
       card.append(progress(story.stage[2], story.id));
       return card;
@@ -203,9 +210,11 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       const card = cardButton("epic", group, "Epic " + group.id + " · " + group.title, {epicIndex});
       const meta = el("div", undefined, "workspace-card-meta");
       const key = el("span");
-      key.append(icon("layers"), group.id || "Без ID");
+      key.append(icon("layers"), "EPIC · " + (group.id || "Без ID"));
       meta.append(key);
-      card.append(meta, el("strong", group.title || "Без названия"), progress(group.progress, group.id));
+      card.append(meta, el("strong", group.title || "Без названия"),
+        el("small", group.stories.length + " стори · " + group.stories.filter(story => story.stage[2] === 100).length + " завершено", "workspace-epic-count"),
+        progress(group.progress, group.id));
       return card;
     }
     function drawBoard() {
@@ -228,7 +237,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
         const header = el("header");
         header.append(el("strong", name), el("span", entries.length));
         column.append(header, ...entries.map(card => card.node));
-        if (!entries.length) column.append(el("div", "—", "workspace-column-empty"));
+        if (!entries.length) column.append(el("div", "Нет карточек", "workspace-column-empty"));
         tree.append(column);
       }
     }
@@ -239,7 +248,8 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       const realEpics = groups.filter(group => !group.ungrouped);
       hint.textContent = (hierarchy.draft !== null ? "Черновик · " : "")
         + "Epic: " + realEpics.length + " · Story: " + groups.reduce((count, group) => count + group.stories.length, 0);
-      details.disabled = false;
+      details.disabled = addEpic.disabled = false;
+      addStory.disabled = !realEpics.length;
       if (groups.length) {
         drawBoard();
       } else {
