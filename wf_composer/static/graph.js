@@ -137,6 +137,84 @@ function phaseSteps(id, settings) {
   return steps;
 }
 
+function timelineBar(caption, detail) {
+  const bar = el("li", caption);
+  if (detail) bar.append(el("small", detail));
+  return bar;
+}
+
+// The engine checks the phase output before Plan decomposition and Review's clean-round count.
+function timelineSteps(id, config) {
+  if (id === "commit") return [timelineBar("Итоговый коммит")];
+  const {settings, gate} = config.phases[id];
+  const steps = [];
+  switch (id) {
+    case "enrich":
+      if (settings.use_glossary) steps.push("Глоссарий");
+      steps.push(timelineBar("Брифинг · " + choices.respondent[settings.respondent], choices.depth[settings.depth]));
+      if (settings.use_kb) steps.push("База знаний");
+      if (settings.code_research) steps.push("Исследование кода");
+      if (settings.enrichment === "human_edit") steps.push("Правка контекста");
+      break;
+    case "architect":
+      if (settings.use_kb) steps.push("База знаний");
+      steps.push("Технический дизайн");
+      if (settings.mermaid) steps.push("Проверка диаграммы Mermaid");
+      break;
+    case "plan":
+      steps.push("План · " + (choices.engine[settings.engine] ?? settings.engine));
+      break;
+    case "test_first":
+      if (settings.cfg) steps.push("Карта ветвлений");
+      steps.push("Написание тестов");
+      break;
+    case "build":
+      steps.push(settings.browser_tool ? "Реализация с доступом к браузеру" : "Реализация");
+      steps.push("Классификация изменений при наличии правок");
+      break;
+    case "verify":
+      if (settings.post_code && !config.phases.test_first.enabled) steps.push("Тесты после реализации");
+      steps.push(...settings.checks.map(check => lists.checks[check]), timelineBar("Итоги проверок", "При ошибке → Build"));
+      break;
+    case "review":
+      steps.push(...settings.roles.map(role => roles[role]));
+      if (settings.adversarial) steps.push("Adversarial при наличии заключений");
+      for (const [metric, threshold] of Object.entries(settings.thresholds)) {
+        if (threshold != null) steps.push(labels[metric] + " · порог " + threshold);
+      }
+      steps.push(timelineBar("Вердикт ревью", "При ошибке → Build"));
+      break;
+    case "approve":
+      if (settings.condition === "any_trigger") {
+        const triggers = settings.triggers.map(key => lists.triggers[key]);
+        steps.push("Условия приёмки · " + (triggers.join(", ") || "условия не выбраны"));
+      }
+      break;
+  }
+  if (["agent", "hybrid"].includes(gate.mode)) {
+    const action = id === "approve" ? "Заключение" : "Проверка";
+    for (const role of gate.reviewers) {
+      const name = Object.hasOwn(lists.reviewers, role) ? lists.reviewers[role] : role;
+      steps.push(action + " · " + name);
+    }
+  }
+  if (id === "approve") {
+    steps.push(settings.condition === "always" ? "Решение человека" : "Решение при эскалации");
+  } else if (["hybrid", "human"].includes(gate.mode)) {
+    steps.push(id === "architect" && gate.mode === "hybrid" && gate.human_condition === "on_findings" ?
+      "Решение при замечаниях" : "Решение человека");
+  }
+  if (id === "plan") {
+    const mode = decompositionMode(settings);
+    if (mode === "manual") steps.push("Утверждение иерархии при необходимости");
+    if (mode === "auto") steps.push("Предложение Epic и Story при необходимости", "Согласование разбиения");
+  }
+  if (id === "review" && settings.clean_runs_required > 1) {
+    steps.push("Чистых раундов подряд · " + settings.clean_runs_required);
+  }
+  return steps.map(step => typeof step === "string" ? timelineBar(step) : step);
+}
+
 function listField(parent, object, key, title, source, onChange) {
   const box = group(title);
   const items = Object.assign(Object.create(null), source);
@@ -434,12 +512,35 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     node.dataset.state = build && checked ? "on" : "off";
     return node;
   }
+  function effectivePhases() {
+    return PHASES.filter(([id]) => draft.phases[id].enabled && (!dependants.has(id) || draft.phases.build.enabled));
+  }
   function drawDiagram(enabledPhases) {
-    const titles = enabledPhases.map(([, title]) => title);
-    if (draft.phases.build.enabled && draft.completion.auto_commit) titles.push("Commit");
-    route.replaceChildren(...titles.map(title => el("li", title)));
-    route.hidden = !titles.length;
-    emptyRoute.hidden = Boolean(titles.length);
+    const lanes = [...enabledPhases];
+    if (draft.phases.build.enabled && draft.completion.auto_commit) lanes.push(["commit", "Commit"]);
+    let row = 2; // The first grid row is the shared phase axis.
+    route.style.setProperty("--lane-count", lanes.length);
+    route.replaceChildren(...lanes.map(([id, title], index) => {
+      const lane = el("li", null, "workflow-lane");
+      lane.dataset.lane = id;
+      lane.style.setProperty("--column", index + 1);
+      const heading = el("h4", title);
+      if (id === "review" && draft.phases.review.settings.trigger !== "immediate") {
+        heading.append(el("small", choices.trigger[draft.phases.review.settings.trigger]));
+      }
+      const steps = el("ol", null, "workflow-steps");
+      steps.setAttribute("aria-label", "Этапы " + title);
+      const bars = timelineSteps(id, draft);
+      for (const [i, bar] of bars.entries()) {
+        bar.style.setProperty("--row", row++);
+        bar.style.setProperty("--indent", (bars.length > 1 ? 18 * i / (bars.length - 1) : 0) + "%");
+        steps.append(bar);
+      }
+      lane.append(heading, steps);
+      return lane;
+    }));
+    route.hidden = !lanes.length;
+    emptyRoute.hidden = Boolean(lanes.length);
     const skipped = PHASES.filter(phase => !enabledPhases.includes(phase));
     omitted.hidden = !skipped.length;
     omitted.replaceChildren(el("span", "Вне маршрута"), ...skipped.map(([, title]) => el("span", title)));
@@ -450,7 +551,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     const openPrompts = new Set([...list.querySelectorAll(".phase-prompts[open]")].map(node => node.dataset.phasePrompts));
     contextTier.replaceChildren();
     executionTier.replaceChildren();
-    const enabledPhases = PHASES.filter(([id]) => draft.phases[id].enabled && (!dependants.has(id) || draft.phases.build.enabled));
+    const enabledPhases = effectivePhases();
     drawDiagram(enabledPhases);
     phaseCount.textContent = "Включено фаз · " + enabledPhases.length + " / " + PHASES.length;
     const buildEnabled = draft.phases.build.enabled;
@@ -667,6 +768,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       if (quick) quick.value = "";
       schedule();
       if (rebuild) drawMap();
+      else drawDiagram(effectivePhases());
     }
     else { clearTimeout(timer); saveStatus.textContent = "Нужно исправление"; }
   }

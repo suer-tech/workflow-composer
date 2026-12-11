@@ -59,49 +59,63 @@
   background-image: radial-gradient(var(--border) .8px, transparent .8px);
   background-size: 12px 12px;
 }
+.workflow-route, .workflow-steps { margin: 0; padding: 0; list-style: none; }
 .workflow-route:not([hidden]) {
-  display: flex;
-  align-items: stretch;
-  gap: 20px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.graph-map .workflow-route li {
   display: grid;
-  place-items: center;
-  flex: 1;
-  width: auto;
-  padding: 8px 4px;
-  border: 1px solid var(--border);
-  border-top: 2px solid var(--success);
-  border-radius: 2px;
-  background: var(--card);
+  grid-template-columns: repeat(var(--lane-count), minmax(0, 1fr));
+  row-gap: 3px;
+  padding-bottom: 6px;
+  background-image: linear-gradient(to right, var(--border) 1px, transparent 1px);
+  background-size: calc(100% / var(--lane-count)) 100%;
+}
+.workflow-lane, .workflow-steps { display: contents; }
+.workflow-lane { --lane-color: var(--info); }
+.workflow-lane:is([data-lane=architect],[data-lane=test_first],[data-lane=review]) { --lane-color: var(--primary); }
+.workflow-lane:is([data-lane=plan],[data-lane=verify],[data-lane=commit]) { --lane-color: var(--success); }
+.workflow-lane h4 {
+  position: relative;
+  grid-column: var(--column);
+  grid-row: 1;
+  margin: 0 0 5px;
+  padding: 0 6px 9px;
+  border-bottom: 1px solid var(--border);
+  color: var(--foreground);
   font: 600 12px/1.4 var(--font-mono);
 }
-.workflow-route li + li::before, .workflow-route li + li::after {
-  content: "";
+.workflow-lane h4::after {
   position: absolute;
-  top: 50%;
-  right: 100%;
-}
-.workflow-route li + li::before { width: 20px; border-top: 1px solid var(--success); }
-.workflow-route li + li::after {
+  bottom: -3px;
+  left: 0;
   width: 5px;
   height: 5px;
-  border: solid var(--success);
-  border-width: 1px 1px 0 0;
-  transform: translate(-2px, -2px) rotate(45deg);
+  border-radius: 50%;
+  background: var(--lane-color);
+  content: "";
+}
+.workflow-lane small { display: block; font: 10px/1.4 var(--font-mono); color: var(--muted-foreground); }
+.workflow-steps > li {
+  grid-column: var(--column);
+  grid-row: var(--row);
+  margin-inline: calc(4px + var(--indent)) calc(20% - var(--indent));
+  padding: 4px 7px;
+  border: 1px solid color-mix(in srgb, var(--lane-color) 45%, var(--border));
+  border-left: 3px solid var(--lane-color);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--lane-color) 20%, var(--card));
+  color: var(--foreground);
+  font: 500 12px/1.35 var(--font-sans);
+  overflow-wrap: anywhere;
 }
 .workflow-omitted:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 12px 0 0; }
 .workflow-omitted span + span { padding: 0 5px; background: var(--card); border: 1px dashed var(--border); border-radius: 2px; }
 .workflow-diagram > p:first-of-type { margin: 0; }
 .phase-settings-heading { border-top: 1px solid var(--border); }
 @container (max-width: 790px) {
-  .workflow-route:not([hidden]) { flex-direction: column; gap: 12px; }
-  .graph-map .workflow-route li { width: 100%; padding: 4px; }
-  .workflow-route li + li::before { top: -14px; right: 50%; width: 0; height: 12px; border: 0; border-right: 1px solid var(--success); }
-  .workflow-route li + li::after { top: -7px; right: 50%; transform: translateX(2px) rotate(135deg); }
+  .workflow-route:not([hidden]) { display: block; background: none; }
+  .workflow-lane { display: block; border-left: 1px solid var(--border); }
+  .workflow-lane + .workflow-lane { margin-top: 10px; }
+  .workflow-steps { display: grid; gap: 3px; }
+  .workflow-steps > li { grid-area: auto; }
 }
 .graph-map .pipeline-viewport { padding: 8px 12px 10px; overflow: auto; }
 .graph-map-tools { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: 8px; }
@@ -142,7 +156,7 @@
 .graph-map .fanout-info small { color: var(--muted-foreground); font: 10px/1.45 var(--font-mono); }
 .graph-map .execution-tier { grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(65px, .43fr); }
 .graph-map .graph-context-row + .tier-label { margin-top: 3px; border-top: 1px dashed var(--border); padding-top: 6px; }
-.graph-map li { position: relative; display: flex; flex-direction: column; align-self: center; width: 100%; min-width: 0; }
+.graph-map :is(.context-tier,.execution-tier) > li { position: relative; display: flex; flex-direction: column; align-self: center; width: 100%; min-width: 0; }
 .graph-editor .graph-node {
   display: flex;
   height: var(--phase-height, 252px);

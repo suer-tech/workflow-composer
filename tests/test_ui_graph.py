@@ -42,7 +42,7 @@ def test_workflow_diagram_tracks_effective_phases_and_commit(graph_browser):
     from playwright.sync_api import expect
     page, _, _, _ = graph_browser
     diagram = page.get_by_role("region", name="Схема воркфлоу")
-    route = diagram.get_by_role("listitem")
+    route = diagram.get_by_role("heading")
     phases = page.locator("[data-toggle-phase]")
     for toggle in phases.all():
         if toggle.get_attribute("aria-pressed") == "false":
@@ -55,19 +55,17 @@ def test_workflow_diagram_tracks_effective_phases_and_commit(graph_browser):
     plan.click()
     for width in (390, 1280):
         page.set_viewport_size({"width": width, "height": 900})
-        assert route.evaluate_all("""(nodes, vertical) => {
-          const target = nodes.find(node => node.textContent === 'Test-First');
-          const source = target.previousElementSibling;
-          if (source.textContent !== 'Architect') return false;
-          const from = source.getBoundingClientRect(), to = target.getBoundingClientRect();
-          const line = getComputedStyle(target, '::before'), head = getComputedStyle(target, '::after');
-          const gap = vertical ? to.top - from.bottom : to.left - from.right;
-          const length = parseFloat(vertical ? line.height : line.width);
-          const stroke = vertical ? line.borderRightStyle : line.borderTopStyle;
-          return gap > 0 && Math.abs(length - gap) < 2 && stroke === 'solid' &&
-            head.content !== 'none' && head.borderTopStyle === 'solid' &&
-            nodes.every(node => node.getBoundingClientRect().right <= innerWidth);
-        }""", width == 390)
+        bars = diagram.locator(".workflow-steps > li")
+        assert bars.evaluate_all("""nodes => {
+          const bounds = nodes.map(node => node.getBoundingClientRect());
+          return bounds.every((box, i) => box.width > 0 && box.right <= innerWidth &&
+            (!i || box.top >= bounds[i - 1].bottom));
+        }""")
+        enrich = diagram.locator("[data-lane=enrich] li")
+        assert enrich.first.bounding_box()["x"] < enrich.last.bounding_box()["x"]
+        if width == 1280:
+            headings = route.all()
+            assert headings[0].bounding_box()["y"] == headings[-1].bounding_box()["y"]
     plan.click()
     commit.click()
     expect(route.last).to_have_text("Approve")
@@ -80,6 +78,30 @@ def test_workflow_diagram_tracks_effective_phases_and_commit(graph_browser):
             toggle.click()
     expect(diagram.get_by_text("Нет участвующих фаз")).to_be_visible()
     expect(route).to_have_count(0)
+
+
+def test_timeline_follows_selected_steps_in_engine_order(graph_browser):
+    from playwright.sync_api import expect
+    page, _, _, _ = graph_browser
+    timeline = page.get_by_role("region", name="Схема воркфлоу")
+    enrich = timeline.locator("[data-lane=enrich] li")
+    card = page.locator(".graph-node[data-phase=enrich]")
+    research = card.get_by_role("button", name="Enrich · Исследование кода", exact=True)
+    if research.get_attribute("aria-pressed") == "true":
+        research.click()
+    expect(enrich.filter(has_text="Исследование кода")).to_have_count(0)
+    research.click()
+    card.get_by_label("Кто отвечает").select_option("ai_panel")
+    card.get_by_label("Глубина брифинга").select_option("medium")
+    expect(enrich).to_have_text([
+        "Глоссарий", "Брифинг · AI-консилиум Средний · 5–7 вопросов", "База знаний", "Исследование кода",
+    ], use_inner_text=True)
+    verify = page.locator(".graph-node[data-phase=verify]")
+    checks = timeline.locator("[data-lane=verify] li")
+    tests = verify.get_by_role("button", name="Verify · Тесты", exact=True)
+    tests.click()
+    tests.click()
+    assert checks.all_text_contents().index("Линтер") < checks.all_text_contents().index("Тесты")
 
 
 def test_graph_build_dependencies_and_gate_role_settings(graph_browser):
