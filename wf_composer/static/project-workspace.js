@@ -93,10 +93,11 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     history.replaceState(null, "", "#" + params.toString());
   }
 
-  function progress(value, name) {
+  function progress(value, name, showLabel = true) {
     const meter = el("div", undefined, "workspace-progress");
     const label = el("div");
-    label.append(el("span", "Выполнение"), el("b", Math.round(value) + "%"));
+    if (showLabel) label.append(el("span", "Выполнение"));
+    label.append(el("b", Math.round(value) + "%"));
     const track = el("progress");
     track.max = 100;
     track.value = value;
@@ -176,6 +177,10 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       card.onclick = () => openDetails(target, kind);
       return card;
     }
+    function cardFooter(card, value, id, waiting) {
+      const status = value === 100 ? "Завершено" : waiting ? statuses.waiting : "Выполняется";
+      card.append(progress(value, id, false), el("small", status, "workspace-card-status"));
+    }
     function storyCard(story, group, epicIndex, storyIndex) {
       const target = group.ungrouped ? {snapshot: story} : {epicIndex, storyIndex};
       const card = cardButton(group.ungrouped ? "snapshot" : "story", story, "Стори " + story.id + " · " + story.title, target);
@@ -187,14 +192,15 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
         branch.title = story.branch;
         card.append(branch);
       }
-      card.append(progress(story.stage[2], story.id), el("small", [story.stage[1], story.status].filter(Boolean).join(" · ")));
+      cardFooter(card, story.stage[2], story.id, story.status === statuses.waiting);
       return card;
     }
     function epicCard(group, epicIndex) {
       const card = cardButton("epic", group, "Эпик " + group.id + " · " + group.title, {epicIndex});
       const finished = group.stories.filter(s => s.stage[0] === "done").length;
-      card.append(el("small", "Эпик · " + (group.id || "Без ID")), el("strong", group.title || "Без названия"),
-        el("p", finished + " / " + group.stories.length + " стори завершено"), progress(group.progress, group.id));
+      card.append(el("small", group.id || "Без ID"), el("strong", group.title || "Без названия"),
+        el("p", finished + " / " + group.stories.length + " стори завершено"));
+      cardFooter(card, group.progress, group.id, group.stories.some(story => story.status === statuses.waiting));
       return card;
     }
     function drawBoard() {

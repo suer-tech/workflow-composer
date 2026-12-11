@@ -102,7 +102,7 @@
 .workspace-kanban-column > header span { color: var(--muted-foreground); }
 .workspace-column-empty { margin: 8px; padding: 20px 0; text-align: center; color: var(--muted-foreground); border: 1px dashed var(--line-soft); }
 .workspace-story-card { min-width: 0; padding: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 2px; }
-.workspace-kanban-column .workspace-story-card { display: block; width: calc(100% - 16px); margin: 8px; text-align: left; }
+.workspace-kanban-column .workspace-story-card { display: flex; flex-direction: column; min-height: 214px; width: calc(100% - 16px); margin: 8px; text-align: left; }
 .workspace-story-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .workspace-story-branch { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .workspace-epic-card { border-top: 2px solid var(--success); }
@@ -110,7 +110,9 @@
 .workspace-story-card p { font-size: 12px; color: var(--muted-foreground); }
 .workspace-card-meta { display: flex; justify-content: space-between; gap: 6px; }
 .workspace-story-card small, .workspace-card-meta, .workspace-progress { font: 10px/1.5 var(--font-mono); color: var(--muted-foreground); overflow-wrap: anywhere; }
-.workspace-story-card > small:last-child { display: block; padding-top: 8px; border-top: 1px solid var(--border); }
+.workspace-story-card .workspace-progress { margin: auto 0 12px; padding-top: 14px; }
+.workspace-story-card .workspace-progress > div { justify-content: flex-end; }
+.workspace-card-status { padding-top: 10px; border-top: 1px solid var(--border); }
 .workspace-progress { margin: 12px 0; }
 .workspace-progress > div { display: flex; justify-content: space-between; gap: 8px; }
 .workspace-progress b { color: var(--success); font-weight: 400; }
