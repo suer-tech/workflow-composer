@@ -38,6 +38,50 @@ def graph_browser(tmp_path, monkeypatch):
         server.server_close()
 
 
+def test_workflow_diagram_tracks_effective_phases_and_commit(graph_browser):
+    from playwright.sync_api import expect
+    page, _, _, _ = graph_browser
+    diagram = page.get_by_role("region", name="Схема воркфлоу")
+    route = diagram.get_by_role("listitem")
+    phases = page.locator("[data-toggle-phase]")
+    for toggle in phases.all():
+        if toggle.get_attribute("aria-pressed") == "false":
+            toggle.click()
+    commit = page.get_by_role("button", name="Commit · автокоммит")
+    if commit.get_attribute("aria-pressed") == "false":
+        commit.click()
+    expect(route).to_have_text(["Enrich", "Architect", "Plan", "Test-First", "Build", "Verify", "Review", "Approve", "Commit"])
+    plan = page.get_by_label("Включить фазу Plan", exact=True)
+    plan.click()
+    for width in (390, 1280):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert route.evaluate_all("""(nodes, vertical) => {
+          const target = nodes.find(node => node.textContent === 'Test-First');
+          const source = target.previousElementSibling;
+          if (source.textContent !== 'Architect') return false;
+          const from = source.getBoundingClientRect(), to = target.getBoundingClientRect();
+          const line = getComputedStyle(target, '::before'), head = getComputedStyle(target, '::after');
+          const gap = vertical ? to.top - from.bottom : to.left - from.right;
+          const length = parseFloat(vertical ? line.height : line.width);
+          const stroke = vertical ? line.borderRightStyle : line.borderTopStyle;
+          return gap > 0 && Math.abs(length - gap) < 2 && stroke === 'solid' &&
+            head.content !== 'none' && head.borderTopStyle === 'solid' &&
+            nodes.every(node => node.getBoundingClientRect().right <= innerWidth);
+        }""", width == 390)
+    plan.click()
+    commit.click()
+    expect(route.last).to_have_text("Approve")
+    commit.click()
+    page.get_by_label("Включить фазу Build", exact=True).click()
+    expect(route).to_have_text(["Enrich", "Architect", "Plan", "Test-First"])
+    expect(diagram.locator(".workflow-omitted span")).to_have_text(["Вне маршрута", "Build", "Verify", "Review", "Approve"])
+    for toggle in phases.all():
+        if toggle.get_attribute("aria-pressed") == "true":
+            toggle.click()
+    expect(diagram.get_by_text("Нет участвующих фаз")).to_be_visible()
+    expect(route).to_have_count(0)
+
+
 def test_graph_build_dependencies_and_gate_role_settings(graph_browser):
     from playwright.sync_api import expect
     page, app, pid, tid = graph_browser

@@ -263,6 +263,13 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     el("h4", "Исполнение и приёмка", "tier-label"), executionTier);
   list.append(pipeline);
   const mapHeading = el("div", null, "graph-heading");
+  const diagram = el("section", null, "workflow-diagram");
+  diagram.setAttribute("aria-label", "Схема воркфлоу");
+  const route = el("ol", null, "workflow-route");
+  route.setAttribute("aria-label", "Порядок выполнения");
+  const emptyRoute = el("p", "Нет участвующих фаз", "graph-note");
+  const omitted = el("p", null, "workflow-omitted graph-note");
+  diagram.append(route, emptyRoute, omitted);
   const phaseCount = el("span", null, "graph-note");
   const mapTools = el("div", null, "graph-map-tools");
   let zoom = 1;
@@ -291,11 +298,15 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     const next = Math.max(.6, Math.min(1.8, Math.round((zoom - Math.sign(event.deltaY) * .1) * 10) / 10));
     scaleMap(next, event.clientX - rect.left, event.clientY - rect.top);
   }, {passive:false});
-  mapTools.append(phaseCount, resetZoom);
+  mapTools.append(phaseCount);
   mapHeading.append(el("h3", "Карта фаз"), mapTools);
+  const settingsHeading = el("div", null, "graph-heading phase-settings-heading");
+  const zoomTools = el("div", null, "graph-map-tools");
+  zoomTools.append(resetZoom);
+  settingsHeading.append(el("h3", readOnly ? "Параметры фаз" : "Настройка фаз"), zoomTools);
   const recentTransition = el("p", null, "graph-note");
   recentTransition.hidden = true;
-  map.append(mapHeading, list, storyFlow, recentTransition);
+  map.append(mapHeading, diagram, settingsHeading, list, storyFlow, recentTransition);
   layout.append(map);
   if (storiesPanel) layout.append(storiesPanel);
   (inspectorHost || layout).append(inspector);
@@ -423,6 +434,16 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     node.dataset.state = build && checked ? "on" : "off";
     return node;
   }
+  function drawDiagram(enabledPhases) {
+    const titles = enabledPhases.map(([, title]) => title);
+    if (draft.phases.build.enabled && draft.completion.auto_commit) titles.push("Commit");
+    route.replaceChildren(...titles.map(title => el("li", title)));
+    route.hidden = !titles.length;
+    emptyRoute.hidden = Boolean(titles.length);
+    const skipped = PHASES.filter(phase => !enabledPhases.includes(phase));
+    omitted.hidden = !skipped.length;
+    omitted.replaceChildren(el("span", "Вне маршрута"), ...skipped.map(([, title]) => el("span", title)));
+  }
   function drawMap() {
     const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
     const offsets = [...list.querySelectorAll(".phase-steps")].map(node => node.scrollTop);
@@ -430,6 +451,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     contextTier.replaceChildren();
     executionTier.replaceChildren();
     const enabledPhases = PHASES.filter(([id]) => draft.phases[id].enabled && (!dependants.has(id) || draft.phases.build.enabled));
+    drawDiagram(enabledPhases);
     phaseCount.textContent = "Включено фаз · " + enabledPhases.length + " / " + PHASES.length;
     const buildEnabled = draft.phases.build.enabled;
     flowTitle.textContent = buildEnabled ? (draft.phases.plan.enabled ? "Общий план → Story" : "Задача → Story") : "Build выключен";
