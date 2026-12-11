@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -98,6 +98,10 @@ class MonitorBrowserTests(unittest.TestCase):
         expect(decision).to_contain_text("Черновик сохранён.")
         page.reload()
         expect(decision.get_by_label("Название стори")).to_have_value("Загрузить файл")
+        self.visit("tasks")
+        page.get_by_role("button", name="Детали задачи", exact=True).click()
+        page.get_by_role("button", name="Редактор и утверждение").click()
+        expect(decision.get_by_label("Название стори")).to_have_value("Загрузить файл")
         confirm.click()
         expect(page.locator(".run-indicator")).to_have_text("Завершён", timeout=10000)
         run = page.evaluate("new URLSearchParams(location.hash.slice(1)).get('r')")
@@ -126,15 +130,15 @@ class MonitorBrowserTests(unittest.TestCase):
         expect(feed).not_to_contain_text("read")
         self.assertEqual(self.errors, [])
 
-    def test_board_waiting_priority_and_missing_worktree(self):
+    def test_board_bookmark_shows_waiting_task_and_missing_run_worktree(self):
         self.seed_waiting_run()
         self.visit("board")
-        columns = self.page.locator(".mon-column")
-        expect(columns).to_have_count(10)
-        waiting = self.page.locator('[data-column="Enrich"]')
+        waiting = self.page.locator(".project-task-select[aria-pressed=true]")
         expect(waiting).to_contain_text(self.task["id"])
         expect(waiting).to_contain_text("Ожидает решения")
-        waiting.get_by_role("button", name="Файлы и diff").click()
+        self.assertEqual(parse_qs(urlsplit(self.page.url).fragment)["v"], ["tasks"])
+        self.page.get_by_role("button", name="Открыть пульт").click()
+        self.page.get_by_role("tab", name="Diff", exact=True).click()
         expect(self.page.get_by_text("Для этой задачи рабочее дерево недоступно.")).to_be_visible()
         self.assertEqual(self.errors, [])
 
@@ -238,20 +242,20 @@ class MonitorBrowserTests(unittest.TestCase):
         folder.mkdir()
         (folder / "main.txt").write_text("new line\n", encoding="utf-8")
         self.visit("board")
-        picker = self.page.get_by_label("Проект на доске")
-        picker.select_option("")
-        expect(self.page.locator(".mon-card")).to_have_count(2)
+        picker = self.page.get_by_label("Проект", exact=True)
         picker.select_option(other["id"])
-        expect(self.page.locator(".mon-card")).to_have_count(1)
-        expect(self.page.locator(".mon-card")).to_contain_text(second["id"])
+        expect(self.page.locator(".project-task-select")).to_have_count(1)
+        expect(self.page.locator(".project-task-select")).to_contain_text(second["id"])
         picker.select_option(self.project["id"])
-        self.page.get_by_role("button", name="Файлы и diff").click()
-        expect(self.page.locator(".mon-output pre")).to_contain_text("+new line")
+        self.page.get_by_role("button", name="Открыть пульт").click()
+        self.page.get_by_role("tab", name="Diff", exact=True).click()
+        output = self.page.get_by_role("tabpanel", name="Diff").locator(".mon-output pre")
+        expect(output).to_contain_text("+new line")
         self.page.get_by_text("lib/", exact=True).click()
         self.page.get_by_role("button", name="main.txt", exact=True).click()
-        expect(self.page.locator(".mon-output pre")).to_have_text("new line\n")
+        expect(output).to_have_text("new line\n")
         self.page.get_by_role("button", name="Изменения файла lib/main.txt").click()
-        expect(self.page.locator(".mon-output pre")).to_contain_text("+new line")
+        expect(output).to_contain_text("+new line")
         self.assertEqual(self.errors, [])
 
     def test_artifacts_report_and_mobile_monitor(self):

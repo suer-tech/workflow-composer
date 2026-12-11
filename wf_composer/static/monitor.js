@@ -494,7 +494,7 @@ function decisionForm(ctx,path,d,refresh,phase) {
   box.append(form);return box;
 }
 
-function explorer(root, ctx, task) {
+export function explorer(root, ctx, task) {
   const title = node("h3", "Рабочее дерево задачи");
   const errors = status(), tree = group("mon-tree"), output = group("mon-output");
   const path = "/tasks/" + enc(idOf(task)); let ticket = 0;
@@ -550,52 +550,6 @@ function explorer(root, ctx, task) {
     } catch(e) {problem(errors,e,load);}
   }
   load();
-}
-
-function board(root,ctx,live) {
-  const errors=status(), board=group("mon-board"), files=group("mon-panel");
-  files.hidden=true;let previous, generation=0, loadingGeneration;
-  const picker=select([["","Все проекты"]]);
-  if(ctx.projectId) picker.add(new Option(ctx.projectId,ctx.projectId));picker.value=ctx.projectId||"";
-  ctx.api("/projects").then(projects=>{
-    if (!live())return;const wanted=picker.value;picker.replaceChildren(new Option("Все проекты",""));
-    for (const p of projects) picker.add(new Option(p.name,p.id));picker.value=wanted;
-  }).catch(e=>{if(live()) problem(errors,e);});
-  picker.onchange=()=>{generation++;previous=null;files.hidden=true;board.replaceChildren();load();};
-  root.append(group("mon-controls mon-board-toolbar", field("Проект на доске",picker)),errors,board,files);
-  async function load() {
-    if (loadingGeneration===generation || !live()) return;const active=generation;loadingGeneration=active;
-    try {
-      const data = await ctx.api("/board"+(picker.value?"?project_id="+enc(picker.value):""));
-      if (!live() || active!==generation) return;
-      const snapshot=JSON.stringify(data);errors.textContent="";
-      if (snapshot===previous) return; previous=snapshot;
-      board.replaceChildren();
-      data.columns.forEach(({name, tasks: entries})=>{
-        const section=node("section",undefined,"mon-column");section.dataset.column=name;
-        const label = {Backlog:"Бэклог", Done:"Завершено"}[name] ?? name;
-        const heading = node("header",undefined,"mon-column-head");
-        heading.append(node("h3",label), node("span",entries.length));
-        const cards = group("mon-column-body");
-        section.append(heading, cards);
-        for (const row of entries) {
-          const task=row.task ?? row;
-          const item=node("article",undefined,"mon-card");
-          const open=button(task.title ?? task.prompt ?? idOf(task),()=>ctx.onTask?.(idOf(task),task.project_id));
-          const caption=!picker.value && task.project_name ? task.project_name+" · "+idOf(task) : idOf(task);
-          item.dataset.status = row.status ?? "";
-          open.classList.add("mon-task-title");
-          item.append(node("small",caption),open);
-          if (STATES[row.status]) item.append(node("span",STATES[row.status],"mon-tag"));
-          item.append(group("mon-card-footer",button("Файлы и diff",()=>{files.hidden=false;explorer(files,ctx,task);files.scrollIntoView({block:"nearest"});})));
-          cards.append(item);
-        }
-        board.append(section);
-      });
-    } catch(e) {if(live() && active===generation) problem(errors,e,load);}
-    finally {if(active===loadingGeneration) loadingGeneration=undefined;}
-  }
-  load(); const timer=setInterval(load,3500); return ()=>clearInterval(timer);
 }
 
 const GROUPS=[["phase","Фаза"],["agent","Агент"],["story","Стори"],["task","Задача"],["project","Проект"],["model","Модель"],["period","Период"]];
@@ -771,7 +725,7 @@ function hierarchy(root,ctx,live,approvePlan=null) {
 export function mountMonitor(container,ctx) {
   const root=group("wf-monitor");container.replaceChildren(root);let active=true;
   const live=()=>active && container.contains(root);
-  const fn={command:monitor,monitor,board,analytics,hierarchy}[ctx.view] ?? monitor;
+  const fn={command:monitor,monitor,analytics,hierarchy}[ctx.view] ?? monitor;
   const dispose=fn(root,ctx,live);
   return ()=>{active=false;dispose?.();};
 }

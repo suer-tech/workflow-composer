@@ -122,11 +122,12 @@ class BoardFileBrowserTests(unittest.TestCase):
             browser = driver.chromium.launch(channel="chrome", headless=True)
             stack.callback(browser.close)
             page = browser.new_page()
-            page.goto(server.origin + "/#" + urlencode({"p": project["id"], "v": "board"}))
-            output = page.locator(".mon-output")
+            output = page.get_by_role("tabpanel", name="Diff").locator(".mon-output")
             for task, content in ((first, "first task"), (second, "original")):
-                card = page.locator(".mon-card").filter(has_text=task)
-                card.get_by_role("button", name="Файлы и diff").click()
+                page.goto(server.origin + "/#" + urlencode({"p": project["id"], "v": "board", "t": task}))
+                expect(page.locator(".project-task-select[aria-pressed=true]")).to_contain_text(task)
+                page.get_by_role("button", name="Открыть пульт").click()
+                page.get_by_role("tab", name="Diff", exact=True).click()
                 if task == first:
                     expect(output).to_contain_text("deleted file mode")
                 else:

@@ -126,9 +126,13 @@ function gitDialog(p){
 }
 $("open-project").onclick=projectDialog;
 function taskDialog(p){
-  const prompt=field("Постановка задачи","textarea",{required:true,placeholder:"Какой результат должен получить пользователь?"});
-  dialog("Новая задача",[prompt.wrap],"Создать задачу",async()=>{
-    const task=await api("/projects/"+esc(p.id)+"/tasks",{prompt:prompt.input.value.trim()});
+  const title=field("Название","text",{required:true});
+  const description=field("Описание","textarea",{placeholder:"Какой результат должен получить пользователь?"});
+  dialog("Новая задача",[title.wrap,description.wrap],"Создать задачу",async()=>{
+    const name=title.input.value.trim();
+    if(!name) throw new Error("Введите название задачи.");
+    const prompt=[name,description.input.value.trim()].filter(Boolean).join("\n\n");
+    const task=await api("/projects/"+esc(p.id)+"/tasks",{prompt});
     return ()=>go(p.id,"graph",task.id);
   });
 }
@@ -140,7 +144,10 @@ async function go(p,view,t="",r="") {
   const before=new URLSearchParams(location.hash.slice(1));
   if(before.get("v")==="tasks" && before.get("p")) overviewHashes.set(before.get("p"),before.toString());
   const hash=view==="tasks" && !t && overviewHashes.has(p) ? overviewHashes.get(p) : hashFor(p,view,t,r);
-  if(location.hash.slice(1)!==hash) history.pushState(null,"","#"+hash);
+  if(location.hash.slice(1)!==hash) {
+    const state=taskViews.has(view) && overviewHashes.has(p) ? {overview:overviewHashes.get(p)} : null;
+    history.pushState(state,"","#"+hash);
+  }
   await render();
 }
 function sidebar(p, view, tid) {
@@ -166,14 +173,13 @@ function sidebar(p, view, tid) {
     },Boolean(taskViews.has(view) && tid));
     for(const [key,label] of Object.entries(nav)) {
       const overlay=tid && taskViews.has(view) && ["analytics","settings"].includes(key);
-      section(label,navIcons[key],overlay?()=>projectTool(p,key):()=>go(p.id,key),view===key || (key==="tasks" && view==="board"));
+      section(label,navIcons[key],overlay?()=>projectTool(p,key):()=>go(p.id,key),view===key);
     }
     commands.push({label:"Новая задача",action:()=>taskDialog(p)});
-    commands.push({label:"Доска задач проекта",action:()=>go(p.id,"board")});
   }
   commands.push({label:"Сменить тему",action:()=>$("theme").click()});
   updateCommands(()=>[...commands,...taskCommands()]);
-  $("route-status").textContent=p ? (taskViews.has(view)?"Пульт задачи":nav[view] || "Доска задач")+" / "+p.name : "Рабочее пространство";
+  $("route-status").textContent=p ? (taskViews.has(view)?"Пульт задачи":nav[view] || nav.tasks)+" / "+p.name : "Рабочее пространство";
 }
 const updateCommands=setupCommands(notice);
 setupTheme();
@@ -206,8 +212,10 @@ async function render() {
   if(typeof cleanup==="function") cleanup(); cleanup=null; graph=null; taskCommands=()=>[];
   notice(""); const params=new URLSearchParams(location.hash.slice(1));
   const p=projects.find(x=>x.id===params.get("p")) || projects[0];
-  const view=params.get("v") || "tasks", tid=params.get("t");
+  const requested=params.get("v");
+  const view=requested==="board" ? "tasks" : requested || "tasks", tid=params.get("t");
   const rid=params.get("r");
+  if(p && taskViews.has(view) && history.state?.overview) overviewHashes.set(p.id,history.state.overview);
   current=hashFor(p?.id,view,tid,rid);
   sidebar(p,view,tid); const root=el("div");
   $("content").replaceChildren(root);
@@ -231,13 +239,12 @@ async function render() {
       if(id===generation) cleanup=release; else release();
       return;
     }
-    if(view==="board"||view==="analytics"){
-      if(view==="board") root.append(btn("← В задачи",()=>go(p.id,"tasks")));
-      head(root,nav[view] || "Доска задач",p.name);
+    if(view==="analytics"){
+      head(root,nav[view],p.name);
       const {mountMonitor}=await import("./monitor.js");
       if(id!==generation) return;
-      const boardBody=el("div"); root.append(boardBody);
-      const release=await mountMonitor(boardBody,{api,projectId:p.id,task:null,run:null,view,onTask:(t,projectId)=>go(projectId||p.id,"monitor",t)});
+      const body=el("div"); root.append(body);
+      const release=mountMonitor(body,{api,projectId:p.id,view});
       if(id===generation) cleanup=release; else if(typeof release==="function") release(); return;
     }
     const task=await api("/tasks/"+esc(tid));
@@ -268,7 +275,7 @@ async function render() {
 async function taskList(root,p){
   const {mountProjectWorkspace}=await import("./project-workspace.js");
   if(!location.hash && root.isConnected) history.replaceState(null,"","#"+hashFor(p.id,"tasks"));
-  return mountProjectWorkspace(root,p,{el,btn,api,dialog,field,openBoard:()=>go(p.id,"board"),openTask:(task,view)=>go(p.id,view,task.id),
+  return mountProjectWorkspace(root,p,{el,btn,api,dialog,field,openTask:(task,view)=>go(p.id,view,task.id),
     onSelect:task=>recentTasks.set(p.id,task.id),
     createTask:()=>taskDialog(p)});
 }

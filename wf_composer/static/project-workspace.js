@@ -1,3 +1,5 @@
+import {openWorkspaceDetails} from "./workspace-details.js";
+
 const statuses = {
   running: "В работе", waiting: "Ожидает решения", done: "Завершена", failed: "Ошибка", stopped: "Остановлена",
 };
@@ -32,14 +34,11 @@ function taskGroups(hierarchy, run, phases) {
   return groups;
 }
 
-export async function mountProjectWorkspace(root, project, {el, btn, api, openTask, openBoard, createTask, onSelect, dialog, field}) {
+export async function mountProjectWorkspace(root, project, {el, btn, api, openTask, createTask, onSelect, field}) {
   const loadTasks = () => api("/projects/" + encodeURIComponent(project.id) + "/workspace");
   let tasks = await loadTasks();
   const state = new URLSearchParams(location.hash.slice(1));
   let selected, refreshDetail;
-  let view = state.get("view") === "kanban" ? "kanban" : "hierarchy";
-  let kind = state.get("kind") === "epics" ? "epics" : "stories";
-
   root.className = "project-workspace";
   const intro = el("header", undefined, "project-intro");
   const title = el("div"), name = el("h1", project.name), cursor = el("span", "_");
@@ -84,7 +83,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
   search.value = state.get("q") || "";
   const items = el("div", undefined, "project-task-list");
   const appendTask = btn("+ Добавить задачу", createTask, "add-task-button");
-  list.append(listHeading, search, items, appendTask, btn("Доска задач", openBoard, "workspace-board-link"));
+  list.append(listHeading, search, items, appendTask);
   layout.append(list, detail);
   root.append(layout);
 
@@ -92,8 +91,6 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     const params = new URLSearchParams({p: project.id, v: "tasks"});
     if (selected) params.set("t", selected.id);
     if (search.value) params.set("q", search.value);
-    params.set("view", view);
-    if (view === "kanban") params.set("kind", kind);
     history.replaceState(null, "", "#" + params.toString());
   }
 
@@ -137,79 +134,85 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     section.append(label, btn("Открыть пульт →", () => openTask(task, "graph"), "primary"));
     detail.append(section);
     const toolbar = el("div", undefined, "workspace-toolbar");
-    const tabs = el("div", undefined, "workspace-tabs");
-    const hierarchyTab = btn("Иерархия", () => switchView("hierarchy"));
-    const kanbanTab = btn("Канбан", () => switchView("kanban"));
-    tabs.append(hierarchyTab, kanbanTab);
-    toolbar.append(tabs, btn("Редактировать иерархию", () => openTask(task, "hierarchy")));
-    if (task.run_id) toolbar.append(btn("Открыть запуск", () => openTask(task, "monitor")));
-
-    const actions = el("div", undefined, "workspace-entry-actions");
-    const addEpic = btn("+ Эпик", () => addNode(false));
-    const addStory = btn("+ Стори", () => addNode(true));
-    addEpic.disabled = addStory.disabled = true;
-    actions.append(addEpic, addStory);
-    toolbar.append(actions);
-    const options = el("div", undefined, "workspace-board-options");
-    const storiesButton = btn("Стори", () => switchKind("stories"));
-    const epicsButton = btn("Эпики", () => switchKind("epics"));
-    options.append(storiesButton, epicsButton, el("small", "Этапы стори обновляются по событиям запуска."));
+    const details = btn("Детали задачи", () => openDetails({}));
+    const addEpic = btn("+ Эпик", () => openDetails({add: "epic"}));
+    const addStory = btn("+ Стори", () => openDetails({add: "story"}));
+    details.disabled = addEpic.disabled = addStory.disabled = true;
+    const runLink = btn("Открыть запуск", () => openTask(task, "monitor"));
+    runLink.hidden = !task.run_id;
+    toolbar.append(details, addEpic, addStory, runLink);
     const hint = el("small", undefined, "workspace-tree-summary");
     const feedback = el("div", undefined, "workspace-data-error");
     feedback.setAttribute("role", "status");
-    const tree = el("div", undefined, "epic-hierarchy");
+    const tree = el("div");
     tree.append(el("p", "Загрузка иерархии…", "muted"));
-    detail.append(toolbar, options, hint, feedback, tree);
+    detail.append(toolbar, hint, feedback, tree);
 
     const hierarchyPath = "/tasks/" + encodeURIComponent(task.id) + "/hierarchy";
-    const runPath = task.run_id && "/runs/" + encodeURIComponent(task.run_id);
-    let hierarchy, groups = [], loading = false, signature;
+    let hierarchy, groups = [], signature, requestNumber = 0, approvalView = "hierarchy";
     const live = () => tree.isConnected;
-    function storyCard(story, group) {
-      const card = el("article", undefined, "workspace-story-card");
+    function focusCard(key) {
+      const card = Array.from(tree.querySelectorAll("[data-card-key]")).find(node => node.dataset.cardKey === key);
+      (card || details).focus();
+    }
+    function openDetails(target, kind) {
+      openWorkspaceDetails(detail, task, hierarchy, groups, target, {el, btn, field,
+        save: async (epics, revision) => {
+          try {
+            await api(hierarchyPath, {action: "save", revision, epics});
+          } finally {
+            await loadDetail();
+          }
+        },
+        openApproval: () => openTask(task, approvalView),
+        restoreFocus: id => {
+          if (live() && (kind || document.activeElement === document.body)) {
+            focusCard(id === undefined ? undefined : kind + ":" + id);
+          }
+        },
+      });
+    }
+    function cardButton(kind, node, label, target) {
+      const card = el("button", undefined, "workspace-story-card");
+      if (kind === "epic") card.classList.add("workspace-epic-card");
+      card.type = "button";
+      card.setAttribute("aria-label", label);
+      card.dataset.cardKey = kind + ":" + node.id;
+      card.onclick = () => openDetails(target, kind);
+      return card;
+    }
+    function storyCard(story, group, epicIndex, storyIndex) {
+      const target = group.ungrouped ? {snapshot: story} : {epicIndex, storyIndex};
+      const card = cardButton(group.ungrouped ? "snapshot" : "story", story, "Стори " + story.id + " · " + story.title, target);
       const meta = el("div", undefined, "workspace-card-meta");
       meta.append(el("span", story.id || "Стори"), el("span", group.id));
       card.append(meta, el("strong", story.title || "Без названия"));
-      if (story.description && story.description !== story.title) card.append(el("p", story.description));
-      if (story.branch) card.append(el("small", "Ветка задачи · " + story.branch));
+      if (story.branch) {
+        const branch = el("small", "Ветка задачи · " + story.branch, "workspace-story-branch");
+        branch.title = story.branch;
+        card.append(branch);
+      }
       card.append(progress(story.stage[2], story.id), el("small", [story.stage[1], story.status].filter(Boolean).join(" · ")));
       return card;
     }
-    function epicCard(group) {
-      const card = el("article", undefined, "workspace-story-card workspace-epic-card");
+    function epicCard(group, epicIndex) {
+      const card = cardButton("epic", group, "Эпик " + group.id + " · " + group.title, {epicIndex});
       const finished = group.stories.filter(s => s.stage[0] === "done").length;
-      card.append(el("small", group.id || "Эпик"), el("strong", group.title || "Без названия"),
+      card.append(el("small", "Эпик · " + (group.id || "Без ID")), el("strong", group.title || "Без названия"),
         el("p", finished + " / " + group.stories.length + " стори завершено"), progress(group.progress, group.id));
-      card.append(btn("Показать стори", () => switchView("hierarchy", group)));
       return card;
-    }
-    function drawHierarchy() {
-      tree.className = "epic-hierarchy";
-      for (const group of groups) {
-        const section = el("section", undefined, "hierarchy-epic"), header = el("header");
-        const heading = el("div");
-        heading.append(el("span", group.id || (group.ungrouped ? "Запуск" : "Эпик"), "eyebrow"),
-          el("h4", group.title || "Без названия"));
-        header.append(heading, el("small", "Стори: " + group.stories.length), progress(group.progress, group.id || group.title));
-        if (!group.ungrouped) {
-          const add = btn("+", () => addNode(true, group));
-          add.setAttribute("aria-label", "Добавить стори в " + (group.id || group.title));
-          header.append(add);
-        }
-        section.append(header);
-        if (group.description) section.append(el("p", group.description));
-        const stories = el("div", undefined, "hierarchy-stories");
-        for (const story of group.stories) stories.append(storyCard(story, group));
-        if (!group.stories.length) stories.append(el("p", "Стори пока нет.", "muted"));
-        section.append(stories);
-        tree.append(section);
-      }
     }
     function drawBoard() {
       tree.className = "workspace-kanban";
-      const cards = kind === "stories"
-        ? groups.flatMap(group => group.stories.map(story => ({stage: story.stage[0], node: storyCard(story, group)})))
-        : groups.filter(group => !group.ungrouped).map(group => ({stage: group.stage[0], node: epicCard(group)}));
+      const cards = [];
+      for (const [index, group] of groups.entries()) {
+        if (!group.ungrouped) cards.push({stage: group.stage[0], node: epicCard(group, index)});
+      }
+      for (const [index, group] of groups.entries()) {
+        group.stories.forEach((story, storyIndex) => {
+          cards.push({stage: story.stage[0], node: storyCard(story, group, index, storyIndex)});
+        });
+      }
       for (const [id, name] of allStages) {
         const entries = cards.filter(card => card.stage === id);
         if (prepareStages.some(([stage]) => stage === id) && !entries.length) continue;
@@ -224,76 +227,36 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       }
     }
     function draw() {
-      hierarchyTab.setAttribute("aria-pressed", String(view === "hierarchy"));
-      kanbanTab.setAttribute("aria-pressed", String(view === "kanban"));
-      storiesButton.setAttribute("aria-pressed", String(kind === "stories"));
-      epicsButton.setAttribute("aria-pressed", String(kind === "epics"));
-      options.hidden = view !== "kanban";
       if (!hierarchy) return;
+      const focus = tree.contains(document.activeElement) && document.activeElement.dataset.cardKey;
       tree.replaceChildren();
       const realEpics = groups.filter(group => !group.ungrouped);
       hint.textContent = (hierarchy.draft !== null ? "Черновик · " : "")
         + "Эпики: " + realEpics.length + " · Стори: " + groups.reduce((count, group) => count + group.stories.length, 0);
-      addEpic.disabled = false;
+      details.disabled = addEpic.disabled = false;
       addStory.disabled = !realEpics.length;
-      if (view === "kanban") drawBoard();
-      else if (groups.length) drawHierarchy();
-      else {
-        tree.className = "epic-hierarchy";
-        const empty = el("div", undefined, "workspace-empty");
-        empty.append(el("h3", "Разложите задачу на эпики"), el("p", "Добавьте эпики и стори или запросите разбиение у агента."),
-          btn("Создать эпик", () => addNode(false), "primary"));
-        tree.append(empty);
+      if (groups.length) {
+        drawBoard();
+      } else {
+        tree.className = "workspace-empty";
+        tree.append(el("h3", "Разложите задачу на эпики"), el("p", "Добавьте первый эпик, чтобы создать стори."),
+          btn("Создать эпик", () => openDetails({add: "epic"}), "primary"));
       }
-    }
-    function switchView(value, group) {
-      view = value;
-      updateAddress();
-      draw();
-      if (group) tree.children[groups.indexOf(group)]?.scrollIntoView({block: "nearest"});
-    }
-    function switchKind(value) {
-      kind = value;
-      updateAddress();
-      draw();
-    }
-    function addNode(story, preferredGroup) {
-      const source = structuredClone(hierarchy.draft ?? hierarchy.accepted);
-      const revision = hierarchy.revision;
-      const name = field("Название", "text", {required: true});
-      const nodes = [name.wrap];
-      const used = new Set(source.flatMap(epic => [epic.id, ...epic.stories.map(entry => entry.id)]));
-      let number = 1;
-      const prefix = story ? "STR-" : "EPIC-";
-      while (used.has(prefix + String(number).padStart(2, "0"))) number++;
-      const id = field("ID", "text", {required: true, value: prefix + String(number).padStart(2, "0")});
-      nodes.push(id.wrap);
-      let parent;
-      if (story) {
-        parent = field("Эпик новой стори", "select", {items: source.map((epic, i) => [String(i), [epic.id, epic.title].filter(Boolean).join(" · ") || "Без названия"])});
-        if (preferredGroup) parent.input.value = String(groups.indexOf(preferredGroup));
-        nodes.push(parent.wrap);
-      }
-      dialog(story ? "Новая стори" : "Новый эпик", nodes, "Сохранить черновик", async () => {
-        const node = {id: id.input.value.trim(), title: name.input.value.trim(), description: ""};
-        if (!node.id || !node.title) throw new Error("Заполните ID и название.");
-        if (used.has(node.id)) throw new Error("Такой ID уже есть в иерархии.");
-        const epics = structuredClone(source);
-        if (story) epics[Number(parent.input.value)].stories.push(node);
-        else epics.push({...node, stories: []});
-        await api(hierarchyPath, {action: "save", revision, epics});
-        return () => live() && loadDetail();
-      });
+      if (focus) focusCard(focus);
     }
     async function loadDetail() {
-      if (loading || !live()) return;
-      loading = true;
+      if (!live()) return;
+      const request = ++requestNumber;
+      const currentTask = selected;
+      const runPath = currentTask.run_id && "/runs/" + encodeURIComponent(currentTask.run_id);
+      runLink.hidden = !runPath;
       try {
         const [data, run] = await Promise.all([api(hierarchyPath), runPath ? api(runPath) : null]);
-        if (!live()) return;
+        if (!live() || request !== requestNumber) return;
         feedback.replaceChildren();
         hierarchy = data;
-        const next = taskGroups(data, run, selected.story_phases);
+        approvalView = ["manual_hierarchy", "hierarchy"].includes(run?.decision?.kind) ? "monitor" : "hierarchy";
+        const next = taskGroups(data, run, currentTask.story_phases);
         const key = JSON.stringify([data.revision, next]);
         if (signature !== key) {
           groups = next;
@@ -301,12 +264,10 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
           draw();
         }
       } catch (error) {
-        if (live()) {
+        if (live() && request === requestNumber) {
           if (!hierarchy) tree.replaceChildren();
           feedback.replaceChildren(el("span", error.message), btn("Повторить загрузку", loadDetail));
         }
-      } finally {
-        loading = false;
       }
     }
     refreshDetail = loadDetail;
@@ -334,11 +295,12 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       card.append(select);
       items.append(card);
     }
-    if (next?.id !== selected?.id || next?.run_id !== selected?.run_id || !detail.firstChild) selection(next);
+    if (next?.id !== selected?.id || !detail.firstChild) selection(next);
     else selected = next;
   }
   search.oninput = () => { filter(selected?.id); updateAddress(); };
   filter(state.get("t"));
+  if (root.isConnected) updateAddress();
   const refreshError = el("p", undefined, "muted");
   refreshError.setAttribute("role", "status");
   refreshError.hidden = true;

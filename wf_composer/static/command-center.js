@@ -1,5 +1,5 @@
 import {mountGraph} from "./graph.js";
-import {mountMonitor,commandInspector} from "./monitor.js";
+import {mountMonitor,commandInspector,explorer} from "./monitor.js";
 import {icon} from "./shell.js";
 
 const esc=encodeURIComponent;
@@ -138,7 +138,7 @@ function draftHierarchy(ctx,initialEdit,initialTree) {
 
 function saveSelection(key,value){
   const params=new URLSearchParams(location.hash.slice(1)); params.set(key,value);
-  history.replaceState(null,"","#"+params);
+  history.replaceState(history.state,"","#"+params);
 }
 
 export async function mountCommandCenter(root,ctx) {
@@ -180,7 +180,10 @@ export async function mountCommandCenter(root,ctx) {
       panes[id].append(el("p",text,"muted"));
     }
     const params=new URLSearchParams(location.hash.slice(1)), initial=params.get("panel");
-    const inspector=commandInspector(panes,{initial:Object.hasOwn(panes,initial)?initial:"config",onSelect:id=>saveSelection("panel",id)});
+    const inspector=commandInspector(panes,{initial:Object.hasOwn(panes,initial)?initial:"config",onSelect(id){
+      saveSelection("panel",id);
+      if(id==="diff" && !runs.length && task.worktree) explorer(panes.diff,ctx,task);
+    }});
     canvas.tabIndex=0; canvas.dataset.commandZone="graph"; canvas.setAttribute("aria-label","Диаграмма фаз");
     const split=el("section",undefined,"mon-command-workspace preflight-workspace");
     split.append(stories.element,inspector.element); root.append(split);

@@ -21,8 +21,7 @@
 
 .project-workspace .eyebrow,
 .project-stat span,
-.project-section-title h2,
-.workspace-toolbar h3 {
+.project-section-title h2 {
   margin: 0;
   color: var(--muted-foreground);
   font: 500 11px/1.5 var(--font-mono);
@@ -32,7 +31,6 @@
 
 .project-intro p,
 .detail-heading p,
-.hierarchy-epic p,
 .workspace-empty p {
   margin: 0;
   color: var(--muted-foreground);
@@ -45,9 +43,9 @@
 .project-stat strong { font: 400 clamp(24px, 2.4vw, 36px)/1.2 var(--font-mono); letter-spacing: -.06em; }
 .project-layout { display: grid; grid-template-columns: clamp(220px, 24%, 300px) minmax(0, 1fr); min-height: 440px; }
 .project-tasks { min-width: 0; padding: 24px 20px 28px 0; border-right: 1px solid var(--border); }
-.project-section-title, .detail-heading, .workspace-toolbar, .hierarchy-epic > header { display: flex; align-items: center; gap: 12px; }
+.project-section-title, .detail-heading, .workspace-toolbar { display: flex; align-items: center; gap: 12px; }
 .project-section-title { justify-content: space-between; margin-bottom: 16px; }
-.project-section-title h2, .workspace-toolbar h3 { color: var(--foreground); }
+.project-section-title h2 { color: var(--foreground); }
 .project-add { min-width: 30px; padding: 2px 8px; color: var(--success); font-size: 18px; }
 .project-tasks .search { width: 100%; max-width: none; margin: 0 0 15px; font: 12px/1.5 var(--font-mono); }
 .project-task-list { display: grid; gap: 9px; }
@@ -73,7 +71,7 @@
 .project-task-card > button:hover { background: var(--secondary); }
 .project-task-select { display: grid; gap: 10px; padding: 13px; }
 .project-task-select strong { overflow-wrap: anywhere; font-size: 13px; font-weight: 500; line-height: 1.5; }
-.project-task-key, .project-task-status, .hierarchy-epic small { color: var(--muted-foreground); font: 10px/1.5 var(--font-mono); overflow-wrap: anywhere; }
+.project-task-key, .project-task-status { color: var(--muted-foreground); font: 10px/1.5 var(--font-mono); overflow-wrap: anywhere; }
 .project-task-status[data-state="running"] { color: var(--info); }
 .project-task-status[data-state="waiting"] { color: var(--primary); }
 .project-task-status[data-state="done"] { color: var(--success); }
@@ -83,33 +81,14 @@
 .detail-heading { justify-content: space-between; align-items: flex-start; margin-bottom: 24px; }
 .detail-heading-copy { min-width: 0; }
 .detail-heading h2 { margin: 7px 0 10px; font: 400 clamp(20px, 2vw, 26px)/1.4 var(--font-mono); letter-spacing: -.035em; }
-.detail-heading p, .hierarchy-epic p { font-size: 13px; white-space: pre-line; }
+.detail-heading p { font-size: 13px; white-space: pre-line; }
 .detail-heading button { flex: none; }
-.detail-heading-copy .eyebrow, .hierarchy-epic .eyebrow { text-transform: none; }
+.detail-heading-copy .eyebrow { text-transform: none; }
 .project-workspace button.primary { background: var(--success); color: var(--background); border-color: var(--success); }
 .project-workspace button.primary:hover { background: color-mix(in oklch, var(--success) 90%, var(--foreground)); }
 .workspace-toolbar { flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-.workspace-board-link { width: 100%; margin-top: 8px; }
-.workspace-tabs, .workspace-entry-actions, .workspace-board-options { display: flex; gap: 4px; align-items: center; }
-.workspace-tabs { margin-right: auto; }
-.workspace-tabs button, .workspace-board-options button { background: transparent; border-color: transparent; color: var(--muted-foreground); }
-.workspace-tabs button[aria-pressed="true"], .workspace-board-options button[aria-pressed="true"] {
-  color: var(--success); border-color: var(--border); background: var(--card);
-}
-.workspace-board-options { flex-wrap: wrap; margin: 14px 0 8px; }
-.workspace-board-options small, .workspace-tree-summary { font: 11px/1.5 var(--font-mono); color: var(--muted-foreground); }
-.workspace-board-options small { margin-left: auto; max-width: 265px; }
-.workspace-tree-summary { display: block; margin: 14px 0; }
+.workspace-tree-summary { display: block; margin: 14px 0; font: 11px/1.5 var(--font-mono); color: var(--muted-foreground); }
 .workspace-data-error:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; color: var(--danger); margin: 14px 0; }
-.epic-hierarchy { display: grid; gap: 16px; margin-top: 20px; }
-.hierarchy-epic { min-width: 0; border: 1px solid var(--border); }
-.hierarchy-epic > header { justify-content: space-between; padding: 15px; background: var(--surface-deep); }
-.hierarchy-epic > header > div { min-width: 0; }
-.hierarchy-epic > header > div:first-child { flex: 1; }
-.hierarchy-epic > header > small { flex: none; }
-.hierarchy-epic h4 { margin: 4px 0 0; overflow-wrap: anywhere; font: 500 15px/1.4 var(--font-mono); }
-.hierarchy-epic > p { padding: 10px 15px 0; }
-.hierarchy-stories { list-style: none; margin: 0; padding: 13px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 10px; }
 .workspace-kanban {
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(160px, 1fr);
   gap: 10px; padding-bottom: 14px; overflow-x: auto; min-height: 320px;
@@ -124,7 +103,9 @@
 .workspace-kanban-column > header span { color: var(--muted-foreground); }
 .workspace-column-empty { margin: 8px; padding: 20px 0; text-align: center; color: var(--muted-foreground); border: 1px dashed var(--line-soft); }
 .workspace-story-card { min-width: 0; padding: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 2px; }
-.workspace-kanban-column .workspace-story-card { margin: 8px; }
+.workspace-kanban-column .workspace-story-card { display: block; width: calc(100% - 16px); margin: 8px; text-align: left; }
+.workspace-story-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.workspace-story-branch { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .workspace-epic-card { border-top: 2px solid var(--success); }
 .workspace-story-card strong { display: block; margin: 9px 0; font: 500 13px/1.5 var(--font-sans); overflow-wrap: anywhere; }
 .workspace-story-card p { font-size: 12px; color: var(--muted-foreground); }
@@ -138,10 +119,23 @@
 .workspace-progress progress::-webkit-progress-bar { background: var(--border); }
 .workspace-progress progress::-webkit-progress-value { background: var(--success); }
 .workspace-progress progress::-moz-progress-bar { background: var(--success); }
-.hierarchy-epic > header .workspace-progress { flex: 0 1 100px; }
+
 .workspace-empty { display: grid; justify-items: center; align-content: center; gap: 12px; padding: 22px; min-height: 245px; border: 1px dashed var(--border); text-align: center; }
 .workspace-empty h2, .workspace-empty h3 { margin: 0; font: 400 21px/1.4 var(--font-mono); }
 .workspace-empty p { font-size: 13px; max-width: 440px; }
+
+.workspace-details { width: min(590px, 94vw); }
+.workspace-details > header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.workspace-details-body > small { font: 11px var(--font-mono); color: var(--muted-foreground); }
+.workspace-details-body p { white-space: pre-wrap; color: var(--muted-foreground); }
+.workspace-detail-group { padding: 14px 0; border-top: 1px solid var(--border); }
+.workspace-detail-group h3, .workspace-node-row p { margin: 4px 0 8px; }
+.workspace-node-row button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.workspace-child-list { display: grid; gap: 10px; list-style: none; padding-left: 14px; border-left: 2px solid var(--border); }
+.workspace-child-list:empty, .workspace-details-error:empty { display: none; }
+.workspace-details-error { color: var(--danger); }
+.workspace-details footer { flex-wrap: wrap; }
+.workspace-confirm { max-width: 365px; }
 
 @media (max-width: 1000px) {
   .project-intro { grid-template-columns: minmax(0, 1fr) repeat(3, minmax(65px, auto)); }
@@ -156,7 +150,5 @@
   .project-tasks { padding: 16px 0; border-right: 0; border-bottom: 1px solid var(--border); }
   .project-task-list { grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); }
   .project-detail { padding: 20px 0; }
-  .hierarchy-epic > header { flex-wrap: wrap; }
-  .workspace-board-options small { margin-left: 0; }
   .workspace-empty { min-height: 195px; }
 }

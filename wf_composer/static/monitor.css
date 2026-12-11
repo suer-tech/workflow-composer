@@ -8,14 +8,14 @@
 .wf-monitor > h2 {
   font: 500 17px/1.4 var(--font-mono);
 }
-.mon-panel, .mon-epic, .mon-story, .mon-card {
+.mon-panel, .mon-epic, .mon-story {
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: 2px;
   background: var(--card);
 }
 .mon-panel, .mon-panel form, .mon-field, .mon-epic, .mon-story, .mon-hierarchy,
-.mon-card, .mon-inputs, .mon-output, .mon-stories, .mon-results {
+.mon-inputs, .mon-output, .mon-stories, .mon-results {
   display: grid;
   align-content: start;
   gap: 10px;
@@ -28,17 +28,17 @@
   text-transform: uppercase;
   letter-spacing: .07em;
 }
-.mon-muted, .mon-fact small, .mon-card small, .mon-output small {
+.mon-muted, .mon-fact small, .mon-output small {
   color: var(--muted-foreground);
   font: 11px/1.6 var(--font-mono);
 }
-.mon-controls, .mon-head, .mon-meta, .mon-column-head {
+.mon-controls, .mon-head, .mon-meta {
   display: flex;
   align-items: end;
   gap: 12px;
   flex-wrap: wrap;
 }
-.mon-head, .mon-column-head { align-items: center; justify-content: space-between; }
+.mon-head { align-items: center; justify-content: space-between; }
 .mon-fact, .mon-total { display: grid; gap: 6px; min-width: 0; }
 .mon-fact { padding-inline-end: 1.25rem; border-right: 1px solid var(--border); }
 .mon-fact:last-child { border: 0; }
@@ -50,7 +50,7 @@
 }
 .mon-meta { padding: 12px 0; border-block: 1px solid var(--border); }
 .mon-fact strong { font: 500 13px/1.5 var(--font-mono); }
-.mon-fact strong, .mon-card, .mon-status, .mon-file, .mon-trace li, .mon-stories button { overflow-wrap: anywhere; }
+.mon-fact strong, .mon-status, .mon-file, .mon-trace li, .mon-stories button { overflow-wrap: anywhere; }
 .mon-meta[data-status=running] .mon-fact:nth-child(2) strong { color: var(--info); }
 .mon-meta[data-status=waiting] .mon-fact:nth-child(2) strong { color: var(--primary); }
 .mon-meta[data-status=done] .mon-fact:nth-child(2) strong { color: var(--success); }
@@ -270,56 +270,8 @@
 .mon-trace li { font: 11px/1.5 var(--font-mono); }
 .mon-trace li + li::before { content: '→'; margin-inline-end: 5px; color: var(--success); }
 
-.mon-board-toolbar { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-.mon-board {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(164px, 1fr);
-  gap: 10px;
-  overflow-x: auto;
-  min-width: 0;
-  padding-bottom: 14px;
-}
-.mon-column { min-width: 0; background: var(--surface-deep); border: 1px solid var(--border); border-radius: 2px; }
-.mon-column-head {
-  padding: 13px 10px;
-  border-bottom: 1px solid var(--border);
-  color: var(--muted-foreground);
-  font: 10px/1.4 var(--font-mono);
-}
-.mon-column-head h3 {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--foreground);
-  font: 500 11px/1.4 var(--font-mono);
-  text-transform: uppercase;
-}
-.mon-column-head h3::before { content: ''; width: 6px; height: 6px; background: var(--info); }
-.mon-column[data-column=Backlog] h3::before { background: var(--muted-foreground); }
-.mon-column:is([data-column=Build], [data-column=Verify]) h3::before { background: var(--primary); }
-.mon-column:is([data-column=Approve], [data-column=Done]) h3::before { background: var(--success); }
-.mon-column-body { padding: 8px; min-height: 310px; }
-.mon-card { padding: 13px 10px 9px; margin-bottom: 9px; gap: 10px; }
-.mon-card small { font-size: 10px; }
-.mon-card:hover { border-color: var(--muted-foreground); }
-.mon-card .mon-task-title {
-  padding: 0;
-  border: 0;
-  max-width: 100%;
-  color: var(--foreground);
-  background: transparent;
-  overflow-wrap: anywhere;
-  font: 500 13px/1.6 var(--font-sans);
-}
-.mon-card .mon-task-title:hover { text-decoration: underline; }
 .mon-tag { justify-self: start; color: var(--info); font: 10px/1.45 var(--font-mono); }
 .mon-tag::before { content: '●'; margin-inline-end: 5px; }
-.mon-card[data-status=waiting] .mon-tag { color: var(--primary); }
-.mon-card[data-status=failed] .mon-tag { color: var(--danger); }
-.mon-card[data-status=done] .mon-tag { color: var(--success); }
-.mon-card-footer { border-top: 1px solid var(--border); padding-top: 8px; }
-.mon-card-footer button { padding: 3px 0; border: 0; color: var(--success); font-size: 10px; }
 .mon-split { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(0, 2fr); gap: 16px; }
 .mon-tree { overflow: auto; max-height: 28rem; }
 .mon-subtree { padding-left: 12px; }
@@ -358,6 +310,4 @@
   .mon-controls .mon-field { flex: 1 1 10rem; }
   .mon-panel { padding: 10px; }
   .mon-panel.mon-command-stories { padding: 0; }
-  .mon-board { grid-auto-columns: 175px; }
-  .mon-column-body { min-height: 180px; }
 }
