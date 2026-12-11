@@ -82,8 +82,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
   search.setAttribute("aria-label", search.placeholder);
   search.value = state.get("q") || "";
   const items = el("div", undefined, "project-task-list");
-  const appendTask = btn("+ Добавить задачу", createTask, "add-task-button");
-  list.append(listHeading, search, items, appendTask);
+  list.append(listHeading, search, items);
   layout.append(list, detail);
   root.append(layout);
 
@@ -135,12 +134,8 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     detail.append(section);
     const toolbar = el("div", undefined, "workspace-toolbar");
     const details = btn("Детали задачи", () => openDetails({}));
-    const addEpic = btn("+ Эпик", () => openDetails({add: "epic"}));
-    const addStory = btn("+ Стори", () => openDetails({add: "story"}));
-    details.disabled = addEpic.disabled = addStory.disabled = true;
-    const runLink = btn("Открыть запуск", () => openTask(task, "monitor"));
-    runLink.hidden = !task.run_id;
-    toolbar.append(details, addEpic, addStory, runLink);
+    details.disabled = true;
+    toolbar.append(details);
     const hint = el("small", undefined, "workspace-tree-summary");
     const feedback = el("div", undefined, "workspace-data-error");
     feedback.setAttribute("role", "status");
@@ -233,8 +228,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       const realEpics = groups.filter(group => !group.ungrouped);
       hint.textContent = (hierarchy.draft !== null ? "Черновик · " : "")
         + "Эпики: " + realEpics.length + " · Стори: " + groups.reduce((count, group) => count + group.stories.length, 0);
-      details.disabled = addEpic.disabled = false;
-      addStory.disabled = !realEpics.length;
+      details.disabled = false;
       if (groups.length) {
         drawBoard();
       } else {
@@ -249,7 +243,6 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       const request = ++requestNumber;
       const currentTask = selected;
       const runPath = currentTask.run_id && "/runs/" + encodeURIComponent(currentTask.run_id);
-      runLink.hidden = !runPath;
       try {
         const [data, run] = await Promise.all([api(hierarchyPath), runPath ? api(runPath) : null]);
         if (!live() || request !== requestNumber) return;

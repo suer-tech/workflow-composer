@@ -76,7 +76,6 @@
 .project-task-status[data-state="waiting"] { color: var(--primary); }
 .project-task-status[data-state="done"] { color: var(--success); }
 .project-task-status[data-state="failed"] { color: var(--danger); }
-.add-task-button { margin-top: 12px; width: 100%; padding: 10px; border: 1px dashed var(--border); background: transparent; color: var(--muted-foreground); font: 12px/1.5 var(--font-mono); }
 .project-detail { min-width: 0; padding: 26px 0 30px 26px; }
 .detail-heading { justify-content: space-between; align-items: flex-start; margin-bottom: 24px; }
 .detail-heading-copy { min-width: 0; }
