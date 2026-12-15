@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0e11">
+  <title>Задача · Workflow Composer</title>
+  <link rel="stylesheet" href="/phone.css">
+</head>
+<body>
+  <header><b>WORKFLOW <span>COMPOSER</span></b><small id="connection" role="status">Подключение…</small></header>
+  <main hidden>
+    <div class="line"><small id="mode"></small><small id="updated"></small></div>
+    <h1></h1>
+    <section id="progress"></section>
+    <p id="error" role="alert"></p>
+    <section id="decision" hidden></section>
+    <nav><button data-tab="phases" aria-pressed="true">Фазы</button><button data-tab="board">Канбан</button><button data-tab="log">Live Log</button></nav>
+    <section id="phases"></section>
+    <section id="board" hidden></section>
+    <section id="log" hidden></section>
+  </main>
+  <p id="offline" hidden></p>
+  <script type="module" src="/phone.js"></script>
+</body>
+</html>

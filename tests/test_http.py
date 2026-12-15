@@ -58,6 +58,23 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/projects")[1], [])
         self.assertEqual(self.request("GET", "/api/tasks/no-such-task")[0], 404)
 
+    def test_check_discovery_is_read_only_and_saved_override_can_be_reset(self):
+        project = self.project()
+        root = Path(project["path"])
+        (root / "requirements.txt").write_text("")
+        (root / "test_api.py").write_text("raise RuntimeError('preview must not import tests')\ndef test_api(): pass")
+        url = "/api/projects/" + project["id"] + "/commands"
+        preview = url + "?detect=1"
+        detected = self.request("GET", preview)[1]
+        assert [x["argv"][2] for x in detected] == ["pytest", "ruff"]
+        assert self.request("GET", url)[1] == []
+        manual = self.post(url, {"language":"python", "purpose":"test", "argv":["custom"]})
+        assert self.request("GET", preview)[1][0] == manual
+        assert self.request("POST", url, {**manual,"action":"reset","argv":["stale"]})[0] == 400
+        assert self.request("GET", url)[1] == [manual]
+        self.post(url, {**manual, "action":"reset"})
+        assert self.request("GET", preview)[1] == detected
+
     def test_concurrent_tasks_and_project_settings(self):
         project = self.project()
         prefix = "/api/projects/" + project["id"]

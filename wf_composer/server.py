@@ -205,8 +205,22 @@ def models():
             entries = []
     except (OSError, ValueError):
         entries = []
-    return sorted({row["slug"] for row in entries if isinstance(row, dict)
-                   and isinstance(row.get("slug"), str) and row.get("visibility") != "hide"})
+    from .config import THINKING
+    catalog = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("visibility") == "hide":
+            continue
+        slug = entry.get("slug")
+        if not isinstance(slug, str) or not slug or slug.startswith("pi/"):
+            continue
+        raw = entry.get("supported_reasoning_levels")
+        levels = [v.get("effort") if isinstance(v, dict) else v for v in raw] if isinstance(raw, list) else []
+        catalog[slug] = dict(id=slug,display_name="Codex CLI · " + slug,
+                             levels=[v for v in THINKING if (v if v != "off" else "none") in levels])
+        limit = entry.get("context_window")
+        if type(limit) is int and limit > 0:
+            catalog[slug]["context_window"] = limit
+    return [catalog[key] for key in sorted(catalog)]
 
 
 class ServerEngine(Engine):
@@ -246,6 +260,7 @@ class Application:
     def __init__(self, data_dir, origin, resources, runner=None):
         from .analytics import AnalyticsService
         from .browser import BrowserService
+        from .pi_runner import PiRunner
         from .settings import SettingsService
         from .store import Store
 
@@ -257,10 +272,21 @@ class Application:
             documentation_origins=origins("WF_COMPOSER_DOCUMENTATION_ORIGINS"),
             application_origins=origins("WF_COMPOSER_APPLICATION_ORIGINS"))
         resources.callback(self.browser.close)
-        self.engine = ServerEngine(self.store, runner=runner, browser=self.browser)
+        self.pi = PiRunner(data_dir)
+        resources.callback(self.pi.close)
+        self.engine = ServerEngine(self.store, runner=runner or self.pi, browser=self.browser)
         resources.callback(self.engine.close)
         self.analytics = AnalyticsService(self.store)
         self.start_lock = Lock()
+        self.phone_lock = Lock()
+        self.phone = None
+        resources.callback(self.close_phone)
+
+    def close_phone(self):
+        with self.phone_lock:
+            if self.phone:
+                self.phone.close()
+                self.phone = None
 
     def workflow(self, task_id):
         from .config import factory_preset
@@ -291,7 +317,9 @@ class Application:
             case ["presets"] if not write:
                 return config.factory_presets()
             case ["models"] if not write:
-                return models()
+                return models() + self.pi.model_catalog()
+            case ["connections"] if write:
+                return self.pi.manage(body)
             case ["templates"]:
                 pid = required(body if write else query, "project_id")
                 projects.get_project(self.store, pid)
@@ -301,7 +329,8 @@ class Application:
                     return self.settings.get_template(pid, query["name"])
                 return self.settings.list_templates(pid)
             case ["analytics"] if not write:
-                return self.analytics.summary(**subset(query, "group_by period project_id task_id run_id story_id agent start end"))
+                return self.analytics.summary(include_returns=query.get("include_returns") == "1",
+                    **subset(query, "group_by period project_id task_id run_id story_id agent start end"))
             case ["tariffs"] if not write:
                 return self.analytics.tariffs()
             case ["tariffs"] if write:
@@ -327,15 +356,24 @@ class Application:
             case "tasks", True:
                 return projects.create_task(self.store, pid, required(body, "prompt"), **subset(body, "slug"))
             case "commands", False:
-                return projects.list_commands(self.store, pid)
+                saved = projects.list_commands(self.store, pid)
+                if query.get("detect") == "1":
+                    from .check_detection import discover
+                    return saved + [item for purpose in ("test", "lint")
+                                    for item in discover(project["path"], purpose, commands=saved)
+                                    if item.get("detected")]
+                return saved
             case "commands", True:
+                if body.get("action") == "reset":
+                    return projects.reset_command(self.store, pid, required(body, "language"),
+                                                  required(body, "purpose"), required(body, "argv", list))
                 return projects.set_command(self.store, pid, required(body, "language"), required(body, "purpose"), required(body, "argv", list))
             case "prompts", True:
                 return self.settings.save_prompt(pid, required(body, "phase"), required(body, "role"), required(body, "text"))
             case "prompts", False:
                 if "phase" in query or "role" in query:
                     return self.settings.prompt_history(pid, required(query, "phase"), required(query, "role"))
-                return self.settings.prompt_snapshot(pid)
+                return self.settings.prompt_snapshot(pid, include_defaults=True)
         raise HttpError(404, "Маршрут проекта не найден")
 
     def task_route(self, task, endpoint, query, body, write):
@@ -349,6 +387,9 @@ class Application:
                 return self.workflow(tid)
             case "config", True:
                 return self.settings.save_workflow(tid, required(body, "config", dict))
+            case "context", True:
+                from .transition_preview import preview
+                return preview(self, task, body)
             case "runs", False:
                 with closing(self.store.connect()) as con:
                     return [dict(row) for row in con.execute(
@@ -382,6 +423,17 @@ class Application:
                 return state
             case "events", False:
                 return self.engine.events(rid, after=num(query, "after"))
+            case "phone", True:
+                from .phone import PhoneAccess
+                with self.phone_lock:
+                    if not self.phone:
+                        self.phone = PhoneAccess(self.engine)
+                    return self.phone.manage(rid, body)
+            case "context", True:
+                from .model_context import recorded_request
+                return recorded_request(self.store, rid, required(body, "phase"),
+                                        body.get("call_id"), body.get("story_id"), incoming=body.get("incoming") is True,
+                                        pi_home=self.pi.home)
             case "control", True:
                 return self.engine.request_control(rid, required(body, "action"))
             case "browser", False:
@@ -391,6 +443,23 @@ class Application:
                 if not frame:
                     raise HttpError(404, "Кадр отсутствует")
                 return Raw(frame, "image/png")
+            case "preflight", False:
+                from .check_safety import inspect
+                from .engine_storage import load_run
+                with closing(self.store.connect()) as db:
+                    row, snapshot = load_run(db, rid)
+                if "verify" not in snapshot["phases"]:
+                    return []
+                plan = next((r["result"]["text"] for r in reversed(snapshot["results"]) if r["phase"]=="plan"), "")
+                return inspect(row["workspace"], state["config"], snapshot["commands"], plan)
+            case "versions", False:
+                from .attempts import history
+                from .engine_storage import load_run
+                with closing(self.store.connect()) as db:
+                    return history(load_run(db, rid)[1], db, rid)
+            case "proposal", True:
+                required(body, "epics", list)
+                return self.engine.save_proposal(rid, body)
             case "decisions", True:
                 args = body.get("args", {})
                 if not isinstance(args, dict):
@@ -454,10 +523,10 @@ class Application:
         project = get_project(self.store, task["project_id"])
         return route_config(self.engine.runner, prompt=task["prompt"], modules=body.get("modules", []),
                             current=body.get("config") or self.workflow(task["id"]),
-                            workspace=project["path"], model=body.get("model"))
+                            workspace=project["path"], model=body.get("model") or self.pi.default_model)
 
     def start(self, task, body):
-        options = subset(body, "base_branch init_git allow_empty_commit merge")
+        options = subset(body, "base_branch init_git allow_empty_commit merge brief_policy")
         for key in ("init_git", "allow_empty_commit", "merge"):
             if key in options:
                 required(options, key, bool)
@@ -482,7 +551,7 @@ class Application:
             case "discard":
                 return service.discard(tid, revision=revision)
             case "propose":
-                return service.propose(tid, body.get("model"), revision=revision)
+                return service.propose(tid, body.get("model") or self.pi.default_model, revision=revision)
         raise HttpError(400, "Неизвестное действие с иерархией")
 
 

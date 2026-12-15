@@ -1,7 +1,7 @@
 /* Fifteen segments with a two-pixel gutter, shared by both interfaces. */
 .segmented-meter {
-  --meter-fill: #58d783;
-  --meter-track: #292b2e;
+  --meter-fill: var(--success, #50e6a8);
+  --meter-track: var(--meter, #35424a);
   display: block;
   width: 100%;
   min-width: 0;
@@ -17,7 +17,7 @@
 .segmented-meter::-webkit-progress-bar { background: var(--meter-track); }
 .segmented-meter::-webkit-progress-value { background: var(--meter-fill); }
 .segmented-meter::-moz-progress-bar { background: var(--meter-fill); }
-.paper-theme .segmented-meter, .light .segmented-meter {
+.light .segmented-meter {
   --meter-fill: #228749;
   --meter-track: #cdcecb;
 }

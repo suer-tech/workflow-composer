@@ -43,6 +43,29 @@ class AnalyticsTests(unittest.TestCase):
                         (identifier, "run" + project, project + "1", project, story, role, phase,
                          model, incoming, outgoing, hits, end, status, "2025-12-01T10:00:00Z"))
 
+    def test_returns_count_only_backward_transitions_in_project_local_dates(self):
+        with self.store.transaction() as con:
+            def transition(project, origin, target, story, next_story):
+                con.executemany("""INSERT INTO events(run_id,task_id,phase,story_id,kind,payload,created_at)
+                    VALUES (?,?,?,?,?,'{}','2026-03-31T20:01:00Z')""", [
+                        ("run" + project, project + "1", origin, story, "phase_completed"),
+                        ("run" + project, project + "1", target, next_story, "transition"),
+                    ])
+            transition("A", "verify", "build", "S1", "S1")
+            transition("A", "review", "review", "S1", "S1")
+            transition("A", "review", "build", "S1", "S2")
+            transition("A", "review", "architect", "S2", "S2")
+            transition("A", "approve", "enrich", None, "S1")
+            transition("A", "approve", "complete", None, None)
+            transition("B", "verify", "build", "S1", "S1")
+        for scope in ({"project_id": "A"}, {"task_id": "A1"}, {"run_id": "runA"}):
+            report = self.service.summary(**scope, start="2026-04-01", include_returns=True)
+            self.assertEqual(report["returns"], dict(verify=1, review=1, approve=1))
+            self.assertEqual(report["total"]["calls"], 0)
+        report = self.service.summary(end="2026-04-01", include_returns=True)
+        self.assertEqual(report["returns"], dict(verify=1, review=0, approve=0))
+        self.assertNotIn("returns", self.service.summary())
+
     def test_scopes_and_replay(self):
         self.call("shared", 10, 4, phase="enrich")
         self.call("first", 3, 1, story="one")

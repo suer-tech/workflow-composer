@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Локальный конструктор процессов разработки"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["playwright>=1.49", "tzdata; platform_system == 'Windows'"]
+dependencies = ["playwright>=1.49", "segno>=1.6,<2", "cryptography>=43", "tzdata; platform_system == 'Windows'"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
@@ -21,4 +21,4 @@ packages = ["wf_composer"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-wf_composer = ["static/*", "static/fonts/*"]
+wf_composer = ["static/*", "static/fonts/*", "pi/*.mjs", "pi/package*.json"]

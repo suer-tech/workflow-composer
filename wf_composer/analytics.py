@@ -1,6 +1,7 @@
 """Read-only projections over the engine call ledger and historical model pricing."""
 
 from bisect import bisect_right
+import json
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
@@ -57,8 +58,51 @@ def _bucket(day, period):
     return day.isoformat()
 
 
+def _project_day(instant, name):
+    try:
+        zone = ZoneInfo(name) if name else None
+    except ZoneInfoNotFoundError as error:
+        raise ValueError(f"Unknown project time zone: {name}") from error
+    return instant.astimezone(zone).date()
+
+
+def _return_counts(con, filters, start, end):
+    """Count actual backward transitions, including one per batch returned at Approve."""
+    counts = dict(verify=0, review=0, approve=0)
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
+        return counts
+    # Phase completion and its transition are committed together. A change of
+    # Story, a clean Review round or a retry at the same gate is not a return.
+    conditions = ["e.kind IN ('phase_completed','phase_rejected','transition')", *(f"r.{key}=?" for key in filters)]
+    query = """SELECT e.run_id, e.story_id, e.phase, e.kind, e.created_at, p.timezone
+               FROM runs r JOIN events e ON e.run_id=r.run_id
+               JOIN projects p ON p.id=r.project_id WHERE """
+    previous = None
+    for event in con.execute(query + " AND ".join(conditions) + " ORDER BY e.run_id, e.id",
+                             list(filters.values())):
+        if event["kind"] in ("phase_completed","phase_rejected"):
+            previous = event
+            continue
+        source, previous = previous, None
+        if source is None or source["run_id"] != event["run_id"]:
+            continue
+        origin, target = source["phase"], event["phase"]
+        if origin == "approve":
+            if target not in ("enrich", "architect", "plan", "build"):
+                continue
+        elif not (origin in ("verify", "review") and target in ("build", "architect")
+                  and source["story_id"] == event["story_id"]):
+            continue
+        if start or end:
+            day = _project_day(_utc(event["created_at"]), event["timezone"])
+            if (start and day < start) or (end and day >= end):
+                continue
+        counts[origin] += 1
+    return counts
+
+
 def _metrics():
-    return dict(calls=0, input_tokens=0, output_tokens=0, unknown_input_calls=0,
+    return dict(calls=0, cached_input_tokens=0, partial_calls=[], input_tokens=0, output_tokens=0, unknown_input_calls=0,
                 unknown_output_calls=0, known_cost_usd=Decimal(0), cost_complete=True)
 
 
@@ -90,11 +134,16 @@ def _price(row, tariff):
 
 def _count(metrics, row, cost, complete):
     metrics["calls"] += 1
+    metrics["cached_input_tokens"] += row["cached_input_tokens"] or 0
+    partial = row["partial"]
+    if partial:
+        metrics["partial_calls"].append({"number":row["number"],"status":row["status"],"phase":row["phase"]})
+        complete = False
     for direction in ("input", "output"):
         key = direction + "_tokens"
-        if row[key] is None:
+        if row[key] is None or row["incomplete_turn"]:
             metrics["unknown_" + direction + "_calls"] += 1
-        else:
+        if row[key] is not None:
             metrics[key] += row[key]
     metrics["known_cost_usd"] += cost
     metrics["cost_complete"] &= complete
@@ -138,7 +187,7 @@ class AnalyticsService:
                 raise ValueError("Tariff already exists for this model and effective time")
 
     def summary(self, *, group_by="phase", period="day", project_id=None, task_id=None,
-                run_id=None, story_id=None, agent=None, start=None, end=None):
+                run_id=None, story_id=None, agent=None, start=None, end=None, include_returns=False):
         if group_by not in (*_GROUP_COLUMNS, "period"):
             raise ValueError("Unknown group_by")
         if period not in ("day", "week", "month"):
@@ -150,13 +199,18 @@ class AnalyticsService:
         filters = {"project_id": project_id, "task_id": task_id, "story_id": story_id,
                    "run_id": run_id}
         filters = {name: value for name, value in filters.items() if value is not None}
-        conditions = ["c.finished_at IS NOT NULL", *(f"c.{name}=?" for name in filters)]
+        conditions = ["(c.finished_at IS NOT NULL OR c.status='running')", *(f"c.{name}=?" for name in filters)]
 
         total, groups = _metrics(), {}
         with closing(self.store.connect()) as con, localcontext() as arithmetic:
             # SQLite counts have at most 19 digits, rates at most 13+18 digits.
             arithmetic.prec = 84
             con.execute("BEGIN")
+            if include_returns:
+                # Approve may return several stories at once, independently of any agent call.
+                if agent is not None or story_id is not None:
+                    raise ValueError("Return counts require a project, task or run scope")
+                returns = _return_counts(con, filters, start, end)
             if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='calls'").fetchone():
                 columns = {row["name"] for row in con.execute("PRAGMA table_info(calls)")}
                 agent_name = "COALESCE(c.agent,c.role)" if "agent" in columns else "c.role"
@@ -172,15 +226,29 @@ class AnalyticsService:
                     times, rates = revisions.setdefault(row["model"], ([], []))
                     times.append(_utc(row["effective_from"]))
                     rates.append(tuple(Decimal(row[k]) for k in ("input_rate", "output_rate", "cached_rate")))
-                for row in con.execute(query, params):
-                    instant = _utc(row["finished_at"])
+                has_events = con.execute("SELECT 1 FROM sqlite_master WHERE name='events'").fetchone()
+                for source in con.execute(query, params):
+                    row = dict(source)
+                    instant = _utc(row["finished_at"] or row["started_at"])
+                    row["partial"] = row["status"] in ("running", "interrupted") or any(
+                        row[k] is None for k in ("input_tokens","output_tokens"))
+                    row["incomplete_turn"] = row["status"] in ("running","interrupted")
+                    if has_events and (row["partial"] or row["status"] == "failed"):
+                        event = con.execute("""SELECT json_extract(payload,'$.total') FROM events
+                            WHERE run_id=? AND kind='context_usage' AND json_extract(payload,'$.call_id')=?
+                            ORDER BY id DESC LIMIT 1""",(row["run_id"], row["call_id"])).fetchone()
+                        if event and event[0]:
+                            totals = json.loads(event[0])
+                            for name in ("input_tokens","cached_input_tokens","output_tokens"):
+                                if row[name] is None:
+                                    row[name] = totals.get(name)
+                            row["partial"] = row["incomplete_turn"] = True
+                    if row["partial"]:
+                        row["number"] = con.execute("""SELECT COUNT(*) FROM calls
+                            WHERE run_id=? AND rowid<=(SELECT rowid FROM calls WHERE call_id=?)""",
+                            (row["run_id"],row["call_id"])).fetchone()[0]
                     if start or end or group_by == "period":
-                        name = row["project_timezone"]
-                        try:
-                            zone = ZoneInfo(name) if name else None
-                        except ZoneInfoNotFoundError as error:
-                            raise ValueError(f"Unknown project time zone: {name}") from error
-                        day = instant.astimezone(zone).date()
+                        day = _project_day(instant, row["project_timezone"])
                         if (start and day < start) or (end and day >= end):
                             continue
                     key = _bucket(day, period) if group_by == "period" else row[_GROUP_COLUMNS[group_by]]
@@ -197,4 +265,7 @@ class AnalyticsService:
             if group_by == "story":
                 item["task_id"] = parent_task
             result.append(item)
-        return {"total": _json(total), "groups": result}
+        summary = {"total": _json(total), "groups": result}
+        if include_returns:
+            summary["returns"] = returns
+        return summary

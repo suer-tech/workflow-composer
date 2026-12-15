@@ -27,12 +27,50 @@ def demo_page(tmp_path):
             worker.join()
 
 
+def test_input_preview_follows_story_and_shows_current_phase(demo_page):
+    page = demo_page
+    page.get_by_role("button", name="Открыть пульт").click()
+    page.locator('[data-edit-phase="build"]').click()
+    panel = page.get_by_role("complementary", name="Контекст перехода")
+    expect(panel.locator(".context-phase")).to_have_text("Build")
+    expect(panel.locator(".context-role > span")).to_have_text(["SYSTEM","USER","TOOLS"])
+    panel.get_by_text("Инструкции Workflow Composer",exact=True).click()
+    expect(panel.locator("details[open] pre").first).to_contain_text("Workflow Composer saves")
+    panel.get_by_role("button", name="Текст запроса").click()
+    expect(panel.get_by_role("region",name="Результат фазы")).to_contain_text("implementation.md")
+    assert panel.evaluate("""el => {
+        const request = el.querySelector('.request-content');
+        const result = el.querySelector('.phase-output');
+        return request.clientHeight > innerHeight && [el, request, request.querySelector('pre')].every(node =>
+            node.scrollHeight === node.clientHeight && node.scrollWidth === node.clientWidth) &&
+            result.getBoundingClientRect().top >= request.getBoundingClientRect().bottom;
+    }""")
+    panel.get_by_role("button",name="Результат ↓").click()
+    expect(panel.get_by_text("Ожидаемый результат",exact=False)).to_be_in_viewport()
+    panel.get_by_role("button",name="К запросу ↑").click()
+    expect(panel.get_by_role("button",name="Текст запроса")).to_be_in_viewport()
+    expect(panel.locator("pre")).to_contain_text("Implement this story")
+    expect(panel.locator("pre")).not_to_contain_text("Результаты Verify")
+    expect(panel.locator("pre")).to_contain_text("You are a coding assistant running inside pi")
+    expect(panel.locator("pre")).to_contain_text("[USER]")
+    expect(panel.locator("pre")).to_contain_text("read_artifact")
+    page.locator(".story-list summary").filter(has_text="STR-02").click()
+    expect(panel.get_by_label("Story для запроса")).to_have_value("STR-02")
+    expect(panel.locator("pre")).to_contain_text("API авторизации и сессии")
+    expect(panel.locator("pre")).not_to_contain_text("STR-01")
+    expect(panel).to_contain_text("Демонстрационный пример")
+    panel.get_by_label("Story для запроса").select_option("STR-01")
+    expect(panel.locator("pre")).to_contain_text("Модель данных и миграции")
+    expect(page.locator(".story-list details[open]")).to_contain_text("STR-01")
+    assert "story=STR-01" in page.url
+
+
 def test_shared_board_shows_epics_and_stories_together(demo_page):
     page = demo_page
     expect(page.locator(".workspace-epic-card")).to_have_count(2)
     expect(page.locator(".workspace-story-card:not(.workspace-epic-card)")).to_have_count(6)
-    expect(page.locator(".workspace-board-legend")).to_contain_text("Epic")
-    expect(page.locator(".workspace-board-legend")).to_contain_text("Story")
+    expect(page.locator(".workspace-tree-summary")).to_have_text("2 Epic · 6 Story")
+    expect(page.locator(".workspace-card-meta").first).not_to_contain_text("EPIC ·")
 
 
 def test_story_can_be_added_and_deleted_without_editing_epic(demo_page):
@@ -47,10 +85,120 @@ def test_story_can_be_added_and_deleted_without_editing_epic(demo_page):
     story = page.get_by_role("button", name="Story STR-07 · Новая проверка", exact=True)
     expect(story).to_be_visible()
     story.click()
-    dialog.get_by_role("button", name="Удалить STR-07", exact=True).click()
+    expect(dialog.get_by_role("button", name="Удалить")).to_have_count(0)
+    dialog.get_by_role("button", name="Редактировать STR-07", exact=True).click()
+    dialog.get_by_role("button", name="Удалить Story", exact=True).click()
     confirmation = page.get_by_role("dialog", name="Удалить Story?", exact=True)
     confirmation.get_by_role("button", name="Отмена", exact=True).click()
     expect(dialog).to_be_visible()
-    dialog.get_by_role("button", name="Удалить STR-07", exact=True).click()
+    dialog.get_by_role("button", name="Удалить Story", exact=True).click()
     confirmation.get_by_role("button", name="Удалить", exact=True).click()
     expect(story).to_have_count(0)
+
+
+def test_draft_guards_and_modal_style(demo_page):
+    page = demo_page
+    panel = page.locator("dialog[open]").first
+    style = """node => [getComputedStyle(node).borderColor,
+        getComputedStyle(node, '::backdrop').backgroundColor]"""
+    page.get_by_role("button", name="Новая задача").click()
+    creation = panel.evaluate(style)
+    page.get_by_label("Название", exact=True).fill("Черновик")
+    page.get_by_label("Описание", exact=True).fill("Нужно сохранить")
+    page.keyboard.press("Escape")
+    confirmation = page.locator(".workspace-confirm")
+    assert confirmation.evaluate(style) == creation
+    confirmation.get_by_text("Продолжить редактирование").click()
+    expect(page.get_by_label("Описание", exact=True)).to_have_value("Нужно сохранить")
+    panel.get_by_role("button", name="Отмена").click()
+    confirmation.get_by_role("button", name="Закрыть без сохранения").click()
+    page.get_by_role("button", name="Детали задачи").click()
+    assert panel.evaluate(style) == creation
+    expect(panel.get_by_role("button", name="Удалить")).to_have_count(0)
+    panel.get_by_role("button", name="Редактировать EPIC-01").click()
+    expect(panel.get_by_role("button", name="Удалить")).to_have_text("Удалить Epic")
+    panel.get_by_label("Название", exact=True).fill("Мои изменения")
+    panel.get_by_role("button", name="Редактировать STR-01").click()
+    expect(panel.get_by_role("alert")).to_contain_text("Сохраните изменения")
+    expect(panel.get_by_label("Название", exact=True)).to_have_value("Мои изменения")
+    panel.get_by_role("button", name="Сохранить черновик").click()
+    expect(page.get_by_role("button", name="Epic EPIC-01 · Мои изменения")).to_be_visible()
+
+
+def test_prompt_discard_on_escape_role_and_navigation(demo_page):
+    page = demo_page
+    page.get_by_role("button", name="Открыть пульт").click()
+    page.get_by_role("button", name="Настройки проекта").click()
+    prompt = page.get_by_label("Текст промпта")
+    prompt.fill("Важная правка")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Продолжить редактирование").click()
+    expect(prompt).to_have_value("Важная правка")
+    role = page.locator("#project-tool").get_by_label("Роль", exact=True)
+    role.select_option("reviewer")
+    page.get_by_role("button", name="Продолжить редактирование").click()
+    expect(role).to_have_value("executor")
+    expect(prompt).to_have_value("Важная правка")
+    for version in (1, 2):
+        prompt.fill(f"Версия {version}")
+        page.get_by_role("button", name="Сохранить версию").click()
+        expect(page.get_by_label("Сохранённая версия")).to_have_value(str(version))
+    prompt.fill("Ещё одна правка")
+    page.get_by_label("Сохранённая версия").select_option("1")
+    page.keyboard.press("Escape")
+    expect(prompt).to_have_value("Ещё одна правка")
+    expect(page.get_by_label("Сохранённая версия")).to_have_value("2")
+    page.get_by_role("button", name="Вернуться в пульт").click()
+    page.get_by_role("button", name="Закрыть без сохранения").click()
+    expect(page.locator("#project-tool")).not_to_be_visible()
+    page.get_by_role("button", name="Аналитика", exact=True).click()
+    page.get_by_text("Тарифы моделей", exact=True).click()
+    page.get_by_label("Название модели").fill("demo-model")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Продолжить редактирование").click()
+    expect(page.get_by_label("Название модели")).to_have_value("demo-model")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Закрыть без сохранения").click()
+    page.get_by_role("button", name="Все задачи").click()
+    page.get_by_role("button", name="Настройки проекта").click()
+    prompt.fill("Другая правка")
+    page.get_by_role("button", name="Задачи", exact=True).click()
+    page.get_by_role("button", name="Продолжить редактирование").click()
+    expect(prompt).to_have_value("Другая правка")
+    settings_url = page.url
+    page.go_back()
+    page.get_by_role("button", name="Продолжить редактирование").click()
+    expect(prompt).to_have_value("Другая правка")
+    expect(page).to_have_url(settings_url)
+
+
+def test_board_keeps_completed_tasks_visible_and_remembers_mobile_stage(demo_page):
+    page = demo_page
+    page.set_viewport_size({"width": 1280, "height": 720})
+    board = page.locator(".workspace-kanban")
+    expect(board).to_be_visible()
+    assert board.evaluate("b => b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().bottom < 690")
+    page.locator('[data-id="TSK-023"]').click()
+    done = page.locator('[data-stage="done"] .workspace-story-card')
+    expect(done).to_have_count(2)
+    expect(done.last).to_be_in_viewport(ratio=1)
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(done.first).to_be_in_viewport(ratio=1)
+    expect(page.locator(".project-tasks")).not_to_be_visible()
+    page.get_by_role("button", name="Список задач").click()
+    page.locator('[data-id="TSK-024"]').click()
+    expect(page.locator(".workspace-kanban-column:visible")).to_have_attribute("data-stage", "build")
+    page.get_by_role("button", name="Review 1").click()
+    expect(page.locator(".workspace-kanban-column:visible")).to_have_attribute("data-stage", "review")
+    page.reload()
+    expect(page.locator(".workspace-kanban-column:visible")).to_have_attribute("data-stage", "review")
+    page.get_by_role("button", name="Завершено 0").click()
+    expect(page.locator(".workspace-kanban-column:visible")).to_contain_text("Нет карточек")
+    page.get_by_role("button", name="Список задач").click()
+    page.get_by_label("Поиск по ID или постановке").fill("TSK-023")
+    page.locator('[data-id="TSK-023"]').click()
+    expect(done.first).to_be_in_viewport(ratio=1)
+    page.get_by_role("button", name="Открыть пульт").click()
+    page.get_by_role("button", name="Все задачи").click()
+    expect(done.first).to_be_in_viewport(ratio=1)
+    assert "stage=done" in page.url and "q=TSK-023" in page.url

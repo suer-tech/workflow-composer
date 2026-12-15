@@ -28,12 +28,30 @@ def report(ctx):
     delivery = ctx.state.get("delivery", {})
     lines = [f"# Отчёт по задаче {_cell(task_id)}", "", f"Запуск `{ctx.run_id}`", "",
              "## Исполнение", ""]
-    for row in ctx.state.get("results", []):
+    from .attempts import current_outputs, traceability
+    lines.extend(traceability(ctx.state))
+    outputs = current_outputs(ctx.state)
+    for row in outputs:
         phase = row["phase"]
         story = row.get("story_id") or "общая фаза"
         result = row.get("result")
+        if phase == "review" and isinstance(result, dict) and result.get("scope") == "project":
+            verdict = "Есть замечания" if result["defect"] else "Замечаний нет"
+            lines.extend(["### Review · Ревью проекта", "", f"**{verdict}**", ""])
+            if result.get("revision"):
+                lines.extend(["#### Уточнённое заключение", "", result["revision"]["feedback"], ""])
+                continue
+            for judgment in result["judgments"]:
+                title = "Замечания" if judgment["verdict"] == "reject" else "Пройдено"
+                lines.extend([f"#### {_cell(judgment['role'])} · {title}", ""])
+                feedback = judgment.get("feedback")
+                if feedback:
+                    lines.extend([feedback, ""])
+            continue
         lines.extend([f"### {_cell(phase)} · {_cell(story)}", ""])
         if isinstance(result, dict):
+            if result.get("analysis"):
+                lines.extend([result["analysis"], ""])
             for key, label in (("coverage", "Покрытие"), ("metrics", "Метрики")):
                 for name, value in (result.get(key) or {}).items():
                     unit = "%" if key == "coverage" else ""
@@ -41,17 +59,28 @@ def report(ctx):
             for check in result.get("checks", []):
                 command = json.dumps(check.get("argv"), ensure_ascii=False)
                 lines.append(f"- {_cell(check.get('purpose', 'Команда'))} · {_cell(command)} · exit={check.get('exit_code')}")
+                if check.get("detected"):
+                    lines.append(f"  Автоподбор · {_cell(check['cwd'])} · {_cell(check['detected'])}")
                 if check.get("error"):
                     lines.append(f"  Ошибка · {_cell(check['error'])}")
             if result.get("text"):
                 lines.extend([str(result["text"]), ""])
             for key, value in result.items():
-                if key not in {"coverage", "metrics", "checks", "text"} and value not in (None, "", []):
+                if key not in {"coverage", "metrics", "checks", "text", "analysis"} and value not in (None, "", []):
                     lines.append(f"- {_cell(key)} — {_cell(json.dumps(value, ensure_ascii=False))}")
         elif result:
             lines.append(str(result))
         lines.append("")
-    lines.extend(["## Расход Codex", ""])
+    if len(outputs) < len(ctx.state.get("results", [])):
+        lines.extend(["## История попыток", ""])
+        for i, attempt in enumerate(ctx.state["results"], 1):
+            status = "актуальная" if any(attempt is x for x in outputs) else "архив"
+            lines.append(f"- {i}. {_cell(attempt['phase'])} · {status} · " + _cell(attempt.get("attempt_id", "")))
+            if status == "архив" and attempt["phase"]=="verify":
+                for check in attempt["result"].get("checks",[]):
+                    lines.append(f"  - {_cell(check.get('purpose'))} · exit={check.get('exit_code')}")
+        lines.append("")
+    lines.extend(["## Использование моделей", ""])
     for group, label in (("phase", "Фаза"), ("agent", "Роль")):
         summary = usage.summary(run_id=ctx.run_id, group_by=group)
         lines.extend([f"| {label} | Вызовы | Ввод | Вывод | Известная стоимость, USD |",
@@ -73,6 +102,12 @@ def report(ctx):
     return markdown
 
 
+def commit_prompt(changes):
+    return ("Write one Conventional Commits subject line for the accepted work. "
+            "Use type(optional-scope): description. No commentary or Markdown.\n"
+            "Changed files: " + changes)
+
+
 def finish(ctx):
     """Called after the final acceptance decision (or the final enabled phase)."""
     state = ctx.state
@@ -81,19 +116,20 @@ def finish(ctx):
     if not enabled:
         state["delivery"] = dict(status="disabled", commit=None, merged=False)
     elif not state.get("delivery"):
+        if not state.get("snapshot"):
+            raise ValueError("Нет проверенного снимка файлов. Запустите задачу заново.")
         changes = [r["result"].get("changed_paths", []) for r in state.get("results", [])
                    if r["phase"] == "build" and isinstance(r.get("result"), dict)]
         message = state.get("commit_message")
         if not message:
-            message = ctx.call("Write one Conventional Commits subject line for the accepted work. "
-                               "Use type(optional-scope): description. No commentary or Markdown.\n"
-                               + ctx.task["prompt"] + "\nChanged files: " + json.dumps(changes, ensure_ascii=False)).strip()
+            message = ctx.call(commit_prompt(json.dumps(changes, ensure_ascii=False))).strip()
             if not re.fullmatch(r"[a-z]+(?:\([^()\r\n]+\))?!?: [^\s\r\n][^\r\n]*", message):
                 raise ValueError("Codex returned an invalid Conventional Commit subject")
             state["commit_message"] = message
             ctx.checkpoint()
         result = finish_delivery(ctx.engine.store, ctx.task["id"], success=True, auto_commit=True,
-                                 merge=False, message=message, run_id=ctx.run_id)
+                                 merge=False, message=message, run_id=ctx.run_id,
+                                 expected_snapshot=state["snapshot"])
         if result["status"] == "no_worktree":
             raise ValueError("Missing task worktree for accepted Build")
         state["delivery"] = dict(result, message=message)
@@ -103,7 +139,8 @@ def finish(ctx):
         # A recorded commit is validated against the worktree on repeated calls.
         if delivery["commit"]:
             merged = finish_delivery(ctx.engine.store, ctx.task["id"], success=True, auto_commit=True,
-                                     merge=True, message=delivery["message"], run_id=ctx.run_id)
+                                     merge=True, message=delivery["message"], run_id=ctx.run_id,
+                                     expected_snapshot=state["snapshot"])
             delivery["merged"] = merged["merged"]
         state["merge_checked"] = True
         ctx.checkpoint()

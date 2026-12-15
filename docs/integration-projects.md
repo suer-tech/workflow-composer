@@ -15,7 +15,8 @@
 | `prepare_worktree(store, task_id, base_branch=None, *, init_git=False, allow_empty_commit=False, run_id=None)` | `{worktree, branch, base_branch, base_sha}`. Исполнитель использует абсолютный `worktree` как cwd и сохраняет SHA в снимке запуска. |
 | `task_tree(store, task_id, *, run_id=None)`, `task_file(store, task_id, path, *, run_id=None)` | `{available, files}` с относительными путями и `{path, content}` для отдельного файла. |
 | `task_diff(store, task_id, path=None, *, run_id=None)` | `{available, empty, diff, files, base_sha}`. |
-| `finish_delivery(store, task_id, *, success, auto_commit, merge=False, message=None, run_id=None)` | `{status, commit, merged}`. Вызывается после применимой общей приёмки. Слияние направлено в сохранённую базовую ветку. |
+| `check_run_workspace(store, task_id, run_id, workspace, *, snapshot=False)` | Проверяет путь, репозиторий, ветку и исходный HEAD запуска. При `snapshot=True` возвращает `{head, tree}` для файлов поставки. |
+| `finish_delivery(store, task_id, *, success, auto_commit, merge=False, message=None, run_id=None, expected_snapshot=None)` | `{status, commit, merged}`. Движок передаёт проверенный снимок. Перед коммитом проверяются родитель и точный идентификатор дерева во временном индексе. Слияние направлено в сохранённую базовую ветку. |
 
 `GitDecisionRequired(ValueError)` содержит `code` для решения пользователя. При отсутствии Git предложить `init_git`, при отсутствии коммитов — `empty_commit`. Для продолжения передать соответствующий аргумент в `prepare_worktree`. При `delivery_blocked` запрещённый путь в изменениях останавливает автокоммит до изменения HEAD. При `worktree_mismatch`, `merge_conflict` или `merge_blocked` показать причину и сохранить результат работы.
 

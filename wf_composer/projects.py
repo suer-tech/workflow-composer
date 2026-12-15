@@ -166,6 +166,8 @@ def set_command(store, project_id, language, purpose, argv):
     if any(not isinstance(arg, str) or "\0" in arg for arg in argv):
         raise ValueError("Invalid command argument")
     _text(argv[0], "executable")
+    from .check_safety import validate_args
+    validate_args(list(argv))
     with store.transaction() as conn:
         _require_project(conn, project_id)
         conn.execute(
@@ -175,6 +177,19 @@ def set_command(store, project_id, language, purpose, argv):
             (project_id, language, purpose, json.dumps(argv, ensure_ascii=False)),
         )
     return dict(project_id=project_id, language=language, purpose=purpose, argv=list(argv))
+
+
+def reset_command(store, project_id, language, purpose, argv):
+    """Only remove the exact version the user confirmed."""
+    with store.transaction() as conn:
+        _require_project(conn, project_id)
+        deleted = conn.execute(
+            "DELETE FROM project_commands WHERE project_id=? AND language=? AND purpose=? AND argv=?",
+            (project_id, language, purpose, json.dumps(argv, ensure_ascii=False)),
+        )
+        if not deleted.rowcount:
+            raise ValueError("Команда уже изменилась. Откройте настройки заново.")
+    return {"reset": True}
 
 
 def list_commands(store, project_id):

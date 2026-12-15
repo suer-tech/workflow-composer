@@ -139,7 +139,8 @@ class SettingsStorageTests(unittest.TestCase):
         template["phases"]["build"]["enabled"] = True
         restored.save_workflow(tasks[0], template)
         self.assertIn("review", effective_phases(restored.get_workflow(tasks[0])))
-        self.assertNotIn("review", effective_phases(restored.get_workflow(tasks[1])))
+        self.assertIn("review", effective_phases(restored.get_workflow(tasks[1])))
+        self.assertNotIn("verify", effective_phases(restored.get_workflow(tasks[1])))
         self.assertEqual(restored.get_workflow(tasks[1]), cfg)
         self.assertEqual(restored.get_template(self.project, "Рабочий"), cfg)
         with self.assertRaises(ValueError):

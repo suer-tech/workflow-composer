@@ -37,14 +37,14 @@ class EngineTests(unittest.TestCase):
         if 'Assess this phase output' in prompt:
             reply=self.gates.pop(0) if self.gates else {'verdict':'pass'}
             text=json.dumps(reply)
-        elif 'Review the current story changes' in prompt:
+        elif 'Review the current story changes' in prompt or 'Review the existing project' in prompt:
             text=json.dumps({'verdict':'pass','feedback':''})
         elif 'Classify changes to DDD Core' in prompt:
             text=json.dumps({'core_changed':True,'contract_changed':False})
         elif 'Implement this story in the worktree' in prompt:
             name='second' if '"id": "B"' in prompt else 'first'
             path=Path(kwargs['workspace'])/(name+'.txt')
-            path.write_text('applied')
+            path.write_text('applied' if not path.exists() else 'revision '+str(len(self.calls)))
             text='Updated '+path.name
         else:
             text='Plan revision '+str(len(self.calls))
@@ -58,8 +58,9 @@ class EngineTests(unittest.TestCase):
     def start(self,**kwargs):
         return self.engine.start(self.task['id'],self.cfg,**kwargs)
 
-    def wait(self,rid,status,kind=None):
-        for _ in range(600):
+    def wait(self,rid,status,kind=None, *, timeout=30):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             s=self.engine.state(rid)
             if s['status']!='running':
                 self.assertEqual(status,s['status'],s.get('decision'))
@@ -111,10 +112,12 @@ class EngineTests(unittest.TestCase):
         report=next(a for a in state['artifacts'] if a['name']=='summary_report.md')
         self.assertTrue((Path(state['workspace'])/report['path']).is_file())
         phases=[e['phase'] for e in self.engine.events(rid) if e['kind']=='phase_started']
-        self.assertEqual(['plan','plan','complete'],phases)
+        self.assertEqual(['plan','plan','review','review','complete'],phases)
+        self.assertIn('Final exact document', self.calls[-1]['prompt'])
         with closing(self.store.connect()) as db:
             rows=db.execute('SELECT role,agent,input_tokens FROM calls ORDER BY rowid').fetchall()
-        self.assertEqual([('executor','executor',8),('reviewer','judge',8),('reviewer','judge',8)],list(map(tuple,rows)))
+        self.assertEqual([('executor','executor',8),('reviewer','judge',8),('reviewer','judge',8),
+                          ('reviewer','correctness',8),('reviewer','correctness',8)],list(map(tuple,rows)))
 
     def test_two_stories_one_worktree_isolated_sessions_and_selective_rework(self):
         self.enable('build','verify','review','approve')
@@ -160,6 +163,7 @@ class EngineTests(unittest.TestCase):
         pause=self.wait(rid,'waiting','gate')
         self.decide(rid,pause,'reject',{'feedback':'Add empty-input case'})
         pause=self.wait(rid,'waiting','gate')
+        self.assertEqual(pause["map_progress"]["return_from"], "plan")
         self.assertIn('Add empty-input case',self.calls[-1]['prompt'])
         self.decide(rid,pause,'accept')
         self.wait(rid,'done')
@@ -201,13 +205,36 @@ class EngineTests(unittest.TestCase):
             self.assertFalse(worker[0].is_alive())
         self.assertFalse(reopened)
 
+    def test_map_keeps_failed_check_out_of_passed_steps(self):
+        from wf_composer.pipeline import _map_progress
+        checks = {"a": dict(purpose="test",exit_code=0), "b": dict(purpose="test",exit_code=1),
+                  "c": dict(purpose="lint",exit_code=0)}
+        step = dict(phase="verify", active_check="coverage", data={"quality_checks":checks})
+        self.assertEqual(_map_progress({"queue":[step]})["failed_checks"], ["test"])
+        self.assertEqual(_map_progress({"queue":[]})["failed_checks"], [])
+
+    def test_map_marks_only_the_first_return_step_for_each_story(self):
+        from wf_composer.pipeline import _map_progress, _return_steps, item
+        phases = ["plan", "build", "verify", "review", "approve"]
+        queue = _return_steps(phases, "A", "build", "verify", "Fix") + _return_steps(
+            phases, "B", "plan", "approve", "") + [item("review","C")]
+        state = dict(queue=queue)
+        self.assertEqual(_map_progress(state)["returns"], {"A":"verify", "B":"approve"})
+        self.assertEqual(_map_progress(state)["return_from"], "verify")
+        queue.pop(0)
+        self.assertIsNone(_map_progress(state)["return_from"])
+        self.assertEqual(_map_progress(state)["returns"], {"B":"approve"})
+        self.assertEqual(_map_progress(state)["upcoming"], {"A":"verify","B":"plan","C":"review"})
+
     def test_correction_allowance_counts_only_return_visits(self):
+        from wf_composer.analytics import AnalyticsService
         self.enable("build", "verify")
         self.cfg["phases"]["build"]["settings"]["max_corrections"] = 10
         self.cfg["phases"]["verify"]["settings"].update(checks=["lint"], post_code=False)
         cmd = dict(language="python", purpose="lint", argv=[sys.executable, "-c", "raise SystemExit(1)"])
         rid = self.start(init_git=True, allow_empty_commit=True, commands=[cmd])
-        first = self.wait(rid, "waiting", "correction_limit")
+        first = self.wait(rid, "waiting", "correction_limit", timeout=120)
+        self.assertEqual(first["corrections_left"], 0)
         self.assertEqual(first["decision"]["actions"], ["extend"])
         self.assertEqual(first["decision"]["details"]["default_attempts"], 10)
         def corrections():
@@ -217,6 +244,9 @@ class EngineTests(unittest.TestCase):
         self.decide(rid, first, "extend", {"attempts": 3})
         second = self.wait(rid, "waiting", "correction_limit")
         self.assertEqual(corrections(), 13)
+        self.assertEqual(second["corrections_left"], 0)
+        summary = AnalyticsService(self.store).summary(run_id=rid, include_returns=True)
+        self.assertEqual(summary["returns"], {"verify": 13, "review": 0, "approve": 0})
         self.assertEqual(second["decision"]["details"]["default_attempts"], 10)
 
     def test_architect_hybrid_gate_requests_human_only_for_findings(self):

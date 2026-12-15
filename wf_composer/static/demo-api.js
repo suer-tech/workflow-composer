@@ -1,5 +1,7 @@
+import {effectivePrompts} from "./default-prompts.js";
 import projects from "./demo-projects.json" with {type: "json"};
 import presets from "./demo-presets.json" with {type: "json"};
+import {demoContext,demoModels} from "./demo-context.js";
 
 const stageProgress = {backlog: 0, test_first: 20, build: 40, verify: 60, review: 80, done: 100};
 
@@ -115,12 +117,7 @@ function projectPrompts(project, query, body) {
     return project.prompts.filter(row => row.phase === query.get("phase") && row.role === query.get("role"))
       .map(({version, text}) => ({version, text}));
   }
-  const snapshot = Object.create(null);
-  for (const {phase, role, version, text} of project.prompts) {
-    snapshot[phase] ??= Object.create(null);
-    snapshot[phase][role] = {version, text};
-  }
-  return snapshot;
+  return effectivePrompts(project.prompts);
 }
 
 function projectCommands(project, body) {
@@ -173,10 +170,11 @@ export async function createDemoApi() {
     const query = url.searchParams;
     if (resource === "session" && !body) return {token: "demo"};
     if (resource === "presets" && !body) return presets;
-    if (resource === "models" && !body) return ["o3", "codex"];
+    if (resource === "models" && !body) return demoModels;
     if (resource === "analytics" && !body) return {
       total: {calls: 0, input_tokens: 0, output_tokens: 0, unknown_input_calls: 0,
         unknown_output_calls: 0, known_cost_usd: "0", cost_complete: true}, groups: [],
+      returns: {verify: 0, review: 0, approve: 0},
     };
     if (resource === "tariffs") return tariffRecords(tariffs, body);
     if (resource === "templates") {
@@ -211,6 +209,7 @@ export async function createDemoApi() {
       const record = taskRecords.get(id) ?? fail("Демонстрационная задача не найдена.", 404);
       if (!endpoint && !body) return record.task;
       if (endpoint === "runs" && !body) return [];
+      if (endpoint === "context" && body) return demoContext(record, projectFor(record.task.project_id).prompts, body);
       if (endpoint === "hierarchy") return body ? updateHierarchy(record, body) : record.hierarchy;
       if (endpoint === "config") {
         if (body) record.config = body.config;

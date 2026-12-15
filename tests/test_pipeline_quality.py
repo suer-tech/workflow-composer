@@ -31,7 +31,7 @@ class Context:
         self.questions = []
         self.replies = []
 
-    def call(self, prompt, role="executor", writable=False, reviewer=None):
+    def call(self, prompt, role="executor", writable=False, reviewer=None, *, stage=None):
         self.calls.append((prompt, role, writable))
         return self.replies.pop(0)
 
@@ -197,13 +197,49 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(len(ctx.calls), 2)
         self.assertIn(graph, ctx.calls[1][0])
         ctx.config["phases"]["test_first"]["enabled"] = False
+        ctx.data.clear()
+        ctx.replies.append("Не смог добавить тесты.")
+        with self.assertRaisesRegex(ValueError, "nonempty test files"):
+            execute_quality(ctx, "Verify")
         ctx.replies.append("post-code tests")
-        execute_quality(ctx, "Verify")
-        self.assertEqual(ctx.read("test_design.md"), "post-code tests")
+        def post_code(prompt, **kwargs):
+            (ctx.workspace / "test_total.py").write_text("def test_total():\n    assert 2 + 2 == 4\n")
+            return original_call(prompt, **kwargs)
+        with patch.object(ctx, "call", side_effect=post_code):
+            execute_quality(ctx, "Verify")
+        self.assertIn("post-code tests", ctx.read("test_design.md"))
+        self.assertIn("test_total.py", ctx.read("test_design.md"))
 
     def test_argv_timeout_and_missing_executable(self):
         self.assertIn("timed out", _run(self.ctx.workspace, [sys.executable, "-c", "import time; time.sleep(2)"], .05)["error"])
         self.assertIsNone(_run(self.ctx.workspace, ["nonexistent-composer-test-executable"])["exit_code"])
+
+    def test_timeout_does_not_cache_a_defect(self):
+        ctx = self.ctx
+        ctx.register("test", "import time; time.sleep(2)")
+        ctx.commands[0]["timeout"] = .05
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
+            execute_quality(ctx, "Verify")
+        self.assertEqual(ctx.data["quality_checks"], {})
+        self.assertNotIn("verify.json", ctx.files)
+
+    def test_recheck_reuses_only_test_code_still_present(self):
+        ctx = self.ctx
+        ctx.state, ctx.item, ctx.sid = {}, {}, 'story'
+        ctx.config["phases"]["verify"]["settings"].update(checks=[], post_code=True)
+        path = ctx.workspace / "test_new.py"
+        def generate(prompt, **kwargs):
+            path.write_text("def test_new():\n    assert 2 + 2 == 4\n")
+            return "Added test_new"
+        with patch.object(ctx, "call", side_effect=generate) as writer:
+            execute_quality(ctx, "Verify")
+            ctx.item = {"recheck": True}
+            ctx.data.clear()
+            execute_quality(ctx, "Verify")
+            self.assertEqual(writer.call_count, 1)
+            path.unlink()
+            execute_quality(ctx, "Verify")
+            self.assertEqual(writer.call_count, 2)
 
     def test_verify_replay_reuses_completed_local_command(self):
         ctx = self.ctx
@@ -251,7 +287,7 @@ class QualityTests(unittest.TestCase):
             subprocess.run(["git", *args], cwd=ctx.workspace, check=True)
         (ctx.workspace / "older.txt").write_text("other story")
         calls = []
-        def change(prompt, role="executor", writable=False):
+        def change(prompt, role="executor", writable=False, *, stage=None):
             calls.append(prompt)
             if writable:
                 (ctx.workspace / "new.txt").write_text("optional contract field")

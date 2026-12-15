@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import contextmanager
+import ntpath
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -10,10 +11,23 @@ import subprocess
 import tempfile
 
 
+def _reserved(part):
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(part)
+    return PureWindowsPath(part).is_reserved()  # Python 3.12
+
+
 class GitDecisionRequired(ValueError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+class WorkspaceChanged(ValueError):
+    """The files about to be used no longer match the reviewed Git tree."""
+
+    def __init__(self):
+        super().__init__("Файлы изменились после проверки. Результаты проверок и согласования устарели.")
 
 
 def _git(root, *args, data=None, codes=(0,), index=None):
@@ -85,14 +99,18 @@ def _check_binding(project, binding):
     error = GitDecisionRequired("worktree_mismatch", "Task worktree or branch changed; inspect it before continuing.")
     if not wt.is_dir() or wt.resolve() != wt:
         raise error
-    here = repo_status(wt)
-    if here["branch"] != binding["branch"] or not here["head"]:
+    parts = _line(wt, "rev-parse", "--show-toplevel", "--path-format=absolute",
+                  "--git-common-dir", "HEAD", "--symbolic-full-name", "HEAD", codes=(0, 128)).splitlines()
+    if len(parts) != 4 or Path(parts[0]).resolve() != wt or parts[3] != "refs/heads/" + binding["branch"]:
         raise error
-    for_root = lambda p: Path(_line(p, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
-    if for_root(wt) != for_root(project):
+    common = _line(project, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if Path(parts[1]).resolve() != Path(common).resolve():
         raise error
-    if _git(wt, "merge-base", "--is-ancestor", binding["base_sha"], "HEAD", codes=(0, 1)).returncode:
+    head = parts[2]
+    if head != binding["base_sha"] and _git(
+            wt, "merge-base", "--is-ancestor", binding["base_sha"], head, codes=(0, 1)).returncode:
         raise error
+    return head
 
 
 def prepare_worktree(store, task_id, base_branch=None, *, init_git=False, allow_empty_commit=False, run_id=None):
@@ -156,16 +174,26 @@ def _safe(store, wt, name):
     win = PureWindowsPath(name)
     if win.drive or win.root or any(p in {"", ".", ".."} or ":" in p or p.endswith((" ", "."))
                                     or p.lower() in {".git", ".wf-composer"} or
-                                    PureWindowsPath(p).is_reserved() for p in name.split("/")):
+                                    _reserved(p) for p in name.split("/")):
         raise ValueError("Restricted file path.")
     target = wt / name
     resolved = target.resolve()
-    if target.is_file() and target.stat().st_nlink > 1:
-        raise ValueError("Hard-linked files cannot be opened through the task browser.")
     database = Path(store.db_path).resolve()
     private = [database, *(Path(str(database) + s) for s in ("-wal", "-shm", "-journal"))]
-    if resolved != target or any(resolved == p or (p.exists() and target.exists() and target.samefile(p)) for p in private):
+    if resolved != target or resolved in private:
         raise ValueError("Linked or private file.")
+    if target.is_file():
+        stat = target.stat()
+        if stat.st_nlink > 1:
+            raise ValueError("Hard-linked files cannot be opened through the task browser.")
+        for path in private:
+            try:
+                # SQLite sidecars can disappear as the last polling connection closes.
+                private_stat = path.stat()
+            except FileNotFoundError:
+                continue
+            if os.path.samestat(stat, private_stat):
+                raise ValueError("Linked or private file.")
     return target
 
 
@@ -293,7 +321,7 @@ def _merge(task, base, sha):
             _git(project, "worktree", "remove", str(wt))
 
 
-def _commit_snapshot(wt, branch, marker, parent, index, files, message):
+def _stage_snapshot(wt, index, files):
     # update-index takes exact names. A tracked file replaced by a directory
     # must be removed without recursively staging ignored files below it.
     present, removed = [], []
@@ -308,7 +336,30 @@ def _commit_snapshot(wt, branch, marker, parent, index, files, message):
         if names:
             _git(wt, "update-index", mode, "-z", "--stdin",
                  data=b"\0".join(names) + b"\0", index=index)
-    tree = _line(wt, "write-tree", index=index)
+    return _line(wt, "write-tree", index=index)
+
+
+def check_run_workspace(store, task_id, run_id, workspace, *, snapshot=False):
+    """Check the persisted run binding, optionally fingerprinting exactly what delivery would stage."""
+    db = store.connect()
+    try:
+        task = _task(db, task_id)
+        binding = _binding(db, task, run_id)
+    finally:
+        db.close()
+    if not binding or Path(binding["worktree"]) != workspace:
+        raise GitDecisionRequired("worktree_mismatch", "Рабочая папка запуска изменилась.")
+    head = _check_binding(task["project_path"], binding)
+    if head != binding["base_sha"]:
+        raise GitDecisionRequired("worktree_mismatch", "HEAD запуска изменился. Проверьте ветку задачи.")
+    if snapshot:
+        with _comparison(store, workspace, head, delivery=True) as (files, _, index):
+            return {"head": head, "tree": _stage_snapshot(workspace, index, files)}
+
+
+def _commit_snapshot(wt, branch, marker, parent, tree, message):
+    if _line(wt, "symbolic-ref", "-q", "HEAD", codes=(0, 1)) != "refs/heads/" + branch:
+        raise GitDecisionRequired("worktree_mismatch", "Task branch changed before commit.")
     sha = _line(wt, "commit-tree", tree, "-p", parent, "-m", message)
     # The marker survives a failure to synchronize the checkout index or SQLite.
     updates = f"update refs/heads/{branch} {sha} {parent}\ncreate {marker} {sha}\n"
@@ -328,7 +379,8 @@ def _sync_delivery_index(wt, sha):
         _git(wt, "update-index", "-z", "--index-info", data=b"".join(changes))
 
 
-def finish_delivery(store, task_id, *, success, auto_commit, merge=False, message=None, run_id=None):
+def finish_delivery(store, task_id, *, success, auto_commit, merge=False, message=None, run_id=None,
+                    expected_snapshot=None):
     if success is not True or auto_commit is not True:
         return dict(status="not_accepted" if success is not True else "disabled", commit=None, merged=False)
     subject = message or f"feat: complete {task_id}"
@@ -339,19 +391,26 @@ def finish_delivery(store, task_id, *, success, auto_commit, merge=False, messag
         binding = _binding(db, task, run_id)
         if not binding:
             return dict(status="no_worktree", commit=None, merged=False)
-        _check_binding(task["project_path"], binding)
+        head = _check_binding(task["project_path"], binding)
         wt = Path(binding["worktree"])
         row = db.execute("SELECT delivery_commit FROM task_worktrees WHERE task_id=? AND worktree=?",
                          (task_id, str(wt))).fetchone()
         marker = "refs/wf-composer/deliveries/" + binding["branch"]
         commit = row["delivery_commit"] or _line(wt, "rev-parse", "--verify", "--quiet",
                                                  marker, codes=(0, 1)) or None
-        head = _line(wt, "rev-parse", "HEAD")
-        with _comparison(store, wt, "HEAD", delivery=True) as (files, _, index):
+        with _comparison(store, wt, head, delivery=True) as (files, _, index):
             if commit and (files or head != commit):
                 raise GitDecisionRequired("worktree_mismatch", "Task changed after its delivery commit.")
+            tree = _stage_snapshot(wt, index, files)
+            if expected_snapshot is not None:
+                # On recovery the delivery marker may precede the SQLite checkpoint.
+                parent = _line(wt, "rev-parse", commit + "^") if commit else head
+                if {"head": parent, "tree": tree} != expected_snapshot:
+                    if commit:
+                        raise GitDecisionRequired("worktree_mismatch", "Delivery commit differs from approval.")
+                    raise WorkspaceChanged()
             if files:
-                commit = _commit_snapshot(wt, binding["branch"], marker, head, index, files, subject)
+                commit = _commit_snapshot(wt, binding["branch"], marker, head, tree, subject)
         if commit and not row["delivery_commit"]:
             _sync_delivery_index(wt, commit)
             db.execute("UPDATE task_worktrees SET delivery_commit=? WHERE task_id=? AND worktree=?",

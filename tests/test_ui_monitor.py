@@ -72,6 +72,39 @@ class MonitorBrowserTests(unittest.TestCase):
             expect(self.page.get_by_role("button", name="Подтвердить решение")).to_have_count(1)
             self.page.reload()
 
+    def test_run_map_preserves_accepted_epic_during_plan_and_human_gate(self):
+        engine = self.server.app.engine
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def plan(**kwargs):
+            started.set()
+            release.wait(25)
+            return dict(status="ok", text="Ready", session_id="test")
+        engine.runner = plan
+        config = factory_preset("fast")
+        for key, phase in config["phases"].items():
+            phase["enabled"] = key == "plan"
+        config["phases"]["plan"]["gate"]["mode"] = "human"
+        config["phases"]["plan"]["settings"]["decomposition_mode"] = "auto"
+        tree = [dict(id="E1",title="Import",description="Before edit",stories=[
+            dict(id="S1",title="File",description="Select CSV"),dict(id="S2",title="Format")])]
+        saved = engine.hierarchy.accept(self.task["id"],tree,revision=0)
+        run = engine.start(self.task["id"],config)
+        self.assertTrue(started.wait(5))
+        self.visit("monitor")
+        markers = self.page.locator(".mon-graph .run-marker")
+        expect(markers).to_have_text(["E1","S1","S2"])
+        expect(self.page.locator('[data-step="engine"] .run-marker')).to_have_count(3)
+        tree[0]["description"]="Later edit"
+        engine.hierarchy.save(self.task["id"],tree,revision=saved["revision"])
+        release.set()
+        expect(self.page.locator('[data-step="human"] .run-marker[data-status=waiting]')).to_have_count(3,timeout=9000)
+        self.page.reload()
+        markers.first.hover()
+        expect(self.page.get_by_role("tooltip")).to_contain_text("Before edit")
+        self.assertEqual(engine.state(run)["map_progress"]["epics"][0]["story_ids"],["S1","S2"])
+        self.assertEqual(self.errors, [])
+
     def test_plan_manual_editor_reloads_draft_and_approves_in_run(self):
         engine = self.server.app.engine
         engine.runner = lambda **kwargs: dict(status="ok", text="Plan", session_id="test")
@@ -81,7 +114,10 @@ class MonitorBrowserTests(unittest.TestCase):
         self.server.app.settings.save_workflow(self.task["id"], config)
         self.visit("graph")
         page = self.page
-        page.locator('[data-phase="plan"]').get_by_label("Декомпозиция", exact=True).select_option("manual")
+        page.locator('[data-edit-phase="plan"]').click()
+        step = page.locator('[data-lane=plan] [data-step=decomposition_mode]')
+        step.locator("summary").click()
+        step.get_by_label("Декомпозиция", exact=True).select_option("manual")
         page.get_by_role("button", name="Запустить задачу").click()
         page.get_by_role("dialog").get_by_role("button", name="Запустить", exact=True).click()
         decision = page.locator(".mon-decisions")
@@ -106,6 +142,7 @@ class MonitorBrowserTests(unittest.TestCase):
         expect(page.locator(".run-indicator")).to_have_text("Завершён", timeout=10000)
         run = page.evaluate("new URLSearchParams(location.hash.slice(1)).get('r')")
         self.assertEqual([s["id"] for s in engine.state(run)["stories"]], ["S1"])
+        self.assertEqual(engine.state(run)["map_progress"]["epics"][0]["story_ids"],["S1"])
         self.assertEqual(self.errors, [])
 
     def test_running_browser_row_is_replaced_and_story_survives_reload(self):
@@ -175,10 +212,12 @@ class MonitorBrowserTests(unittest.TestCase):
         (Path(binding["worktree"]) / "result.txt").write_text("shared task change\n", encoding="utf-8")
         self.visit("monitor")
         page = self.page
-        page.get_by_role("button", name="Развернуть шаги").click()
-        expect(page.locator('[data-phase="enrich"] .phase-option').first).to_be_visible()
+        step = page.locator('[data-lane="enrich"] .workflow-steps > li').first
+        expect(step).to_be_visible()
         page.get_by_role("button", name="Свернуть шаги").click()
-        expect(page.locator('[data-phase="enrich"] .phase-option').first).to_be_hidden()
+        expect(step).to_be_hidden()
+        page.get_by_role("button", name="Развернуть шаги").click()
+        expect(step).to_be_visible()
         page.get_by_role("button",name="К решению · Enrich").click()
         expect(page.locator(".mon-decisions :focus")).to_have_count(1)
         stories = page.locator("[data-command-zone=stories]")
@@ -207,9 +246,11 @@ class MonitorBrowserTests(unittest.TestCase):
         expect(page.locator(".mon-command-diff")).to_contain_text("Рабочее дерево задачи")
         expect(page.locator(".mon-command-diff pre")).to_contain_text("+shared task change")
         page.get_by_role("button",name="Открыть настройки Plan",exact=True).click()
-        pane = page.get_by_role("tabpanel",name="Phase Config")
-        expect(pane).to_be_visible()
-        expect(pane.get_by_label("Фаза включена")).to_be_disabled()
+        expect(page.get_by_role("tab",name="Phase Config")).to_have_count(0)
+        expect(page.get_by_role("tab",name="Diff")).to_have_attribute("aria-selected","true")
+        pane = page.locator("[data-lane=plan][data-editing]")
+        expect(pane.get_by_role("switch")).to_be_disabled()
+        expect(pane.get_by_label("Модель исполнителя")).to_be_disabled()
         expect(page.get_by_role("button",name="Подтвердить решение")).to_have_count(1)
         self.assertEqual(self.errors, [])
 

@@ -31,7 +31,7 @@ def test_build_browser_feed_past_one_page_and_restart(tmp_path, monkeypatch):
                 if turns == ["navigate"]:
                     response = {"browser_use": {"target": "app", "op": "click", "selector": "button"}}
                 else:
-                    response = "Application click completed."
+                    response = {"status": "already_satisfied", "evidence": "Application click completed."}
             else:
                 response = "Plan for checking the interface."
             return {"status": "ok", "text": response if isinstance(response, str) else json.dumps(response),
@@ -168,7 +168,8 @@ def test_interrupted_build_click_resumes_with_observation(tmp_path, monkeypatch)
         def resume(**kwargs):
             result = json.loads(kwargs["prompt"].split("\n", 1)[0].removeprefix("Browser action result: "))
             observations.append(result["observation"])
-            return {"status": "ok", "text": "Counter confirmed.", "session_id": kwargs["session_id"]}
+            evidence = {"status": "already_satisfied", "evidence": result["observation"]}
+            return {"status": "ok", "text": json.dumps(evidence), "session_id": kwargs["session_id"]}
 
         client = Client(data, resume)
         run = "runs/" + rid

@@ -1,0 +1,149 @@
+from pathlib import Path
+import shutil
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from test_artifact_revision import case
+from wf_composer import pi_runner
+from wf_composer.build_checks import run_check
+from wf_composer.config import factory_preset
+
+
+def test_build_feedback_and_independent_verify(case, tmp_path, monkeypatch):
+    pi = pi_runner.PiRunner(tmp_path)
+    pi.catalog = {"openai-codex": ["fixture"]}
+    pi.default_model = "pi/openai-codex/fixture"
+    case.engine.runner = pi
+    case.enable("build", "verify")
+    case.cfg["phases"]["verify"]["settings"].update(checks=["test"], post_code=False)
+    case.cfg["phases"]["build"]["gate"]["mode"] = "agent"
+    log = tmp_path / "count"
+    command = [sys.executable, "-c", f"open({str(log)!r},'a').write('x'); print('token' + '=hid' + 'den'); "
+               "import pathlib; assert pathlib.Path('first.txt').read_text() == 'applied'"]
+    got = []
+    def invoke(body, on_event):
+        if body["writable"]:
+            assert body["checks"] == ("test",)
+            got.append(on_event.run_check({"purpose":"test"}))
+            result = case.run_model(**body)
+            got.append(on_event.run_check({"purpose":"test"}))
+            return result
+        assert not hasattr(on_event, "run_check") and not body["checks"]
+        return case.run_model(**body)
+    monkeypatch.setattr(pi, "_invoke", invoke)
+    rid = case.start(init_git=True, allow_empty_commit=True,
+                     commands=[dict(language="python",purpose="test",argv=command)])
+    case.wait(rid, "done", timeout=60)
+    assert [r["status"] for r in got] == ["failed", "passed"]
+    assert log.read_text() == "xxx"
+    assert all("hidden" not in r["output"] for r in got)
+    events = case.engine.events(rid)
+    assert len([e for e in events if e["kind"]=="agent_message" and "check" in e["payload"]]) == 2
+
+
+def context(root):
+    cfg = factory_preset("fast")
+    cfg["phases"]["verify"]["enabled"] = True
+    cfg["phases"]["verify"]["settings"].update(checks=["test","lint"], language="auto")
+    return SimpleNamespace(workspace=root, phase="build", state={"phases":["build","verify"]},
+                           config=cfg, commands=[], read=lambda name:"", check_workspace=lambda **kw:None)
+
+
+def test_scoped_python_checks_and_scope_change(tmp_path, monkeypatch):
+    ctx = context(tmp_path)
+    test = tmp_path / "tests" / "test_ok.py"
+    test.parent.mkdir()
+    test.write_text("def test_ok(): assert True\n")
+    (test.parent / "test_other.py").write_text("def test_other(): assert False\n")
+    args = {"purpose":"test", "files":["tests/test_ok.py"]}
+    for bad in (dict(args, argv=["echo"]),dict(args, project=".."),dict(args, purpose="sast"),
+                dict(args, files=["../test_ok.py"]),dict(args,files=["-x"]),
+                dict(args,files=["tests/../test_ok.py"])):
+        assert run_check(ctx, bad)["status"] == "unavailable"
+    monkeypatch.setattr("wf_composer.phase_quality._python_tool", lambda *a:sys.executable)
+    r = run_check(ctx, args)
+    assert r["status"] == "passed", r
+    (test.parent / "test_other.py").write_text("import requests\nrequests.get('http://invalid')\n")
+    assert run_check(ctx, args)["status"] == "unavailable"
+    ctx.phase = "verify"
+    assert run_check(ctx, args)["status"] == "unavailable"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
+def test_bridge_accepts_multiple_check_results(monkeypatch, tmp_path):
+    (tmp_path/"node_modules/@earendil-works/pi-coding-agent").mkdir(parents=True)
+    (tmp_path/"bridge.mjs").write_text("""
+import {createInterface} from 'node:readline';
+const lines=createInterface({input:process.stdin});
+const iter=lines[Symbol.asyncIterator]();
+const get=async()=>JSON.parse((await iter.next()).value);
+const request=await get();
+const out=data=>console.log(JSON.stringify(data));
+for (const [i,purpose] of request.checks.entries()) {
+  out({tool:"run_check"});
+  out({checkId:i+1,check:{purpose}});
+  const r=await get();
+  out({tool:"run_check",duration:1200});
+  if (r.checkId!==i+1 || r.result.purpose!==purpose) process.exit(1);
+}
+out({status:"ok",text:"success"});
+lines.close(); process.stdin.destroy();
+""")
+    monkeypatch.setattr(pi_runner,"SDK",tmp_path)
+    received=[]
+    activity=[]
+    def on_event(kind, payload):
+        activity.append(payload.get("active_tool"))
+    def check(args):
+        received.append(args["purpose"])
+        time.sleep(1.3)  # Deliberately longer than the Pi idle deadline.
+        return args
+    on_event.run_check = check
+    result = pi_runner.PiRunner(tmp_path)._invoke(dict(action="run",writable=True,
+        checks=["lint","test"],parameters={"timeout":12,"idle_timeout":1}),on_event)
+    assert result["status"]=="ok", result
+    assert received == ["lint","test"]
+    assert activity == ["run_check",None,"run_check",None]
+
+def test_ruff_selection_and_unapproved_scripts(tmp_path, monkeypatch):
+    ctx = context(tmp_path)
+    (tmp_path/"app.py").write_text("x = 1")
+    calls = []
+    def execute(folder, argv, timeout):
+        calls.append(argv)
+        return dict(exit_code=0, output="ok", error="", truncated=False)
+    monkeypatch.setattr("wf_composer.build_checks._run", execute)
+    monkeypatch.setattr("wf_composer.phase_quality._python_tool", lambda *a:sys.executable)
+    r = run_check(ctx, {"purpose":"lint", "files":["app.py"]})
+    assert r["status"] == "passed", r
+    assert calls == [[sys.executable, "-m", "ruff", "check", "--no-fix", "--", "app.py"]]
+    (tmp_path/"package.json").write_text('{"scripts":{"test":"my_project_test"}}')
+    assert run_check(ctx, {"purpose":"test"})["status"]=="unavailable"
+    ctx.config["phases"]["verify"]["settings"]["checks"] = ["test"]
+    assert run_check(ctx, {"purpose":"lint"})["status"]=="unavailable"
+    assert len(calls)==1
+
+
+def test_project_selection(tmp_path):
+    ctx = context(tmp_path)
+    for project in ("A","B"):
+        (tmp_path/project).mkdir()
+        (tmp_path/project/"pytest.ini").write_text("[pytest]")
+    result = run_check(ctx, {"purpose":"test"})
+    assert result["status"] == "unavailable" and result["projects"] == ["A","B"]
+
+def test_check_env_is_scoped_to_workspace_and_selection(tmp_path, monkeypatch):
+    import os
+    from wf_composer.check_safety import _check_env
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    root = tmp_path / ("deep" * 25)
+    path = _check_env(root, "first")
+    assert path == _check_env(root, "first")
+    assert path != _check_env(root, "second")
+    assert path != _check_env(tmp_path / "other", "first")
+    if os.name == "nt":
+        assert path.is_relative_to(tmp_path / "WorkflowComposer")
+        assert len(str(path)) < len(str(root))

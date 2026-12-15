@@ -1,4 +1,10 @@
-import {icon} from "./shell.js";
+import {drawRunMarkers,markerLegend} from "./run-markers.js";
+import {icon, confirmAction} from "./shell.js";
+import {mountPhaseHelp} from "./phase-help.js";
+import {requiresBuild as dependants, isEnabled} from "./transition-plan.js";
+import {mountTransitionContext} from "./transition-context.js";
+import {modelSettings} from "./model-settings.js";
+import {modelOptions} from "./connections.js";
 
 const PHASES = [
   ["enrich", "Enrich", "Бриф и контекст"], ["architect", "Architect", "Системный дизайн"],
@@ -8,7 +14,6 @@ const PHASES = [
 ];
 const GATES = {off: "Без проверки", agent: "Агент", human: "Человек", hybrid: "Агент + человек"};
 const APPROVE_GATES = {off: "Без заключений агентов", agent: "Заключение агента", human: "Человек", hybrid: "Заключение агента + человек"};
-const dependants = new Set(["verify", "review", "approve"]);
 const clone = value => structuredClone(value);
 const idPath = value => encodeURIComponent(value);
 function workflowDraft(config) {
@@ -63,9 +68,14 @@ function inputFor(parent, object, key, title, options, changed) {
   if (options?.choices) {
     input = el("select");
     const choices = options.choices;
-    for (const [v, label] of Object.entries(choices)) input.append(option(v, label));
-    if (value != null && !Object.hasOwn(choices, value)) input.append(option(value, String(value)));
-    input.value = value ?? "";
+    if (options.nullable) {
+      input.dataset.modelChoice = "";
+      modelOptions(input,choices,value);
+    } else {
+      for (const [v, label] of Object.entries(choices)) input.append(option(v, label));
+      if (value != null && !Object.hasOwn(choices, value)) input.append(option(value, String(value)));
+      input.value = value ?? "";
+    }
   } else if (typeof value === "boolean") {
     input = el("input");
     input.type = "checkbox";
@@ -89,6 +99,7 @@ function inputFor(parent, object, key, title, options, changed) {
     object[key] = input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value || (options?.nullable ? null : "");
     changed(true);
   });
+  input.dataset.setting = key;
   field(parent, title, input, options?.hideCaption);
   return input;
 }
@@ -123,20 +134,8 @@ const lists = {
   triggers: {ddd_core: "Затронут DDD Core", security: "Подтверждена находка Security", contract: "Изменён внешний контракт"},
   checks: {test: "Тесты", lint: "Линтер", mutation: "Мутационные тесты", sast: "SAST", dast: "DAST", complexity: "Метрики сложности", coverage: "Покрытие"},
 };
-const presetNames = {fast: "Лёгкий · Fast Track", standard: "Средний · Standard SDD", deep: "Сложный · Deep Engineering"};
+const presetNames = {fast: "Лёгкий · Fast Track", standard: "Средний · Standard SDD", deep: "Сложный · Deep Engineering", review: "Только Review"};
 const decompositionMode = settings => settings.decomposition_mode ?? (settings.auto_slice ? "auto" : "existing");
-const cardOptions = {
-  enrich: [["code_research", "Исследование кода"], ["briefing", "Брифинг"], ["use_glossary", "Глоссарий"], ["use_kb", "База знаний"]],
-  architect: [["mermaid", "Диаграммы Mermaid"], ["use_kb", "База знаний"]],
-  test_first: [["cfg", "Карта ветвлений"]],
-  build: [["browser_tool", "Доступ к браузеру"]],
-  verify: [["post_code", "Тесты после реализации"]],
-  review: [["adversarial", "Перепроверка Adversarial"]],
-};
-const shortStepLabels = {
-  adversarial:"Adversarial", "roles-test_completeness":"Полнота тестов", "roles-architecture_compliance":"Архитектура",
-  "checks-mutation":"Мутации", "checks-complexity":"Сложность", post_code:"Пост-тесты",
-};
 const enrichComponents = [
   ["use_glossary", "Глоссарий", 0], ["briefing", "Брифинг", 3],
   ["use_kb", "База знаний", 6], ["code_research", "Исследование кода", 9],
@@ -154,27 +153,15 @@ const phaseIndents = {
   approve: {condition:0},
 };
 const gateIndents = {gate:13, reviewers:15, human:17};
+const executionTitles = {
+  enrich:"Сбор контекста", architect:"Проектирование", plan:"Подготовка плана", test_first:"Подготовка тестов",
+  build:"Изменения в коде", verify:"Проверки кода", review:"Ревью кода", approve:"Условия приёмки",
+};
 
 function positionStep(bar, key, indent) {
   bar.dataset.step = key;
   bar.style.setProperty("--indent", indent + "%");
   return bar;
-}
-
-function phaseSteps(id, settings) {
-  const steps = (cardOptions[id] || []).map(([key, label]) => ({
-    key, label, enabled: settings[key], toggle() { settings[key] = !settings[key]; },
-  }));
-  const listKey = {verify: "checks", review: "roles", approve: "triggers"}[id];
-  if (listKey && (id !== "approve" || settings.condition === "any_trigger")) {
-    for (const [value, label] of Object.entries(lists[listKey])) {
-      steps.push({key: listKey + "-" + value, label, enabled: settings[listKey].includes(value), toggle() {
-        settings[listKey] = settings[listKey].includes(value) ?
-          settings[listKey].filter(item => item !== value) : [...settings[listKey], value];
-      }});
-    }
-  }
-  return steps;
 }
 
 function timelineBar(caption, detail) {
@@ -192,18 +179,41 @@ function returnBar(caption, detail, target, kind) {
   return bar;
 }
 
+export function reviewGuidance(config, run) {
+  const {build, verify, review} = config.phases;
+  if (!review.enabled) return "Фаза Review выключена.";
+  if (!build.enabled) {
+    const manual = review.settings.roles.length ? "" : " Потребуется ручная проверка.";
+    return "Review проверяет текущий код проекта в режиме чтения. Замечания попадут в отчёт без автоматических исправлений." + manual;
+  }
+  const active = run?.story_id && ["running", "waiting"].includes(run.status);
+  const left = run?.corrections_left ?? build.settings.max_corrections;
+  const route = verify.enabled ? "Build → Verify → Review" : "Build → Review";
+  const story = active ? run.story_id + " · " : "";
+  const allowance = active ? "Осталось исправлений" : "Лимит исправлений на Story";
+  let text = story + (left ? "Дефект → " + route : "Дефект → решение человека") +
+    ". " + allowance + " · " + left + (verify.enabled ? " (общий для Verify и Review)." : ".");
+  if (review.gate.mode !== "off") {
+    const retries = run?.review_retries_left ?? review.gate.max_retries;
+    const label = active && run.phase === "review" ? "Осталось повторов" : "Лимит повторов";
+    text += "\nОтказ на выходе → " + (retries ? "повтор Review" : "решение человека") +
+      ". " + label + " · " + retries + ".";
+  }
+  return text;
+}
+
 function defectBar(caption, config) {
   const limit = config.phases.build.settings.max_corrections;
   const detail = limit ? "Дефект → Build · лимит " + limit : "Дефект → решение человека";
   const bar = returnBar(caption, detail, limit ? "build" : null, "defect");
-  bar.title = "Лимит исправлений общий для Verify и Review одной Story. После исчерпания человек может добавить попытки" +
+  bar.dataset.limitHint = "Лимит исправлений общий для Verify и Review одной Story. После исчерпания человек может добавить попытки" +
     (config.phases.architect.enabled ? " или вернуть Story в Architect." : ".");
   return bar;
 }
 
 // The engine checks the phase output before Plan decomposition and Review's clean-round count.
 function timelineSteps(id, config) {
-  if (id === "commit") return [timelineBar("Итоговый коммит")];
+  if (id === "commit") return [positionStep(timelineBar("Итоговый коммит"), "commit", 0)];
   const {settings, gate} = config.phases[id];
   const steps = [];
   function add(key, bar, slot = key) {
@@ -243,7 +253,11 @@ function timelineSteps(id, config) {
       break;
     case "review": {
       for (const role of settings.roles) add("role:" + role, roles[role], "roles");
-      if (settings.adversarial) add("adversarial", "Adversarial при наличии заключений");
+      if (settings.adversarial && (settings.roles.length || config.phases.build.enabled)) add("adversarial", "Adversarial при наличии заключений");
+      if (!config.phases.build.enabled) {
+        add("verdict", timelineBar("Вердикт ревью", "Замечания → отчёт"));
+        break;
+      }
       for (const [metric, threshold] of Object.entries(settings.thresholds)) {
         if (threshold != null) add("threshold:" + metric, labels[metric] + " · порог " + threshold, "thresholds");
       }
@@ -304,6 +318,7 @@ function listField(parent, object, key, title, source, onChange) {
     const input = el("input");
     input.type = "checkbox";
     input.checked = object[key].includes(v);
+    if (key === "triggers") input.dataset.setting = v;
     input.addEventListener("change", () => {
       object[key] = input.checked ? [...object[key], v] : object[key].filter(item => item !== v);
       onChange();
@@ -314,23 +329,27 @@ function listField(parent, object, key, title, source, onChange) {
 }
 
 function modelChoices(models) {
-  const result = {"": "Модель окружения"};
+  const result = {"": "Модель окружения", "cli/default":"Codex CLI · По умолчанию"};
   const entries = Array.isArray(models) ? models : models?.models ?? [];
   for (const item of entries) {
     const id = typeof item === "string" ? item : item.id ?? item.slug ?? item.model;
     if (id) result[id] = typeof item === "string" ? item : item.display_name || id;
+    if (item.default) result[""] = "Авто · Pi · " + id.split("/").at(-1);
   }
   return result;
 }
 
-export function mountGraph(container, {task, config, api, onSave, projectId, run = null, models = [], preview = false, demo = false,
-  storiesPanel = null, inspectorHost = null, presetHost = null, onInspect = null, onEditHierarchy = null}) {
+export function mountGraph(container, {task, config, api, onSave, projectId, run = null, runs = [], models = [], preview = false, demo = false,
+  storiesPanel = null, presetHost = null, libraryHost = null, completionHost = null, onSelectPhase = null,
+  onSelectStory = null, onEditHierarchy = null}) {
   let draft = workflowDraft(config);
-  let currentRun = run;
+  let currentRun = run, runEvents = [];
   let returned = null;
   const repeated = new Set();
   const passed = new Map();
+  const completedStories = new Map();
   const pendingRework = new Map();
+  const expandedQueues = new Map();
   const readOnly = preview || Boolean(run);
   let editingPhase = null;
   const phaseReviewerRoles = new Map();
@@ -341,8 +360,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   const path = "/tasks/" + idPath(taskId) + "/config";
   const projectPath = "/projects/" + idPath(projectId ?? task?.project_id);
   const templatePath = "/templates?project_id=" + idPath(projectId ?? task?.project_id);
-  let selected = PHASES.some(([id]) => id === run?.phase) ? run.phase : "enrich";
-  let tab = "phase";
+  let selected = PHASES.some(([id]) => id === run?.phase) ? run.phase : effectivePhases()[0]?.[0] ?? "enrich";
   let revision = 0;
   let written = 0;
   let saving = null;
@@ -352,6 +370,20 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   let promptError = "";
   let pendingPrompts = new Map();
   let activeCatalog = modelChoices(models);
+  let modelData = models;
+  const refreshModel = new WeakMap();
+  function attachSettings(select, id, recipient, role, update) {
+    refreshModel.set(select, modelSettings({select, phases:draft.phases, id, recipient, role,
+      catalog:()=>Array.isArray(modelData) ? modelData : modelData?.models || [], update, opened:openPhaseSettings}));
+  }
+  function executorModel(parent,id,update,hideCaption=false) {
+    const select = inputFor(parent,draft.phases[id],"model","Модель исполнителя",
+      {choices:activeCatalog,nullable:true,hideCaption},ok=>{
+        refreshModel.get(select)(true);
+        update(ok);
+      });
+    attachSettings(select,id,"executor",null,update);
+  }
   const editor = el("section", null, "graph-editor");
   editor.dataset.mode = run ? "run" : preview ? "preview" : "edit";
   const toolbar = el("div", null, "graph-toolbar");
@@ -362,98 +394,60 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   const layout = el("div", null, storiesPanel ? "graph-layout has-stories" : "graph-layout");
   const map = el("section", null, "graph-map");
   map.setAttribute("aria-label", "Карта фаз");
-  const inspector = el("section", null, "graph-inspector");
   const extra = el("details", null, "graph-extra");
   const tools = el("details", null, "graph-extra");
-  const list = el("div", null, "pipeline-viewport");
-  list.tabIndex = 0;
-  list.setAttribute("role", "region");
-  list.setAttribute("aria-label", "Карточки фаз");
-  const pipeline = el("div", null, "pipeline-content");
   const svg = name => document.createElementNS("http://www.w3.org/2000/svg", name);
-  const links = svg("svg"), defs = svg("defs"), arrow = svg("marker"), tip = svg("path");
-  const arrowId = "phase-arrow-" + crypto.randomUUID();
-  arrow.id = arrowId;
+  const returnDefs = svg("defs"), arrow = svg("marker"), tip = svg("path");
+  const returnArrowId = "phase-return-" + crypto.randomUUID();
+  arrow.id = returnArrowId;
   for (const [key, value] of Object.entries({viewBox:"0 0 6 6", refX:6, refY:3,
     markerWidth:6, markerHeight:6, orient:"auto", markerUnits:"userSpaceOnUse"})) arrow.setAttribute(key, value);
   tip.setAttribute("d", "M0 0 L6 3 L0 6 Z");
-  arrow.append(tip); defs.append(arrow);
-  links.classList.add("graph-links");
-  links.setAttribute("aria-hidden", "true");
-  links.setAttribute("preserveAspectRatio", "none");
+  tip.setAttribute("fill", "context-stroke");
+  arrow.append(tip);
+  returnDefs.append(arrow);
   let linkFrame = 0;
-  function updateLinks() {
-    linkFrame = 0;
-    updateReturnLinks();
-    const box = links.getBoundingClientRect();
-    if (!box.width || !box.height) return;
-    links.setAttribute("viewBox", [0, 0, box.width, box.height].join(" "));
-    const nodes = [...pipeline.querySelectorAll(".graph-node,.graph-delivery")];
-    const paths = [];
-    for (let i = 1; i < nodes.length; i++) {
-      const from = nodes[i-1].getBoundingClientRect(), to = nodes[i].getBoundingClientRect();
-      const sameRow = Math.min(from.bottom, to.bottom) > Math.max(from.top, to.top);
-      const startX = (sameRow ? from.right : from.left + from.width / 2) - box.left;
-      const endX = (sameRow ? to.left : to.left + to.width / 2) - box.left;
-      const startY = (sameRow ? from.top + from.height / 2 : from.bottom) - box.top;
-      const endY = (sameRow ? to.top + to.height / 2 : to.top) - box.top;
-      const midY = (startY + endY) / 2;
-      const path = svg("path");
-      let route = `M ${startX} ${startY}`;
-      if (sameRow) route += ` L ${endX} ${endY}`;
-      else if (nodes[i-1].closest("ol") !== nodes[i].closest("ol")) {
-        route += ` V ${startY + 5 * zoom} H ${box.width - 2 * zoom} V ${endY - 5 * zoom} H ${endX} V ${endY}`;
-      } else route += ` V ${midY} H ${endX} V ${endY}`;
-      path.setAttribute("d", route);
-      path.setAttribute("marker-end", "url(#" + arrowId + ")");
-      path.classList.toggle("skipped", nodes[i].dataset.state === "off");
-      paths.push(path);
-    }
-    links.replaceChildren(defs, ...paths);
-  }
   function queueLinks() {
-    if (!linkFrame) linkFrame = requestAnimationFrame(updateLinks);
+    if (!linkFrame) linkFrame = requestAnimationFrame(updateReturnLinks);
   }
   const layoutObserver = new ResizeObserver(queueLinks);
-  layoutObserver.observe(pipeline);
-  const contextRow = el("div", null, "graph-context-row");
-  const contextTier = el("ol", null, "context-tier");
   const storyFlow = el("div", null, "fanout-info");
   const flowTitle = el("strong");
   const flowDetail = el("small");
   const flowIcon = el("span", "⑂", "flow-icon");
   flowIcon.setAttribute("aria-hidden", "true");
   storyFlow.append(flowIcon, flowTitle, flowDetail);
-  contextRow.append(contextTier);
-  const executionTier = el("ol", null, "execution-tier");
-  executionTier.start = 4;
-  pipeline.append(links, el("h4", "Общий контекст", "tier-label"), contextRow,
-    el("h4", "Исполнение и приёмка", "tier-label"), executionTier);
-  list.append(pipeline);
+  const legend=markerLegend();
+  legend.hidden=true;
+  storyFlow.append(legend);
   const mapHeading = el("div", null, "graph-heading");
   const diagram = el("section", null, "workflow-diagram");
   diagram.setAttribute("aria-label", "Схема воркфлоу");
+  const timelineViewport = el("div", null, "timeline-viewport");
+  const canvas = el("div", null, "workflow-canvas");
   const route = el("ol", null, "workflow-route");
+  const phaseHelp = mountPhaseHelp(route);
   route.setAttribute("aria-label", "Порядок выполнения");
   const returns = svg("svg");
   returns.classList.add("workflow-returns");
   returns.setAttribute("aria-hidden", "true");
-  const returnDefs = defs.cloneNode(true);
-  const returnArrowId = arrowId + "-return";
-  returnDefs.firstElementChild.id = returnArrowId;
-  returnDefs.querySelector("path").setAttribute("fill", "context-stroke");
+  returns.setAttribute("preserveAspectRatio", "none");
   function updateReturnLinks() {
+    linkFrame = 0;
     const box = returns.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    returns.setAttribute("viewBox", [0, 0, box.width, box.height].join(" "));
     const paths = [];
     for (const source of route.querySelectorAll("[data-return-to]")) {
       const target = route.querySelector('[data-lane="' + source.dataset.returnTo + '"] .workflow-steps > li:not([data-active=false])');
-      if (!target || !box.width) continue;
+      if (!target) continue;
       const from = source.getBoundingClientRect(), to = target.getBoundingClientRect();
       const kind = source.dataset.returnKind;
       const startX = from.left - box.left, endX = to.left - box.left;
-      const rail = endX - ({defect: 12, gate: 7, clean: 14}[kind]);
+      const targetLeft = target.closest("[data-lane]").querySelector("h4").getBoundingClientRect().left - box.left;
+      const rail = targetLeft - (kind === "gate" ? 3 : 9) * zoom;
       const startY = from.top + from.height / 2 - box.top;
-      const endY = to.top + to.height / 2 - box.top + (kind === "clean" ? 4 : 0);
+      const endY = to.top + to.height / 2 - box.top + (kind === "clean" ? 4 * zoom : 0);
       const path = svg("path");
       path.setAttribute("d", `M ${startX} ${startY} H ${rail} V ${endY} H ${endX}`);
       path.setAttribute("marker-end", "url(#" + returnArrowId + ")");
@@ -462,10 +456,74 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     }
     returns.replaceChildren(returnDefs, ...paths);
   }
-  layoutObserver.observe(diagram);
+  layoutObserver.observe(canvas);
+  layoutObserver.observe(route);
+  route.addEventListener("toggle", queueLinks, true);
   const emptyRoute = el("p", "Нет участвующих фаз", "graph-note");
   const omitted = el("p", null, "workflow-omitted graph-note");
-  diagram.append(route, returns, emptyRoute, omitted);
+  canvas.append(route, returns, emptyRoute);
+  timelineViewport.append(canvas);
+  const transition = mountTransitionContext({api,taskId,demo,runs,onSelectStory,draft:()=>draft,
+    modelWindow:id=>(Array.isArray(modelData) ? modelData : modelData?.models || []).find(m=>m.id===id)?.context_window,
+    onChange:()=>markChanged(true,true), onClose:()=>setContextOpen(false),
+    pending:()=>Array.from(pendingPrompts.values())});
+  const context = transition.panel;
+  const side = el("div",null,"phase-side");
+  const rail = button("Контекст",()=>setContextOpen(true));
+  rail.className = "context-rail";
+  rail.setAttribute("aria-label","Открыть контекст фазы");
+  side.append(rail,context);
+
+  function syncContext() {
+    rail.hidden = !context.hidden;
+    canvas.style.setProperty("--side-width", context.hidden ? "3rem" : "var(--context-width)");
+  }
+  function setContextOpen(open) {
+    if (open) transition.open(editingPhase);
+    else transition.close();
+    syncContext();
+    centeredLane = null;
+    positionContext();
+    (open ? context.querySelector(".context-close") : rail).focus({preventScroll:true});
+    if (map.clientWidth <= 790) side.scrollIntoView({block:"nearest"});
+    queueLinks();
+  }
+  const track = el("div", null, "workflow-track");
+  track.append(timelineViewport);
+  diagram.append(track, omitted);
+  const telemetry = container.closest("main")?.querySelector(".command-telemetry");
+  let mapTop = 0, centeredLane, centeredWidth;
+  // The horizontal scroller is the sticky containing block, but vertical scrolling belongs to the page.
+  function pinPhaseHeaders() {
+    const bounds = timelineViewport.getBoundingClientRect();
+    const offset = Math.max(0, Math.min(bounds.height, mapTop - bounds.top));
+    timelineViewport.style.setProperty("--lane-top", offset / zoom + "px");
+  }
+  const positionContext = () => {
+    mapTop = telemetry && getComputedStyle(telemetry).position === "sticky" ? telemetry.offsetHeight : 0;
+    map.style.setProperty("--map-top", mapTop + "px");
+    pinPhaseHeaders();
+    if (readOnly) {
+      if (context.hidden) context.remove();
+      else if (context.parentElement !== track) track.append(context);
+      return;
+    }
+    const lane = editingPhase && route.querySelector("[data-editing]");
+    if (!lane) return;
+    if (map.clientWidth > 790 && (centeredLane !== lane || centeredWidth !== map.clientWidth)) {
+      const viewport = timelineViewport.getBoundingClientRect();
+      const left = lane.querySelector("h4").getBoundingClientRect().left;
+      const right = side.getBoundingClientRect().right;
+      const anchor = Math.min(left,(right + left - viewport.width) / 2);
+      timelineViewport.scrollLeft += anchor - viewport.left;
+    }
+    centeredLane = lane;
+    centeredWidth = map.clientWidth;
+  };
+  const contextObserver = new ResizeObserver(positionContext);
+  contextObserver.observe(map);
+  if (telemetry) contextObserver.observe(telemetry);
+  window.addEventListener("scroll", pinPhaseHeaders, {passive:true});
   const phaseCount = el("span", null, "graph-note");
   const mapTools = el("div", null, "graph-map-tools");
   let zoom = 1;
@@ -475,43 +533,42 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   function scaleMap(next, cursorX = 0, cursorY = 0) {
     if (next === zoom) return;
     const ratio = next / zoom;
-    const anchorX = (list.scrollLeft + cursorX) * ratio - cursorX;
-    const anchorY = (list.scrollTop + cursorY) * ratio - cursorY;
+    const anchorX = (timelineViewport.scrollLeft + cursorX) * ratio - cursorX;
     zoom = next;
-    pipeline.style.zoom = String(next);
-    pipeline.style.width = next === 1 ? "" : Math.round(next * 100) + "%";
-    list.scrollTo(anchorX, anchorY);
+    canvas.style.zoom = String(zoom);
+    canvas.style.setProperty("--map-zoom", zoom);
+    canvas.style.width = Math.round(zoom * 100) + "%";
+    timelineViewport.scrollLeft = anchorX;
+    if (cursorY) window.scrollBy(0, cursorY * (ratio - 1));
+    pinPhaseHeaders();
     resetZoom.textContent = Math.round(next * 100) + "%";
     queueLinks();
   }
-  list.addEventListener("wheel", event => {
+  timelineViewport.addEventListener("wheel", event => {
     if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
     event.preventDefault();
-    const rect = list.getBoundingClientRect();
+    const rect = timelineViewport.getBoundingClientRect();
     const next = Math.max(.6, Math.min(1.8, Math.round((zoom - Math.sign(event.deltaY) * .1) * 10) / 10));
     scaleMap(next, event.clientX - rect.left, event.clientY - rect.top);
   }, {passive:false});
-  mapTools.append(phaseCount);
+  mapTools.append(phaseCount, resetZoom);
+  if (run) {
+    const inspectContext = button("Контекст перехода", () => {
+      if (context.hidden) transition.open(selected,currentRun);
+      else transition.close();
+      positionContext();
+      inspectContext.setAttribute("aria-expanded",String(!context.hidden));
+    });
+    inspectContext.setAttribute("aria-expanded","false");
+    mapTools.append(inspectContext);
+  }
   mapHeading.append(el("h3", "Карта фаз"), mapTools);
-  const settingsHeading = el("div", null, "graph-heading phase-settings-heading");
-  const zoomTools = el("div", null, "graph-map-tools");
-  zoomTools.append(resetZoom);
-  settingsHeading.append(el("h3", readOnly ? "Параметры фаз" : "Настройка фаз"), zoomTools);
   const recentTransition = el("p", null, "graph-note");
   recentTransition.hidden = true;
-  const columns = el("div", null, "phase-workspace");
-  const timelineColumn = el("div", null, "timeline-column");
-  const timelineViewport = el("div", null, "timeline-viewport");
-  timelineViewport.append(diagram);
-  timelineColumn.append(mapHeading, timelineViewport, storyFlow, recentTransition);
-  const settingsColumn = el("section", null, "phase-settings-panel");
-  settingsColumn.setAttribute("aria-label", readOnly ? "Параметры фаз" : "Настройка фаз");
-  settingsColumn.append(settingsHeading, list);
-  columns.append(timelineColumn, settingsColumn);
-  map.append(columns);
+  const reviewNote = el("p", null, "review-guidance");
+  map.append(mapHeading, diagram, storyFlow, reviewNote, recentTransition);
   layout.append(map);
   if (storiesPanel) layout.append(storiesPanel);
-  (inspectorHost || layout).append(inspector);
   if (preview) {
     const presetTitle = presetNames[draft.preset_name]?.split(" · ").at(-1) ?? draft.preset_name;
     toolbar.append(el("h2", "Предпросмотр · " + presetTitle));
@@ -521,19 +578,38 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     mapTools.prepend(toolbar);
   }
   const settingsBar = el("div", null, "graph-settings-bar");
-  settingsBar.append(extra);
-  if (!readOnly) settingsBar.append(tools);
+  (completionHost || settingsBar).append(extra);
+  if (!readOnly) (libraryHost || settingsBar).append(tools);
   editor.append(error, layout, settingsBar);
   container.replaceChildren(editor);
 
-  const invalidField = () => map.querySelector(":is(input,select,textarea):invalid") || inspector.querySelector(":is(input,select,textarea):invalid");
-  const valid = () => !invalidField();
+  const invalidField = () => map.querySelector(":is(input,select,textarea):invalid");
+  function valid() {
+    const invalid = invalidField();
+    if (!invalid) return true;
+    const details = invalid.closest("details");
+    if (details) details.open = true;
+    invalid.reportValidity();
+    return false;
+  }
+  // A change of mode, model or participants can rebuild the editor. Keep
+  // the invalid field mounted and restore the choice until the user fixes it.
+  const previousChoices = new WeakMap();
+  function guardChoice(event) {
+    const input = event.target;
+    if (!previousChoices.has(input) || valid()) return;
+    if (input.type === "checkbox") input.checked = previousChoices.get(input);
+    else input.value = previousChoices.get(input);
+    event.stopPropagation();
+  }
+  map.addEventListener("change", guardChoice, true);
   function beforeUnload(event) {
     event.preventDefault();
     event.returnValue = "";
   }
   function schedule(onClose = false) {
     revision++;
+    transition.refresh();
     window.addEventListener("beforeunload", beforeUnload);
     error.textContent = "";
     saveStatus.textContent = onClose ? "Есть изменения" : "Сохранение…";
@@ -545,7 +621,6 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     if (readOnly) return;
     if (!valid()) {
       error.textContent = "Исправьте значение в настройках фазы.";
-      invalidField()?.reportValidity();
       throw Error(error.textContent);
     }
     if (saving) return saving;
@@ -577,57 +652,44 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     } finally { saving = null; }
   }
 
-  function selectPhase(id, inspect = true, section = tab) {
+  function selectPhase(id, open = true) {
     if (!PHASES.some(([key]) => key === id)) return;
-    if (!valid()) { invalidField()?.reportValidity(); return; }
+    if (!valid()) return;
+    if (open && editingPhase !== id) return togglePhaseEditor(id);
     selected = id;
-    tab = section;
-    drawMap();
-    drawInspector();
-    if (!inspect) return;
-    onInspect?.(id);
-    if (inspectorHost || window.matchMedia("(max-width: 850px)").matches || inspector.getBoundingClientRect().top > window.innerHeight - 100) {
-      inspector.tabIndex = -1;
-      inspector.focus({preventScroll:true});
-      inspector.scrollIntoView({block:"start"});
+    if (currentRun && !context.hidden) transition.open(selected,currentRun);
+    onSelectPhase?.(id);
+    for (const node of diagram.querySelectorAll("[data-phase]")) {
+      node.dataset.selected = String(node.dataset.phase === selected);
     }
+    if (open) focusPhase(id);
   }
-  function editCard(id, edit) {
-    if (readOnly) return;
-    if (!valid()) { invalidField()?.reportValidity(); return; }
-    selected = id;
-    edit();
-    changed();
-    drawInspector();
-  }
-  function cycleGate(id) {
-    const gate = draft.phases[id].gate;
-    const modes = Object.keys(GATES);
-    editCard(id, () => {
-      gate.mode = modes[(modes.indexOf(gate.mode) + 1) % modes.length];
-      if (["agent", "hybrid"].includes(gate.mode) && !gate.reviewers.length) gate.reviewers = ["judge"];
-    });
-  }
-  function isPassed(id) {
+  function storyProgress(id) {
+    if (!currentRun?.stories?.length || !["test_first","build","verify","review"].includes(id) ||
+        (id === "review" && !draft.phases.build.enabled)) return null;
     const finished = passed.get(id);
-    if (!finished?.size || pendingRework.get(id)?.size) return false;
-    if (["enrich", "architect", "plan", "approve"].includes(id)) return finished.has(null);
-    return Boolean(currentRun?.stories?.length) && currentRun.stories.every(story => finished.has(story.id));
+    const pending = pendingRework.get(id);
+    const accepted = sid => finished?.has(sid) && !pending?.has(sid) &&
+      !(currentRun.phase === id && currentRun.story_id === sid && ["running","waiting"].includes(currentRun.status));
+    const total = currentRun.stories.length;
+    const history = completedStories.get(id);
+    const count = currentRun.stories.filter(story => history?.has(story.id)).length;
+    return {count, total, allAccepted:currentRun.stories.every(story => accepted(story.id)),
+      currentPassed:accepted(currentRun.story_id), repeated:history?.has(currentRun.story_id)};
   }
   function deliveryNode() {
     const result = currentRun?.delivery;
     const build = draft.phases.build.enabled, checked = draft.completion.auto_commit;
     const node = button("", () => {
-      if (readOnly || !build || !valid()) { invalidField()?.reportValidity(); return; }
+      if (readOnly || !build || !valid()) return;
       draft.completion.auto_commit = !draft.completion.auto_commit;
       changed();
     });
     node.className = "graph-delivery";
-    node.dataset.focusKey = "delivery";
     const title = el("strong", "Commit");
     const state = result?.merged ? "Слито" : result?.commit ? "Коммит " + result.commit.slice(0, 8) :
       result?.status === "empty" ? "Без изменений" : !build ? "Build выключен" : checked ? "Включён" : "Выключен";
-    const marker = el("span", checked ? "×" : "", "check-mark");
+    const marker = el("span", checked ? "✓" : "", "check-mark");
     marker.setAttribute("aria-hidden","true");
     node.append(marker, title, el("small", state));
     node.setAttribute("aria-label", "Commit · автокоммит");
@@ -638,43 +700,74 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     return node;
   }
   function effectivePhases() {
-    return PHASES.filter(([id]) => draft.phases[id].enabled && (!dependants.has(id) || draft.phases.build.enabled));
+    return PHASES.filter(([id]) => isEnabled(draft.phases, id));
   }
   async function togglePhaseEditor(id) {
-    if (readOnly) return;
-    const invalid = invalidField();
-    if (invalid) {
-      if (diagram.contains(invalid) && invalid.closest("details")) invalid.closest("details").open = true;
-      invalid.reportValidity();
-      return;
-    }
+    if (!valid()) return;
     const next = editingPhase === id ? null : id;
-    if (editingPhase) {
+    if (editingPhase && !readOnly) {
       try { await flush(); } catch (e) {
         const notice = diagram.querySelector(".timeline-save-error");
         if (notice) notice.textContent = e.message;
         return;
       }
-      if (!valid()) { invalidField()?.reportValidity(); return; }
+      if (!valid()) return;
     }
     editingPhase = next;
-    drawDiagram(effectivePhases());
-    diagram.querySelector('[data-edit-phase="' + id + '"]')?.focus({preventScroll:true});
+    if (!readOnly) {
+      if (next && map.clientWidth > 790) transition.open(next);
+      else transition.close();
+    }
+    drawMap();
+    selectPhase(id, false);
+    const control = diagram.querySelector('[data-edit-phase="' + id + '"]') ??
+      diagram.querySelector('[data-phase="' + id + '"] .phase-title');
+    control?.focus({preventScroll:true});
+    control?.closest(".graph-node").scrollIntoView({block:"nearest", inline:"nearest"});
+    // Keep preceding steps in view if the start of the selected phase already fits.
+    const lane = control?.closest("[data-lane]");
+    const first = lane?.querySelector(".timeline-group, .workflow-steps > li");
+    if (first && map.clientWidth > 790) {
+      const top = first.getBoundingClientRect().top - mapTop;
+      const header = lane.querySelector("h4").getBoundingClientRect().height;
+      const visible = window.innerHeight - mapTop;
+      const offset = header + 16 * zoom;
+      if (top < header || top > visible * .4) window.scrollBy(0, top - offset);
+    }
   }
   function phaseEditButton(id, title) {
     const open = editingPhase === id;
     const control = button("", () => togglePhaseEditor(id));
     control.dataset.editPhase = id;
     control.className = "timeline-edit-button";
-    control.title = open ? "Сохранить и закрыть настройки " + title : "Настроить " + title + " на карте";
+    control.title = open ? (readOnly ? "Закрыть настройки " : "Сохранить и закрыть настройки ") + title :
+      "Настроить " + title + " на карте";
     control.setAttribute("aria-label", control.title);
     control.setAttribute("aria-expanded", String(open));
     control.append(icon(open ? "x" : "settings-2"));
     return control;
   }
   function phaseEditor(lane, heading, id, title, enabled) {
+    const projectReview = lane.hasAttribute("data-project-review");
     const phase = draft.phases[id], {settings, gate} = phase;
-    const stages = el("ol", null, "workflow-steps");
+    const editorSteps = el(readOnly ? "fieldset" : "div",null,"timeline-editor");
+    if (readOnly) {
+      editorSteps.disabled = true;
+      editorSteps.setAttribute("aria-label", "Настройки " + title);
+    }
+    lane.append(editorSteps);
+    let stages;
+    function startStage(kind, name, general = null) {
+      const section = el("section", null, "timeline-group");
+      section.dataset.stage = kind;
+      section.setAttribute("aria-label",name);
+      if (kind !== "execution") section.append(el("h5",name,"timeline-stage-title"));
+      if (general) section.append(general);
+      stages = el("ol", null, "workflow-steps");
+      stages.setAttribute("aria-label", name);
+      section.append(stages);
+      editorSteps.append(section);
+    }
     function disclosure(parent, key, title) {
       const details = el("details", null, "timeline-disclosure");
       const stateKey = id + "/" + key;
@@ -693,7 +786,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     }
     function refreshSteps() {
       const currentSteps = new Map(timelineSteps(id, draft).map(bar => [bar.dataset.step, bar]));
-      for (const bar of stages.children) {
+      for (const bar of lane.querySelectorAll(".workflow-steps > li")) {
         const key = bar.dataset.step;
         if (key === "thresholds") bar.dataset.active = String(enabled && Object.values(settings.thresholds).some(value => value != null));
         if (key === "clean_runs_required") bar.dataset.active = String(enabled && settings.clean_runs_required > 1);
@@ -718,9 +811,17 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         for (const details of lane.querySelectorAll(".timeline-disclosure[open][data-disclosure]")) {
           openPhaseSettings.add(details.dataset.disclosure);
         }
-      } else refreshSteps();
+      } else {
+        refreshSteps();
+        if (id === "build") {
+          for (const key of ["verify", "review"]) {
+            const steps = route.querySelector('[data-lane="' + key + '"] .workflow-steps');
+            if (steps) steps.replaceChildren(...timelineSteps(key, draft));
+          }
+          positionRows();
+        }
+      }
       drawMap(structural);
-      if (selected === id) drawInspector();
       if (structural && label) {
         const editedLane = diagram.querySelector("[data-editing]");
         const scope = step ? editedLane?.querySelector('[data-step="' + CSS.escape(step) + '"]') : editedLane;
@@ -729,26 +830,38 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     }
 
     const toggle = button("", () => {
-      if (!valid()) { invalidField()?.reportValidity(); return; }
+      if (!valid()) return;
       phase.enabled = !phase.enabled;
       update(true, true);
     });
     toggle.className = "timeline-phase-switch";
+    toggle.disabled = readOnly || dependants.has(id) && !draft.phases.build.enabled;
+    toggle.textContent = !readOnly && toggle.disabled ? "Нужен Build" : phase.enabled ? "Включена" : "Выключена";
+    toggle.title = readOnly ? "Настройки доступны только для просмотра" : toggle.disabled ? "Для этой фазы включите Build" : (phase.enabled ? "Выключить " : "Включить ") + title;
     toggle.setAttribute("role", "switch");
     toggle.setAttribute("aria-label", "Фаза " + title);
-    toggle.setAttribute("aria-checked", String(phase.enabled));
+    toggle.setAttribute("aria-checked", String(enabled));
     heading.append(toggle, phaseEditButton(id, title));
 
     const execution = el("div", null, "timeline-general");
-    inputFor(execution, phase, "model", "Модель исполнителя", {choices:activeCatalog, nullable:true, hideCaption:true}, update);
-    promptField(disclosure(execution, "executor", "Промпт"), id, "executor");
+    if (id === "review" || id === "approve") {
+      const note = id === "approve" ? "Решение принимает человек. Промпты для рекомендаций доступны в проверке результата." :
+        projectReview ? "Проверка текущих файлов проекта без изменения кода. Промпт и модель выбираются для каждого ревьюера." :
+        "Промпт и модель выбираются для каждого ревьюера.";
+      execution.append(el("p", note, "graph-note"));
+    } else {
+      executorModel(execution,id,update,true);
+      const executor = disclosure(execution, "executor", "Промпт");
+      executor.previousElementSibling.dataset.help = "Определяет работу агента на этой фазе. Общие правила проекта загружаются отдельно из AGENTS.md.";
+      promptField(executor, id, "executor");
+    }
     if (dependants.has(id) && !draft.phases.build.enabled) {
       execution.append(el("p", "Фаза выполняется при включённом Build.", "graph-note"));
     }
     const notice = el("span", null, "timeline-save-error");
     notice.setAttribute("role", "alert");
     execution.append(notice);
-    lane.append(execution, stages);
+    startStage("execution", projectReview ? "Ревью проекта" : executionTitles[id], execution);
 
     function add(key, title, active = true, slot = key, indent) {
       const bar = positionStep(el("li", title), key, indent ?? phaseIndents[id]?.[slot] ?? gateIndents[slot]);
@@ -851,12 +964,12 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
           } else settingCheckbox(bar, "roles", role, roles[role], reviewRoles, open);
           if (checked) {
             const body = disclosure(bar, key, "Настройки · " + reviewerName(role));
-            reviewerModel(body, gate, role, update);
+            reviewerModel(body, id, role, update);
             promptField(body, id, "reviewer:" + role);
           }
         }
-        settingsStep("thresholds", "Пороги качества", ["thresholds", "threshold_verdict"]);
-        add("verdict", "Вердикт ревью");
+        if (!projectReview) settingsStep("thresholds", "Пороги качества", ["thresholds", "threshold_verdict"]);
+        add("verdict", projectReview ? "Замечания → отчёт" : "Вердикт ревью");
         break;
       }
       case "approve":
@@ -865,13 +978,19 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         break;
     }
 
-    if (id !== "approve") {
+    startStage("gate", id === "approve" ? "Заключения агентов" : "Проверка результата");
+    if (gate.mode !== "off" || id === "review" || id === "approve") {
       const gateBar = add("gate", null, gate.mode !== "off");
-      if (gate.mode === "off") gateBar.textContent = "Проверка результата";
-      else renderGateRetries(disclosure(gateBar, "gate", "Проверка результата"), gate, update);
+      const caption = id === "approve" ? "Порядок приёмки" : usesReviewers(gate) || id === "review" ?
+        "Параметры проверки" : "Повтор при отклонении";
+      const fields = disclosure(gateBar, "gate", caption);
+      if (usesReviewers(gate) || id === "review") renderReviewerDefaults(fields, id, gate, update);
+      if (id !== "approve" && gate.mode !== "off") renderGateRetries(fields, gate, update);
+      if (id === "approve") approvalGuidance(fields, gate);
     }
     stages.append(...phaseGateReviewerBars(id, update, enabled));
     if (id === "approve") {
+      startStage("finish", "Итоговое решение");
       add("human", settings.condition === "always" ? "Решение человека" : "Решение при эскалации");
     } else {
       const human = add("human", null, usesHumanReview(gate));
@@ -883,275 +1002,229 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     }
     if (id === "plan") {
       const mode = decompositionMode(settings);
+      startStage("finish", "Разбиение задачи");
       const body = disclosure(add("decomposition_mode", null, mode !== "existing"), "decomposition_mode", "Декомпозиция");
       renderDecomposition(body, settings, update);
       add("decomposition_approval", "Согласование разбиения", mode === "auto", "decomposition_mode");
     }
-    if (id === "review") settingsStep("clean_runs_required", "Чистые раунды");
+    if (id === "review") {
+      startStage("finish", "Завершение ревью");
+      settingsStep("clean_runs_required", "Чистые раунды");
+    }
     refreshSteps();
-    return stages;
+  }
+  function phaseHeading(id, title, name, skipped = false) {
+    const heading = el(skipped ? "span" : "h4", null, "graph-node");
+    const phase = draft.phases[id];
+    const blocked = dependants.has(id) && !draft.phases.build.enabled;
+    const enabled = phase.enabled && !blocked;
+    const current = currentRun?.phase === id && ["running", "waiting"].includes(currentRun.status);
+    const progress = enabled && !skipped ? storyProgress(id) : null;
+    const complete = progress ? progress.allAccepted :
+      passed.get(id)?.has(null) && !pendingRework.get(id)?.size;
+    const state = current ? currentRun.status : !enabled ? "off" : complete ? "past" : "on";
+    if (state === "past") heading.dataset.progress = "passed";
+    if (progress?.currentPassed && !current) heading.dataset.storyPassed = "";
+    heading.dataset.phase = id;
+    heading.dataset.state = state;
+    heading.dataset.selected = String(selected === id);
+    const inspect = button(title, () => selectPhase(id));
+    inspect.setAttribute("aria-expanded",String(editingPhase === id));
+    inspect.className = "phase-title";
+    inspect.title = [name, phase.model || "Модель окружения",
+      (id === "approve" ? APPROVE_GATES : GATES)[phase.gate.mode]].join(" · ");
+    inspect.setAttribute("aria-label", "Открыть настройки " + title);
+    heading.append(inspect);
+    if (!readOnly && editingPhase !== id) heading.append(phaseEditButton(id, title));
+    if (blocked && skipped) heading.append(el("small", "Пропуск · Build выключен"));
+    if (currentRun && enabled) {
+      const status = {running:"Выполняется", waiting:"Ожидает решения", past:"Фаза пройдена"};
+      if (progress) {
+        const {count,total} = progress;
+        const text = count + " из " + total + " Story";
+        const track = el("span", null, "phase-meter");
+        track.setAttribute("role","progressbar");
+        track.setAttribute("aria-label", title + " · Пройдено Story");
+        track.setAttribute("aria-valuemin","0");
+        track.setAttribute("aria-valuemax",String(total));
+        track.setAttribute("aria-valuenow",String(count));
+        track.setAttribute("aria-valuetext",text);
+        heading.style.setProperty("--story-progress", (100 * count / total) + "%");
+        heading.dataset.storyCount = String(count);
+        heading.append(track, el("small",text,"phase-count"));
+      }
+      if (status[state] && (current || !progress)) {
+        const paused = state === "waiting" && currentRun.decision?.kind === "manual_pause";
+        const rework = state === "running" && progress?.repeated;
+        const indicator = el("small", paused ? "На паузе" : rework ? "Повтор · "+currentRun.story_id : status[state], "phase-status");
+        if (paused) indicator.dataset.paused = "";
+        heading.append(indicator);
+      }
+      if (repeated.has(id)) heading.append(el("small", "↺ Повтор фазы в этом запуске", "graph-actual-repeat"));
+      if (returned?.from[0] === id) heading.append(el("small", "↩ Возврат в " + returned.to[1], "graph-actual-return"));
+    }
+    return heading;
+  }
+  function positionRows() {
+    // All phases share one time axis, including the expanded editor and its optional steps.
+    let row = 2;
+    for (const step of route.querySelectorAll(".timeline-editor, .workflow-lane > .workflow-steps > li")) {
+      if (step.classList.contains("timeline-editor")) side.style.setProperty("--row",row);
+      step.style.setProperty("--row", row++);
+    }
+    route.style.setProperty("--end-row", row);
+    phaseHelp.refresh();
   }
   function drawDiagram(enabledPhases) {
+    const focused = route.contains(document.activeElement) && document.activeElement.closest(".run-marker,.queue-toggle");
     const enabledIds = new Set(enabledPhases.map(([id]) => id));
     const lanes = PHASES.filter(([id]) => enabledIds.has(id) || id === editingPhase);
     if (draft.phases.build.enabled && draft.completion.auto_commit) lanes.push(["commit", "Commit"]);
-    let row = editingPhase ? 3 : 2;
-    diagram.style.setProperty("--lane-count", Math.max(1, lanes.length));
-    diagram.classList.toggle("editing-phase", Boolean(editingPhase));
-    route.replaceChildren(...lanes.map(([id, title], index) => {
+    canvas.style.setProperty("--lane-count", Math.max(1, lanes.length));
+    canvas.classList.toggle("editing-phase", Boolean(editingPhase));
+    const editingIndex = lanes.findIndex(([id]) => id === editingPhase);
+    const columns = lanes.map(([id]) => id === editingPhase ? "minmax(22rem, 2fr)" : "minmax(0, 1fr)");
+    if (readOnly) canvas.style.setProperty("--side-width","0px");
+    if (editingIndex >= 0 && !readOnly) {
+      syncContext();
+      columns.splice(editingIndex + 1, 0, "var(--side-width)");
+    }
+    route.style.setProperty("--lane-columns", columns.join(" "));
+    route.replaceChildren(...lanes.map(([id, title, name], index) => {
       const lane = el("li", null, "workflow-lane");
       lane.dataset.lane = id;
-      lane.style.setProperty("--column", index + 1);
+      if (id === "review" && !draft.phases.build.enabled) lane.dataset.projectReview = "";
+      lane.style.setProperty("--column", index + 1 + Number(!readOnly && editingIndex >= 0 && index > editingIndex));
       const inlineEditor = id === editingPhase;
-      const heading = el("h4", inlineEditor ? null : title);
-      if (!readOnly && id !== "commit" && !inlineEditor) heading.append(phaseEditButton(id, title));
+      const heading = id === "commit" ? el("h4", title) : phaseHeading(id, title, name);
       lane.append(heading);
       if (inlineEditor) {
         lane.dataset.editing = "";
         lane.dataset.active = String(enabledIds.has(id));
-        heading.append(el("span", title, "timeline-phase-title"));
       }
-      if (id === "review" && !inlineEditor && draft.phases.review.settings.trigger !== "immediate") {
-        heading.append(el("small", choices.trigger[draft.phases.review.settings.trigger]));
-      }
-      const steps = inlineEditor ? phaseEditor(lane, heading, id, title, lane.dataset.active === "true") : el("ol", null, "workflow-steps");
-      steps.setAttribute("aria-label", "Этапы " + title);
-      const bars = inlineEditor ? [...steps.children] : timelineSteps(id, draft);
-      for (const [i, bar] of bars.entries()) {
-        bar.style.setProperty("--row", row++);
-        if (!bar.style.getPropertyValue("--indent")) {
-          bar.style.setProperty("--indent", (bars.length > 1 ? 18 * i / (bars.length - 1) : 0) + "%");
+      if (id === "review" && !inlineEditor) {
+        const trigger = draft.phases.review.settings.trigger;
+        if (trigger === "manual" || (trigger === "pre_commit" && draft.phases.build.enabled)) {
+          heading.append(el("small", choices.trigger[trigger]));
         }
-        if (!inlineEditor) steps.append(bar);
       }
-      if (!inlineEditor) lane.append(steps);
+      if (inlineEditor) {
+        phaseEditor(lane, heading, id, title, lane.dataset.active === "true");
+        if (!readOnly) lane.append(side);
+      }
+      else {
+        const steps = el("ol", null, "workflow-steps");
+        steps.setAttribute("aria-label", "Этапы " + title);
+        steps.append(...timelineSteps(id, draft));
+        lane.append(steps);
+      }
       return lane;
     }));
+    positionRows();
+    if (currentRun) drawRunMarkers(route,currentRun,runEvents,expandedQueues,queueLinks);
+    if (focused) {
+      const match = [...route.querySelectorAll(".run-marker,.queue-toggle")].find(node =>
+        node.dataset.id === focused.dataset.id && node.dataset.kind === focused.dataset.kind &&
+        node.dataset.reference === focused.dataset.reference && node.dataset.queue === focused.dataset.queue);
+      match?.focus({preventScroll:true});
+    }
     route.hidden = !lanes.length;
     emptyRoute.hidden = Boolean(lanes.length);
     const skipped = PHASES.filter(phase => !lanes.includes(phase));
     omitted.hidden = !skipped.length;
-    omitted.replaceChildren(el("span", "Вне маршрута"), ...skipped.map(([id, title]) => {
-      const label = el("span", title);
-      if (!readOnly) label.append(phaseEditButton(id, title));
-      return label;
-    }));
+    omitted.replaceChildren(el("span", "Вне маршрута"),
+      ...skipped.map(([id, title, name]) => phaseHeading(id, title, name, true)));
     queueLinks();
   }
   function drawMap(refreshDiagram = true) {
-    const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
-    const scrollTop = list.scrollTop;
-    const openPrompts = new Set([...list.querySelectorAll(".phase-prompts[open]")].map(node => node.dataset.phasePrompts));
-    contextTier.replaceChildren();
-    executionTier.replaceChildren();
     const enabledPhases = effectivePhases();
-    if (refreshDiagram) drawDiagram(enabledPhases);
+    if (refreshDiagram) {
+      drawDiagram(enabledPhases);
+      positionContext();
+      const delivery = storyFlow.querySelector(".graph-delivery");
+      const focused = delivery === document.activeElement;
+      const next = deliveryNode();
+      if (delivery) delivery.replaceWith(next);
+      else storyFlow.append(next);
+      if (focused) next.focus({preventScroll:true});
+    }
     phaseCount.textContent = "Включено фаз · " + enabledPhases.length + " / " + PHASES.length;
     const buildEnabled = draft.phases.build.enabled;
-    flowTitle.textContent = buildEnabled ? (draft.phases.plan.enabled ? "Общий план → Story" : "Задача → Story") : "Build выключен";
+    flowTitle.textContent = buildEnabled ? (draft.phases.plan.enabled ? "Общий план → Story" : "Задача → Story") :
+      draft.phases.review.enabled ? "Ревью проекта" : "Build выключен";
     flowDetail.textContent = buildEnabled ? "Story выполняются последовательно в одном рабочем дереве задачи." :
-      "Фазы Verify, Review и Approve зависят от Build и будут пропущены.";
-    for (const [index, [id, title, name]] of PHASES.entries()) {
-      const phase = draft.phases[id];
-      const gatedByBuild = dependants.has(id) && !draft.phases.build.enabled;
-      const enabled = phase.enabled && !gatedByBuild;
-      const current = currentRun?.phase === id && ["running", "waiting"].includes(currentRun.status);
-      const state = current ? currentRun.status : !enabled ? "off" : isPassed(id) ? "past" : "on";
-      const caption = state === "running" ? "Выполняется" : state === "waiting" ? "Ожидает решения" :
-        state === "past" ? "Пройдена" : gatedByBuild ? "Пропуск · Build выключен" : enabled ? "Включена" : "Выключена";
-      const btn = el("article", null, "graph-node");
-      btn.tabIndex = 0;
-      btn.setAttribute("aria-label", title + " · " + name);
-      btn.dataset.phase = id;
-      btn.dataset.state = state;
-      btn.dataset.selected = String(selected === id);
-      btn.dataset.focusKey = id;
-      btn.addEventListener("click", event => {
-        if (!event.target.closest("button,input,select,label,summary,details")) selectPhase(id);
-      });
-      const header = el("span", null, "phase-top");
-      if (readOnly) {
-        const indicator = el("span", enabled ? "×" : "", "phase-indicator check-mark");
-        indicator.setAttribute("aria-hidden", "true");
-        header.append(indicator);
-      } else {
-        const toggle = button(enabled ? "×" : "", () => editCard(id, () => { phase.enabled = !phase.enabled; }));
-        toggle.className = "square-switch";
-        toggle.dataset.togglePhase = id;
-        toggle.dataset.focusKey = id + "/toggle";
-        toggle.setAttribute("aria-label", "Включить фазу " + title);
-        toggle.setAttribute("aria-pressed", String(enabled));
-        toggle.disabled = gatedByBuild;
-        header.append(toggle);
-      }
-      const inspect = button(title, () => selectPhase(id));
-      inspect.className = "phase-title";
-      inspect.title = name;
-      inspect.setAttribute("aria-label", "Открыть настройки " + title);
-      inspect.dataset.focusKey = id + "/title";
-      header.append(el("span", String(index + 1).padStart(2, "0"), "phase-number"), inspect);
-      const model = readOnly ? el("small", phase.model || "env", "model-badge") : el("select", null, "model-badge");
-      if (!readOnly) {
-        for (const [slug, label] of Object.entries(activeCatalog)) model.append(option(slug, slug ? label : "env"));
-        if (phase.model && !Object.hasOwn(activeCatalog, phase.model)) model.append(option(phase.model, phase.model));
-        model.value = phase.model ?? "";
-        model.disabled = !enabled;
-        model.dataset.focusKey = id + "/model";
-        model.setAttribute("aria-label", "Модель фазы " + title);
-        model.onchange = () => editCard(id, () => { phase.model = model.value || null; });
-      }
-      model.title = phase.model ? "Модель исполнителя · " + phase.model : "Модель окружения";
-      header.append(model);
-      const steps = el("div", null, "phase-steps");
-      steps.append(el("span", name, "phase-name"));
-      if (id === "plan" && currentRun) {
-        const mode = decompositionMode(phase.settings);
-        steps.append(el("small", "SDD · " + (choices.engine[phase.settings.engine] ?? phase.settings.engine) +
-          " · " + choices.decomposition_mode[mode], "phase-overview"));
-      }
-      for (const step of phaseSteps(id, phase.settings)) {
-        const row = button("", () => editCard(id, step.toggle));
-        row.className = "phase-option";
-        row.dataset.focusKey = id + "/" + step.key;
-        row.disabled = readOnly || !enabled;
-        const marker = el("span", step.enabled ? "×" : "");
-        marker.setAttribute("aria-hidden", "true");
-        row.setAttribute("aria-label", title + " · " + step.label);
-        row.setAttribute("aria-pressed", String(step.enabled));
-        row.title = step.label;
-        row.append(marker, shortStepLabels[step.key] || step.label);
-        steps.append(row);
-      }
-      const fields = el("fieldset", null, "card-fields");
-      fields.disabled = readOnly || !enabled;
-      const cardChanged = (ok = true, rebuild = false) => {
-        if (ok) selected = id;
-        changed(ok, rebuild);
-        if (ok && !rebuild) {
-          for (const card of list.querySelectorAll(".graph-node")) card.dataset.selected = String(card.dataset.phase === id);
-          for (const count of list.querySelectorAll("[data-limit]")) {
-            count.textContent = count.dataset.limit === "build-corrections" ?
-              draft.phases.build.settings.max_corrections : draft.phases[count.dataset.limit].gate.max_retries;
-          }
-        }
-        if (ok && valid()) drawInspector();
-      };
-      renderSettings(fields, id, true, cardChanged);
-      if (phase.gate.mode !== "off") {
-        const gateFields = group("Проверка результата");
-        renderGate(gateFields, id, true, cardChanged);
-        if (gateFields.children.length > 1) fields.append(gateFields);
-      }
-      steps.append(fields);
-      for (const [i, input] of fields.querySelectorAll("input,select,button").entries()) {
-        input.dataset.focusKey = id + "/field/" + (input.getAttribute("aria-label") || i);
-      }
-      if (!preview) {
-        const details = el("details", null, "phase-prompts");
-        const summary = el("summary", "Инструкции");
-        summary.dataset.focusKey = id + "/instructions";
-        details.dataset.phasePrompts = id;
-        details.append(summary);
-        const showPrompts = () => {
-          if (!details.open) { details.querySelector("fieldset")?.remove(); return; }
-          if (details.querySelector("fieldset")) return;
-          const inputs = el("fieldset", null, "card-fields");
-          inputs.disabled = readOnly;
-          const participants = new Set(id === "review" ? phase.settings.roles : []);
-          if (id === "review" && phase.settings.adversarial) participants.add("adversarial");
-          const judges = id !== "enrich" && ["agent", "hybrid"].includes(phase.gate.mode);
-          if (judges) for (const role of phase.gate.reviewers) participants.add(role);
-          promptField(inputs, id, "executor");
-          if (judges || id === "review") promptField(inputs, id, "reviewer");
-          for (const role of participants) promptField(inputs, id, "reviewer:" + role);
-          details.append(inputs);
-        };
-        details.open = openPrompts.has(id);
-        showPrompts();
-        details.ontoggle = showPrompts;
-        steps.append(details);
-      }
-      if (enabled) {
-        const gate = phase.gate;
-        const judges = ["agent", "hybrid"].includes(gate.mode) ? " · " + gate.reviewers.join(", ") : "";
-        if (id === "approve") {
-          if (judges) steps.append(el("small", "Рекомендации" + judges));
-          steps.append(el("small", "Общее решение человека · " + choices.condition[phase.settings.condition]));
-        } else {
-          if (judges) steps.append(el("small", GATES[gate.mode] + judges));
-          if (gate.mode !== "off") {
-            const note = el("small", "↺ " + title + " · лимит "), count = el("span", gate.max_retries);
-            count.dataset.limit = id;
-            note.append(count); steps.append(note);
-          }
-        }
-        if (["verify", "review"].includes(id)) {
-          const note = el("small", "↳ Build · лимит "), count = el("span", draft.phases.build.settings.max_corrections);
-          count.dataset.limit = "build-corrections";
-          note.append(count); steps.append(note);
-        }
-      }
-      if (repeated.has(id)) steps.append(el("small", "↺ Повтор фазы в этом запуске", "graph-actual-repeat"));
-      if (returned?.from[0] === id) {
-        steps.append(el("small", "↩ Возврат в " + returned.to[1], "graph-actual-return"));
-      }
-      const footer = el("span", null, "phase-bottom");
-      const gateBadge = button(phase.gate.mode.toUpperCase(), () =>
-        id === "enrich" ? selectPhase(id, true, "gate") : cycleGate(id));
-      gateBadge.className = "gate gate-" + phase.gate.mode;
-      gateBadge.title = (id === "approve" ? APPROVE_GATES : GATES)[phase.gate.mode];
-      gateBadge.setAttribute("aria-label", "Гейт " + title + " · " + phase.gate.mode);
-      gateBadge.disabled = readOnly || !enabled;
-      gateBadge.dataset.focusKey = id + "/gate";
-      footer.append(gateBadge, el("small", caption));
-      btn.append(header, steps, footer);
-      const li = el("li");
-      li.append(btn);
-      if (!enabled) li.className = "graph-skipped";
-      const enabledIndex = enabledPhases.findIndex(([phaseId]) => phaseId === id);
-      const next = enabledIndex >= 0 ? enabledPhases[enabledIndex + 1] : null;
-      if (next && PHASES.indexOf(next) > index + 1) {
-        steps.append(el("small", "↳ " + title + " → " + next[1], "graph-bypass"));
-      }
-      (index < 3 ? contextTier : executionTier).append(li);
-    }
-    const delivery = el("li", null, "graph-merge");
-    delivery.append(deliveryNode());
-    executionTier.append(delivery);
-    list.scrollTop = scrollTop;
-    if (focusKey) list.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]')?.focus({preventScroll:true});
-    queueLinks();
+      draft.phases.test_first.enabled ? "Test-First запишет тесты в папку проекта." :
+      "Verify, Approve и автокоммит требуют Build.";
+    const showMarkers = Boolean(currentRun && route.querySelector(".run-marker"));
+    const hasEpic = showMarkers && route.querySelector('.run-marker[data-kind="epic"]');
+    legend.hidden = !showMarkers;
+    flowDetail.hidden = showMarkers;
+    flowIcon.hidden = flowTitle.hidden = showMarkers && !hasEpic;
+    flowIcon.textContent = hasEpic ? "◇" : "⑂";
+    if (hasEpic) flowTitle.textContent = "Epic";
+    reviewNote.hidden = !draft.phases.review.enabled;
+    reviewNote.textContent = reviewGuidance(draft, currentRun);
   }
-  function handleMapKey(event) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest("input,textarea,select,[contenteditable=true]")) return;
-    const zone = event.target === container || event.target === map;
-    const card = zone ? list.querySelector('.graph-node[data-selected="true"]') : event.target.closest(".graph-node");
-    if (!card) return;
+  function focusPhase(id) {
+    diagram.querySelector('[data-phase="' + id + '"] .phase-title')?.focus();
+  }
+  async function handleMapKey(event) {
+    if (context.contains(event.target) || event.target.closest(".phase-side")) return;
+    if (event.altKey || event.ctrlKey || event.metaKey ||
+        event.target.closest("input:not([type=checkbox]),textarea,select,[contenteditable=true]")) return;
+    const zone = event.target === container || event.target === map || event.target === timelineViewport;
+    const node = event.target.closest("[data-phase],[data-lane]");
+    const id = zone ? selected : node?.dataset.phase || node?.dataset.lane;
+    if (!id || id === "commit") return;
     const key = event.key.toLowerCase();
-    const id = card.dataset.phase;
     if (["h","l","arrowleft","arrowright"].includes(key)) {
       event.preventDefault();
       const delta = key === "h" || key === "arrowleft" ? -1 : 1;
       const idx = PHASES.findIndex(([phase]) => phase === id);
       const next = PHASES[Math.max(0, Math.min(PHASES.length - 1, idx + delta))][0];
       selectPhase(next, false);
-      list.querySelector('[data-phase="' + next + '"]').focus();
-    } else if (["j","k","arrowup","arrowdown"].includes(key)) {
+      if (selected === next) focusPhase(next);
+    } else if (["j","k","arrowup","arrowdown"].includes(key) && !readOnly) {
       event.preventDefault();
-      const options = Array.from(card.querySelectorAll(".phase-option:enabled"));
+      if (editingPhase !== id) await togglePhaseEditor(id);
+      if (editingPhase !== id) return;
+      const options = [...diagram.querySelectorAll('[data-editing] .workflow-steps :is(input[type=checkbox],summary)')]
+        .filter(control => control.getClientRects().length);
       const index = options.indexOf(event.target);
       const delta = key === "j" || key === "arrowdown" ? 1 : -1;
       const next = Math.max(-1, Math.min(options.length - 1, index + delta));
-      (options[next] || card).focus();
-    } else if (key === "g") {
+      if (options[next]) options[next].focus();
+      else focusPhase(id);
+    } else if (key === "g" && !readOnly) {
       event.preventDefault();
-      card.querySelector(".gate:enabled")?.click();
-    } else if (key === " " && (zone || event.target === card)) {
-      event.preventDefault();
-      card.querySelector(".square-switch:enabled")?.click();
-    } else if (key === "enter" && (zone || event.target === card)) {
-      event.preventDefault();
-      selectPhase(id);
+      if (!valid()) return;
+      if (dependants.has(id) && !draft.phases.build.enabled) return;
+      if (editingPhase !== id) await togglePhaseEditor(id);
+      if (editingPhase !== id) return;
+      const gate = draft.phases[id].gate;
+      const modes = Object.keys(GATES);
+      gate.mode = modes[(modes.indexOf(gate.mode) + 1) % modes.length];
+      ensureReviewer(gate);
+      openPhaseSettings.add(id + "/gate");
+      changed();
+      const summary = diagram.querySelector('[data-editing] [data-step=gate] summary');
+      if (summary) summary.focus();
+      else focusPhase(id);
+    } else if (zone || event.target.matches(".phase-title")) {
+      if (key === " " && !readOnly) {
+        event.preventDefault();
+        if (editingPhase === id) diagram.querySelector(".timeline-phase-switch")?.click();
+        else {
+          if (!valid() || (dependants.has(id) && !draft.phases.build.enabled)) return;
+          draft.phases[id].enabled = !draft.phases[id].enabled;
+          changed();
+          selectPhase(id, false);
+        }
+        focusPhase(id);
+      } else if (key === "enter" && zone) {
+        event.preventDefault();
+        selectPhase(id);
+      }
     }
   }
   container.addEventListener("keydown", handleMapKey);
@@ -1160,15 +1233,20 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       draft.preset_name = "custom";
       activeSource = "";
       if (quick) quick.value = "";
+      tools.querySelectorAll("[data-current]").forEach(card=>delete card.dataset.current);
       schedule(onClose);
     }
-    else { clearTimeout(timer); saveStatus.textContent = "Нужно исправление"; }
+    else {
+      clearTimeout(timer);
+      saveStatus.textContent = "Нужно исправление";
+      for (const input of map.querySelectorAll("select, input[type=checkbox]")) {
+        previousChoices.set(input, input.type === "checkbox" ? input.checked : input.value);
+      }
+    }
   }
-  function changed(ok = true, rebuild = true) {
+  function changed(ok = true) {
     markChanged(ok);
-    if (!ok) return;
-    if (rebuild) drawMap();
-    else drawDiagram(effectivePhases());
+    if (ok) drawMap();
   }
   function renderSetting(parent, id, key, update) {
     const object = draft.phases[id].settings, value = object[key];
@@ -1187,11 +1265,15 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
           if (input.validity.valid) value[k] = input.value === "" ? null : input.valueAsNumber;
           update(input.validity.valid);
         });
+        input.dataset.setting = k;
         field(box, labels[k] ?? k, input);
       }
       parent.append(box);
     } else {
-      const input = inputFor(parent, object, key, labels[key] ?? key, {choices: choices[key]}, onChange);
+      const projectTrigger = key === "trigger" && !draft.phases.build.enabled;
+      const options = projectTrigger ? {immediate:"Сразу", manual:"Вручную"} : choices[key];
+      if (projectTrigger && value === "pre_commit") options.pre_commit = "Сразу · без коммита";
+      const input = inputFor(parent, object, key, labels[key] ?? key, {choices:options}, onChange);
       if (id === "enrich" && ["depth", "respondent"].includes(key)) input.disabled = !object.briefing;
       if (key === "language") input.required = true;
       if (typeof value === "number") {
@@ -1215,32 +1297,30 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       parent.append(button("Открыть Epic и Story", onEditHierarchy));
     }
   }
-  function renderSettings(parent, id, compact, update) {
-    const phase = draft.phases[id], object = phase.settings;
-    for (const [key, value] of Object.entries(object)) {
-      if (key === "auto_slice" || key === "decomposition_mode") continue;
-      if (key === "triggers" && object.condition !== "any_trigger") continue;
-      if (compact && (Array.isArray(value) || typeof value === "boolean")) continue;
-      renderSetting(parent, id, key, update);
-    }
-    if (id === "plan") renderDecomposition(parent, object, update);
-    if (id === "review") {
-      const participants = [...object.roles];
-      if (object.adversarial) participants.push("adversarial");
-      for (const role of participants) reviewerModel(parent, phase.gate, role, update);
-    }
-  }
   function reviewerName(role) {
     if (Object.hasOwn(lists.reviewers, role)) return lists.reviewers[role];
     return role === "adversarial" ? "Adversarial" : role;
   }
-  function reviewerModel(parent, gate, role, update, fallback = "Наследовать общую модель") {
+  function reviewerModel(parent, id, role, update, atGate = false, fallback = "Наследовать общую модель") {
+    const gate = draft.phases[id].gate;
     gate.reviewer_models ??= {};
     if (role in gate.reviewer_models && !Object.hasOwn(gate.reviewer_models, role)) {
       Object.defineProperty(gate.reviewer_models, role, {value: null, writable: true, enumerable: true});
     }
-    inputFor(parent, gate.reviewer_models, role, "Модель · " + reviewerName(role),
-      {choices:{...activeCatalog, "":fallback}, nullable:true}, update);
+    const input = inputFor(parent, gate.reviewer_models, role, "Модель · " + reviewerName(role),
+      {choices:{...activeCatalog, "":fallback}, nullable:true}, ok => {
+        // Review can use the same role both in the phase and at its exit.
+        const lane = input.closest("[data-editing]");
+        for (const other of lane?.querySelectorAll("[data-reviewer-model]") ?? []) {
+          if (other.dataset.reviewerModel === role) {
+            other.value = input.value;
+            refreshModel.get(other)?.(true);
+          }
+        }
+        update(ok);
+      });
+    input.dataset.reviewerModel = role;
+    attachSettings(input,id,(atGate ? "gate:" : "reviewer:") + role,reviewerName(role),update);
   }
   function promptField(parent, phase, role) {
     if (preview) return;
@@ -1250,28 +1330,35 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     parent.append(box);
     renderPrompt(box);
   }
+  function promptRecord(phase, role) {
+    const records = snapshotPrompts?.[phase];
+    const record = records?.[role];
+    if (role.startsWith("reviewer:") && !record?.version) {
+      const common = pendingPrompts.get(phase + "/reviewer") ?? records?.reviewer;
+      if (common && (!record || common.version !== 0)) return {...common, inherited:true};
+    }
+    return record;
+  }
   function syncPrompts(phase, edited = null) {
-    for (const host of [map, inspector]) {
-      for (const box of host.querySelectorAll('[data-prompt-phase="' + phase + '"]')) {
-        const input = box.querySelector("textarea");
-        if (!input) continue;
-        const role = box.dataset.promptRole;
-        const record = snapshotPrompts?.[phase]?.[role];
-        const sameRole = edited && edited.closest(".prompt-record").dataset.promptRole === role;
-        if (input !== edited && (sameRole || input !== document.activeElement)) {
-          input.value = sameRole ? edited.value : pendingPrompts.get(phase + "/" + role)?.text ?? record?.text ?? "";
-        }
-        promptInfo(box, phase, role, record);
+    for (const box of map.querySelectorAll('[data-prompt-phase="' + phase + '"]')) {
+      const input = box.querySelector("textarea");
+      if (!input) continue;
+      const role = box.dataset.promptRole;
+      const record = promptRecord(phase, role);
+      const sameRole = edited && edited.closest(".prompt-record").dataset.promptRole === role;
+      if (input !== edited && (sameRole || input !== document.activeElement)) {
+        input.value = sameRole ? edited.value : pendingPrompts.get(phase + "/" + role)?.text ?? record?.text ?? "";
       }
+      promptInfo(box, phase, role, record);
     }
   }
   function promptInfo(box, phase, role, record) {
-    const info = readOnly ? "Инструкция на момент старта" : "Инструкция проекта для следующих запусков";
+    const pending = pendingPrompts.has(phase + "/" + role);
+    const info = readOnly ? "Инструкция на момент старта" :
+      pending ? "Изменения для следующих запусков" :
+      record?.inherited ? "Общая инструкция ревьюеров" :
+      record?.version === 0 ? "Встроенная инструкция" : "Инструкция проекта для следующих запусков";
     box.querySelector(".prompt-version").textContent = info + (record?.version ? " · версия " + record.version : "");
-    if (role.startsWith("reviewer:") && !record) {
-      box.querySelector("textarea").placeholder = pendingPrompts.get(phase + "/reviewer")?.text ||
-        snapshotPrompts?.[phase]?.reviewer?.text || "Общий промпт ревьюера";
-    }
   }
   function renderPrompt(box) {
     const {promptPhase:phase, promptRole:role} = box.dataset;
@@ -1279,13 +1366,14 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     const label = reviewer ? "Промпт · " + (reviewerName(reviewer)) :
       role === "executor" ? "Промпт исполнителя" : "Промпт ревьюера";
     const key = phase + "/" + role;
-    const record = snapshotPrompts?.[phase]?.[role];
+    const record = promptRecord(phase, role);
     if (!snapshotPrompts) {
       box.replaceChildren(el("small", promptError || (readOnly ? "Снимок инструкций недоступен." : "Загрузка инструкций…"), "graph-note"));
       return;
     }
     box.replaceChildren();
     const input = el("textarea");
+    input.rows = 7;
     input.dataset.focusKey = "prompt/" + key;
     input.value = pendingPrompts.get(key)?.text ?? record?.text ?? "";
     const hint = el("small", null, "graph-note");
@@ -1302,7 +1390,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       schedule(Boolean(input.closest(".editing-phase")));
     });
     input.addEventListener("blur", () => {
-      if (!input.value.trim()) input.value = snapshotPrompts?.[phase]?.[role]?.text ?? "";
+      if (!input.value.trim()) input.value = promptRecord(phase, role)?.text ?? "";
       hint.textContent = "";
       syncPrompts(phase, input);
     });
@@ -1311,50 +1399,6 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     promptInfo(box, phase, role, record);
   }
 
-  function drawInspector() {
-    const phase = draft.phases[selected];
-    const title = PHASES.find(([id]) => id === selected)[1];
-    inspector.replaceChildren(el("h3", title + " · Инспектор"));
-    const back = button("К карте фаз", () => list.querySelector('.graph-node[data-selected="true"]').focus());
-    back.className = "graph-back";
-    inspector.append(back);
-    const tabs = el("div", null, "graph-tabs");
-    for (const [id, caption] of [["phase", "Настройки фазы"], ["gate", "Проверка результата"]]) {
-      const btn = button(caption, () => {
-        if (!valid()) { invalidField()?.reportValidity(); return; }
-        tab = id;
-        drawInspector();
-        inspector.querySelector('.graph-tabs [aria-pressed=true]').focus();
-      });
-      btn.setAttribute("aria-pressed", String(tab === id));
-      tabs.append(btn);
-    }
-    const fields = group(tab === "phase" ? "Исполнение" : "Проверка на выходе");
-    fields.disabled = readOnly;
-    inspector.append(tabs, fields);
-    const update = (ok = true, rebuildInspector = false) => {
-      const focus = rebuildInspector && fields.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
-      changed(ok);
-      if (ok && rebuildInspector) {
-        drawInspector();
-        if (focus) inspector.querySelector('[aria-label="' + CSS.escape(focus) + '"]')?.focus({preventScroll:true});
-      }
-    };
-    if (tab === "phase") {
-      inputFor(fields, phase, "enabled", "Фаза включена", {}, changed);
-      inputFor(fields, phase, "model", "Модель исполнителя", {choices:activeCatalog, nullable:true}, changed);
-      renderSettings(fields, selected, false, update);
-      promptField(fields, selected, "executor");
-      if (selected === "review") {
-        promptField(fields, selected, "reviewer");
-        const participants = [...phase.settings.roles];
-        if (phase.settings.adversarial) participants.push("adversarial");
-        for (const role of participants) {
-          promptField(fields, selected, "reviewer:" + role);
-        }
-      }
-    } else renderGate(fields, selected, false, update);
-  }
   function updateGateParticipants(gate, reviewers, human, update) {
     gate.reviewers = reviewers;
     if (human) gate.mode = reviewers.length ? "hybrid" : "human";
@@ -1366,20 +1410,19 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       updateGateParticipants(gate, usesReviewers(gate) ? gate.reviewers : [], checked, update);
     });
   }
-  function phaseGateReviewerBars(id, update, enabled = null) {
+  function phaseGateReviewerBars(id, update, enabled) {
     const phase = draft.phases[id], gate = phase.gate;
-    const onTimeline = enabled !== null;
     if (!phaseReviewerRoles.has(id)) phaseReviewerRoles.set(id, new Set(gate.reviewers));
     const reviewerRoles = phaseReviewerRoles.get(id);
     for (const role of [...Object.keys(lists.reviewers), ...gate.reviewers, ...Object.keys(gate.reviewer_models ?? {})]) reviewerRoles.add(role);
     const fallback = gate.model ? "По умолчанию · " + (activeCatalog[gate.model] || gate.model) : activeCatalog[""];
     return [...reviewerRoles].map(role => {
-      const card = el("li", null, onTimeline ? null : "timeline-reviewer");
-      if (onTimeline) positionStep(card, "reviewer:" + role, gateIndents.reviewers);
+      const card = el("li");
+      positionStep(card, "reviewer:" + role, gateIndents.reviewers);
       const name = reviewerName(role);
       const stateKey = id + "/" + role;
       const checked = usesReviewers(gate) && gate.reviewers.includes(role);
-      card.dataset.active = String((enabled ?? phase.enabled) && checked);
+      card.dataset.active = String(enabled && checked);
       checkboxField(card, name, checked, selected => {
         const selectedReviewers = usesReviewers(gate) ? gate.reviewers : [];
         let reviewers;
@@ -1393,7 +1436,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         updateGateParticipants(gate, reviewers, usesHumanReview(gate), update);
       });
 
-      const details = el("details", null, onTimeline ? "timeline-disclosure" : "phase-prompts");
+      const details = el("details", null, "timeline-disclosure");
       const summary = el("summary", "Настройки");
       summary.setAttribute("aria-label", "Настройки · " + name);
       details.append(summary);
@@ -1404,64 +1447,36 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         if (details.open) openReviewerSettings.add(stateKey);
         else openReviewerSettings.delete(stateKey);
       });
-      const body = onTimeline ? el("div", null, "timeline-settings") : details;
-      if (onTimeline) details.append(body);
-      reviewerModel(body, gate, role, update, fallback);
+      const body = el("div", null, "timeline-settings");
+      details.append(body);
+      reviewerModel(body, id, role, update, true, fallback);
       promptField(body, id, "reviewer:" + role);
       card.append(details);
       return card;
     });
   }
-  function renderGateMode(fields, id, gate, update) {
-    inputFor(fields, gate, "mode", "Режим проверки", {choices:id === "approve" ? APPROVE_GATES : GATES}, () => {
-      if (usesReviewers(gate) && !gate.reviewers.length) gate.reviewers = ["judge"];
-      update(true, true);
-    });
+  function ensureReviewer(gate) {
+    if (usesReviewers(gate) && !gate.reviewers.length) gate.reviewers = ["judge"];
   }
   function renderGateRetries(fields, gate, update) {
     const input = inputFor(fields, gate, "max_retries", "Лимит повторов при отклонении", {}, update);
     input.min = "0"; input.step = "1";
   }
-  function renderGate(fields, id, compact, update) {
-    const gate = draft.phases[id].gate;
-    if (id === "enrich") {
-      if (gate.mode !== "off") renderGateRetries(fields, gate, update);
-      if (!compact) {
-        const blocks = el("ul", null, "timeline-reviewers");
-        blocks.setAttribute("aria-label", "Ревьюеры");
-        blocks.append(...phaseGateReviewerBars(id, update));
-        fields.append(blocks);
-        renderGateHumanCheckbox(fields, gate, update);
-      }
-      return;
-    }
-    if (!compact) renderGateMode(fields, id, gate, update);
+  function renderReviewerDefaults(fields, id, gate, update) {
+    inputFor(fields, gate, "model", "Общая модель ревьюеров", {choices:activeCatalog, nullable:true},
+      ok => {
+        for (const other of (fields.closest("[data-editing]")).querySelectorAll("[data-reviewer-model]")) {
+          if (!other.value) refreshModel.get(other)?.(true);
+        }
+        update(ok, true);
+      });
+    promptField(fields, id, "reviewer");
+  }
+  function approvalGuidance(fields, gate) {
+    fields.append(el("p", "При приёмке человек принимает одно общее решение по всем Story. Можно принять результат или вернуть выбранные Story на доработку.", "graph-note"));
     if (usesReviewers(gate)) {
-      listField(fields, gate, "reviewers", "Ревьюеры", lists.reviewers, () => update(true, true));
-      inputFor(fields, gate, "model", "Общая модель ревьюеров", {choices:activeCatalog, nullable:true}, update);
-      for (const role of gate.reviewers) {
-        const settings = draft.phases[id].settings;
-        if (compact && id === "review" && (settings.roles.includes(role) || (settings.adversarial && role === "adversarial"))) continue;
-        reviewerModel(fields, gate, role, update);
-      }
-      if (!compact) {
-        promptField(fields, id, "reviewer");
-        for (const role of gate.reviewers) promptField(fields, id, "reviewer:" + role);
-      }
+      fields.append(el("p", "Заключения Pass и Reject — рекомендации. Даже при Reject человек может принять результат.", "graph-note"));
     }
-    if (id === "approve" && !compact) {
-      fields.append(el("p", "Когда приёмка требуется, человек принимает одно общее решение по всем Story: принять результат или вернуть выбранные Story на доработку.", "graph-note"));
-      if (usesReviewers(gate)) {
-        fields.append(el("p", "Заключения Pass и Reject — рекомендации. Даже при Reject человек может принять результат.", "graph-note"));
-      }
-    } else if (id === "architect" && gate.mode === "hybrid") {
-      inputFor(fields, gate, "human_condition", "Когда запрашивать решение", {choices:choices.human_condition}, update);
-    } else if (gate.mode === "hybrid" && !compact) {
-      fields.append(el("p", "После Pass решение человека обязательно.", "graph-note"));
-    } else if (gate.mode === "human" && !compact) {
-      fields.append(el("p", "Решение человека запрашивается всегда.", "graph-note"));
-    }
-    if (id !== "approve" && gate.mode !== "off") renderGateRetries(fields, gate, update);
   }
 
   function drawCompletion() {
@@ -1483,8 +1498,8 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   let presets = {};
   let templates = [];
   let proposal = null;
-  let selectedSource = "";
-  let activeSource = "p/" + draft.preset_name;
+  let activeSource = draft.preset_name?.startsWith("Шаблон · ") ? "t/" + draft.preset_name.slice(9) : "p/" + draft.preset_name;
+  let selectedSource = activeSource;
   const quick = presetHost && !readOnly ? el("select") : null;
   if (quick) {
     quick.setAttribute("aria-label", "Пресет пайплайна");
@@ -1498,6 +1513,16 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   function applyConfig(value, source) {
     if (!value?.phases || !PHASES.every(([id]) => value.phases[id])) throw Error("Получен неполный граф");
     draft = workflowDraft(value);
+    if (source?.startsWith("t/")) draft.preset_name = "Шаблон · " + source.slice(2);
+    const active = effectivePhases();
+    if (active.length && !active.some(([id]) => id === selected)) {
+      selected = active[0][0];
+      onSelectPhase?.(selected);
+    }
+    if (editingPhase && !active.some(([id]) => id === editingPhase)) {
+      editingPhase = null;
+      transition.close();
+    }
     phaseReviewerRoles.clear();
     timelineSelections.clear();
     activeSource = source ?? "p/" + draft.preset_name;
@@ -1505,17 +1530,20 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     proposal = null;
     proposalBox.replaceChildren();
     schedule();
-    drawMap(); drawInspector(); drawCompletion();
+    drawMap(); drawCompletion();
   }
   async function loadTemplates() {
     templates = await api(templatePath);
     renderSources();
   }
   async function applySource(selection) {
+    if (!valid()) { syncQuick(); return; }
     const generation = ++sourceGeneration;
+    const before = revision;
     const value = selection.startsWith("p/") ? presets[selection.slice(2)] :
       await api(templatePath + "&name=" + idPath(selection.slice(2)));
     if (generation !== sourceGeneration) return;
+    if (revision !== before) throw Error("Настройки изменились. Выберите шаблон ещё раз.");
     selectedSource = selection;
     routerRevision++;
     applyConfig(value, selection);
@@ -1534,12 +1562,66 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   }
   function renderSources() {
     const wasOpen = tools.open;
-    const summary = el("summary", "Пресеты и шаблоны");
+    const summary = el("summary", libraryHost ? "Выбор конфигурации" : "Пресеты и шаблоны");
+    const previousName = tools.querySelector("[data-template-name]")?.value;
+    const previousModules = tools.querySelector("[data-modules]")?.value;
+    const gallery = el("div",null,"preset-gallery");
+    const descriptions = {
+      fast:"Короткий брифинг и план в plan.md для точечной задачи.",
+      standard:"Исследование кода и планирование по BMAD.",
+      deep:"Архитектура, Test-First и приёмка для сложной разработки.",
+      review:"Проверка существующего проекта без изменения кода."
+    };
+    const caption = el("div",null,"preset-caption");
+    const close = button("Закрыть",()=>{tools.open=false;});
+    close.setAttribute("aria-label","Закрыть выбор конфигурации");
+    caption.append(el("strong","Конфигурация запуска"),el("span","Выберите вариант и примените его к текущей задаче."),close);
     const selector = el("select");
     selector.append(option("", "Выберите граф"));
     for (const key of Object.keys(presets)) selector.append(option("p/" + key, presetNames[key] ?? key));
     for (const name of templates) selector.append(option("t/" + name, "Шаблон · " + name));
     selector.value = selectedSource;
+    const previewRoute = el("div",null,"preset-route");
+    const saved = el("div",null,"preset-saved");
+    saved.append(el("strong","Шаблоны проекта"));
+    if (!templates.length) saved.append(el("span","Сохраните текущие настройки ниже, чтобы применять их к другим задачам."));
+    function routeOf(config) {
+      return PHASES.filter(([id])=>isEnabled(config.phases,id)).map(([,name])=>name).join("  →  ") || "Нет активных фаз";
+    }
+    function highlight() {
+      for (const card of [...gallery.children,...saved.querySelectorAll("button")]) {
+        card.setAttribute("aria-pressed",String(selector.value===card.dataset.source));
+      }
+      const choice = selector.value;
+      const key = choice.slice(2);
+      if (choice.startsWith("t/")) {
+        previewRoute.textContent="Загружаем фазы…";
+        api(templatePath+"&name="+idPath(key)).then(config=>{
+          if (selector.value===choice) previewRoute.textContent=routeOf(config);
+        }).catch(e=>{if (selector.value===choice) previewRoute.textContent=e.message;});
+      } else previewRoute.textContent = presets[key] ? routeOf(presets[key]) : "Выберите пресет или шаблон проекта";
+    }
+    function pick(source) {
+      const card=button("",()=>{
+        selector.value=source;
+        selector.dispatchEvent(new Event("change"));
+      });
+      card.dataset.source=source;
+      if (activeSource===source) card.dataset.current="";
+      return card;
+    }
+    for (const name of templates) {
+      const chip=pick("t/"+name);
+      chip.textContent=name;
+      saved.append(chip);
+    }
+    for (const [key, config] of Object.entries(presets)) {
+      const card = pick("p/" + key);
+      card.append(el("strong",presetNames[key]?.split(" · ").at(-1) || key),el("small","Фаз · "+PHASES.filter(([id])=>isEnabled(config.phases,id)).length),
+        el("span",descriptions[key]));
+      gallery.append(card);
+    }
+    highlight();
     const apply = button("Применить к задаче", async () => {
       const selection = selector.value;
       if (!selection) return;
@@ -1547,23 +1629,34 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         await applySource(selection);
       } catch (e) { sourceError(e); }
     });
-    selector.addEventListener("change", () => { selectedSource = selector.value; sourceGeneration++; apply.disabled = !selector.value; });
+    selector.addEventListener("change", () => { selectedSource = selector.value; sourceGeneration++; apply.disabled = !selector.value; highlight(); });
     apply.disabled = !selector.value;
-    const pool = el("div");
+    const pool = el("div",null,"preset-pool");
     field(pool, "Исходная конфигурация", selector);
-    pool.append(apply);
+    apply.className = "primary";
+    pool.append(previewRoute,apply);
     const save = group("Сохранить текущий граф как шаблон проекта");
     const name = el("input");
+    name.dataset.templateName = "";
+    name.value = previousName || "";
+    name.placeholder = "Например, Проверка API";
     field(save, "Название шаблона", name);
     const saveButton = button("Сохранить шаблон", async () => {
       const title = name.value.trim();
       if (!title) { name.setCustomValidity("Введите название шаблона"); name.reportValidity(); return; }
+      if (templates.includes(title) && !await confirmAction(document.body,"Заменить шаблон?", "В шаблоне «"+title+"» будут сохранены текущие настройки фаз.", "Заменить")) return;
       saveButton.disabled = true;
       try {
         await flush();
+        const snapshot = revision;
         await api("/templates", {name:title, project_id:projectId ?? task?.project_id, config:clone(draft)});
-        selectedSource = "t/" + title;
-        activeSource = selectedSource;
+        if (name.value.trim() === title) name.value = "";
+        if (snapshot === revision) {
+          selectedSource = activeSource = "t/" + title;
+          draft.preset_name = "Шаблон · " + title;
+          schedule();
+          await flush();
+        }
         await loadTemplates();
         saveStatus.textContent = "Шаблон сохранён";
       } catch (e) { sourceError(e); }
@@ -1573,6 +1666,8 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     save.append(saveButton);
     const router = group("Подбор по постановке");
     const modules = el("input");
+    modules.dataset.modules = "";
+    modules.value = previousModules || "";
     modules.placeholder = "Например, frontend, billing";
     field(router, "Затрагиваемые модули через запятую", modules);
     const suggest = button("Предложить граф", async () => {
@@ -1589,20 +1684,30 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         if (generation !== routerRevision) return;
         proposal = result;
         proposalBox.replaceChildren(el("p", result.rationale), button("Применить предложение", () => {
-          try { applyConfig(proposal.config); } catch (e) { sourceError(e); }
+          try { applyConfig(proposal.config); selectedSource=activeSource; renderSources(); } catch (e) { sourceError(e); }
         }));
       } catch (e) { proposalBox.replaceChildren(); sourceError(e); }
       finally { suggest.disabled = false; }
     });
     suggest.dataset.suggest = "";
     router.append(suggest, proposalBox);
-    tools.replaceChildren(summary, pool, save, router);
+    const lower = el("div",null,"preset-actions");
+    lower.append(save,router);
+    tools.replaceChildren(summary, caption, gallery, saved, pool, lower);
     tools.open = wasOpen;
     if (quick) {
       const custom = option("", "Свой граф");
       custom.disabled = true;
       const commands = presetCommands();
-      quick.replaceChildren(custom, ...commands.map(({value,label}) => option(value, label)));
+      const builtIn = el("optgroup"), saved = el("optgroup");
+      builtIn.label = "Пресеты";
+      saved.label = "Шаблоны проекта";
+      quick.replaceChildren(custom,builtIn);
+      if (templates.length) quick.append(saved);
+      for (const {value,label} of commands) {
+        const host = value.startsWith("p/") ? builtIn : value.startsWith("t/") ? saved : quick;
+        host.append(option(value,label));
+      }
       syncQuick();
       quick.onchange = async () => {
         const choice = commands.find(command => command.value === quick.value);
@@ -1617,7 +1722,6 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   }
 
   drawMap(); drawCompletion();
-  drawInspector();
   if (!readOnly) {
     renderSources();
     api("/presets").then(result => { presets = result; renderSources(); }).catch(sourceError);
@@ -1625,29 +1729,58 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     api(projectPath + "/prompts").then(result => { snapshotPrompts = result; })
       .catch(e => { promptError = e.message; })
       .finally(() => {
-        for (const host of [map, inspector]) host.querySelectorAll(".prompt-record").forEach(renderPrompt);
+        map.querySelectorAll(".prompt-record").forEach(renderPrompt);
+        phaseHelp.refresh();
       });
   }
   return {
-    flush, phaseCommands, presetCommands, selectPhase,
+    flush, phaseCommands, presetCommands, selectPhase, selectContextStory:transition.selectStory,
+    updatePrompt(phase, role, record) {
+      if (readOnly || !snapshotPrompts) return;
+      snapshotPrompts[phase] ??= {};
+      snapshotPrompts[phase][role] = record;
+      syncPrompts(phase);
+      transition.refresh();
+    },
+    updateModels(models) {
+      if (readOnly) return;
+      modelData = models;
+      const previous = activeCatalog[""];
+      activeCatalog = modelChoices(models);
+      for (const select of map.querySelectorAll("select[data-model-choice]")) {
+        const inherit = select.options[0].text;
+        modelOptions(select,inherit === previous ? activeCatalog : {...activeCatalog,"":inherit},select.value);
+        refreshModel.get(select)?.();
+      }
+      transition.refresh();
+    },
     destroy() {
       cancelAnimationFrame(linkFrame);
       layoutObserver.disconnect();
+      phaseHelp.destroy();
+      contextObserver.disconnect();
+      window.removeEventListener("scroll", pinPhaseHeaders);
+      transition.close();
+      route.removeEventListener("toggle", queueLinks, true);
       sourceGeneration++;
       routerRevision++;
       container.removeEventListener("keydown", handleMapKey);
+      map.removeEventListener("change", guardChoice, true);
     },
     getConfig: () => clone(draft),
     updateRun(value, events = []) {
       const deliveryChanged = JSON.stringify(currentRun?.delivery) !== JSON.stringify(value?.delivery);
       currentRun = value;
+      runEvents = events;
+      transition.refreshRun(events);
       if (deliveryChanged) drawCompletion();
-      let completed;
+      let completed, rejected;
       returned = null;
       repeated.clear();
       passed.clear();
+      completedStories.clear();
       pendingRework.clear();
-      for (const event of events) {
+      for (const [index,event] of events.entries()) {
         if (event.phase === "approve" && event.kind === "decision" && event.payload?.action === "rework") {
           const args = event.payload.args ?? {};
           for (const storyId of args.story_ids ?? currentRun.stories.map(story => story.id)) {
@@ -1660,13 +1793,37 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
             }
           }
         }
+        // A measurement retry restores the accepted Build snapshot, even if a
+        // correction had already started. Only a confirmed decision restores it.
+        if (event.kind === "decision" && event.phase === "verify" &&
+            ["resume","retry"].includes(event.payload?.action) && event.payload.args?.retry_measurement &&
+            completedStories.get("build")?.has(event.story_id)) {
+          passed.get("build").add(event.story_id);
+        }
+        if (event.kind === "phase_rejected") rejected = event;
+        if (event.kind === "transition" && rejected) {
+          if (event.story_id === rejected.story_id && event.phase === "build" && rejected.phase === "review") {
+            passed.get("verify")?.delete(event.story_id);
+          }
+          rejected = null;
+        }
         if (event.kind === "phase_completed") {
           completed = event;
+          // The meter counts unique successful visits, even after a return to Build.
+          // An intermediate clean Review round is not the final pass.
+          const next = events[index+1];
+          const anotherRound = event.phase === "review" && next?.kind === "transition" &&
+            next.phase === event.phase && next.story_id === event.story_id;
+          if (event.story_id != null && !anotherRound) {
+            if (!completedStories.has(event.phase)) completedStories.set(event.phase, new Set());
+            completedStories.get(event.phase).add(event.story_id);
+          }
           if (!passed.has(event.phase)) passed.set(event.phase, new Set());
           passed.get(event.phase).add(event.story_id ?? null);
           pendingRework.get(event.phase)?.delete(event.story_id);
         }
-        if (event.kind === "transition") passed.get(event.phase)?.delete(event.story_id ?? null);
+        if (["transition","phase_started","phase_rejected"].includes(event.kind))
+          passed.get(event.phase)?.delete(event.story_id ?? null);
         if (event.kind !== "transition" || !completed) continue;
         const sameStory = event.story_id === completed.story_id;
         const approvalRework = completed.phase === "approve" && completed.story_id == null;

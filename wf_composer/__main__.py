@@ -7,11 +7,20 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(description="Локальный Workflow Composer")
+    parser.add_argument("--install-pi", action="store_true", help="установить зависимости Pi SDK")
     parser.add_argument("--port", type=int, default=8765, help="порт HTTP (0 — свободный порт)")
     parser.add_argument("--data-dir", type=Path, default=Path(os.environ.get(
         "LOCALAPPDATA", Path.home() / ".local" / "share")) / "WorkflowComposer",
         help="каталог SQLite и данных приложения")
     args = parser.parse_args()
+    if args.install_pi:
+        import shutil
+        import subprocess
+        from .pi_runner import SDK
+        npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+        if not npm:
+            parser.error("Установите Node.js 22.19+ с npm.")
+        raise SystemExit(subprocess.call([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=SDK))
     if not 0 <= args.port <= 65535:
         parser.error("--port должен быть от 0 до 65535")
     from .server import create_server

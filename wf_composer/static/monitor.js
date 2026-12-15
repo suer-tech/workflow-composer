@@ -1,4 +1,8 @@
-import {mountGraph} from './graph.js';
+import {proposalView} from "./proposal.js";
+import {sessionJournal} from "./session-journal.js";
+import {runReports} from "./run-reports.js";
+import {mountGraph, reviewGuidance} from './graph.js';
+import {confirmAction, confirmDiscard, hasDraft, trackDraft, trackFields} from './shell.js';
 const PHASE = {enrich:"Enrich", architect:"Architect", plan:"Plan", test_first:"Test-First", build:"Build", verify:"Verify", review:"Review", approve:"Approve"};
 const STATES = {running:"В работе", waiting:"Ожидает решения", done:"Завершён", failed:"Ошибка", stopped:"Остановлен"};
 const enc = encodeURIComponent;
@@ -57,22 +61,27 @@ function problem(box, err, retry) {
   box.replaceChildren(node("span", err.message || String(err)));
   if (retry) box.append(" ", button("Повторить", retry));
 }
+const eventsRU = {started:"Запуск", transition:"Переход",phase_started:"Начало фазы",
+  timeout_resumed:"Продолжение после тайм-аута",tests_restored:"Тесты восстановлены",test_file_restored:"Дополнен файл тестов",
+  model_activity:"Pi · приём ответа",phase_rejected:"Возврат на доработку",phase_completed:"Конец фазы",checkpoint:"Контрольная точка",artifact:"Артефакт",done:"Запуск завершён",
+  waiting:"Ожидает решения", decision:"Решение",stopped:"Запуск остановлен",failed:"Ошибка запуска",
+  review_deferred:"Ревью отложено", resumed:"Запуск продолжен",paused:"Пауза"};
 const localTime = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString("ru-RU") : value || "";
-function logRow(event) {
+function logRow(event,call) {
   const {kind, payload = {}} = event, row = node("li");
-  const labels = {agent_message:"codex",command_started:"exec",command_finished:"output"};
-  const meta = [node("time",localTime(event.created_at)),node("strong",labels[kind] ?? kind),
-    node("span",[PHASE[event.phase] ?? event.phase,event.story_id].filter(Boolean).join(" · "))];
+  const labels = {agent_message:call?.runtime==="pi"?"Pi SDK":"Codex CLI",command_started:"Команда",command_finished:"Вывод"};
+  const meta = [node("time",localTime(event.created_at)),node("strong",labels[kind] ?? eventsRU[kind] ?? kind),
+    node("span",[PHASE[event.phase] ?? (event.phase==="complete"?"Завершение":event.phase),event.story_id,kind==="artifact" && payload.name].filter(Boolean).join(" · "))];
   if (!Object.hasOwn(labels,kind)) {
     const info = node("details"), title = node("summary");
-    title.append(...meta); info.append(title,node("pre",pretty(payload))); row.append(info);
+    title.title = kind; title.append(...meta); info.append(title,node("pre",pretty(payload))); row.append(info);
     return row;
   }
   row.className = "mon-log-entry";
   row.dataset.kind = kind;
   const caption = group("mon-log-meta",...meta);
   row.append(caption);
-  if (kind === "agent_message") row.append(node("p",payload.text));
+  if (kind === "agent_message") row.append(node("p",[payload.text,payload.file,payload.duration!=null && payload.duration+" мс",payload.size!=null && payload.size+" симв."].filter(Boolean).join(" · ")));
   else {
     row.append(node("code",payload.command));
     if (payload.output) row.append(node("pre",payload.output));
@@ -84,7 +93,7 @@ function logRow(event) {
   }
   return row;
 }
-const PANEL_NAMES = {log:"Live Log", diff:"Diff", browser:"Browser", config:"Phase Config"};
+export const PANEL_NAMES = {log:"Live Log", diff:"Diff", browser:"Browser"};
 let inspectorInstance = 0;
 
 export function commandInspector(panes, {initial = "log", onSelect} = {}) {
@@ -156,14 +165,14 @@ function monitor(root, ctx, live) {
   graphHost.setAttribute("aria-label","Карта запуска");
   graphHost.tabIndex = 0;
   const decisions = group("mon-decisions"), feed = node("ol", undefined, "mon-feed");
-  const toggleSteps = button("Развернуть шаги", () => {
-    const expanded = graphHost.classList.toggle("mon-expanded-steps");
+  const toggleSteps = button("Свернуть шаги", () => {
+    const expanded = !graphHost.classList.toggle("mon-collapsed-steps");
     toggleSteps.setAttribute("aria-expanded", String(expanded));
     toggleSteps.textContent = expanded ? "Свернуть шаги" : "Развернуть шаги";
   });
-  toggleSteps.setAttribute("aria-expanded","false");
+  toggleSteps.setAttribute("aria-expanded","true");
   const jumpToDecision = button("К решению", () => {
-    decisions.scrollIntoView({block:"center"});
+    if(ctx.jump)ctx.jump(decisions);else decisions.scrollIntoView({block:"start"});
     const control = decisions.querySelector("textarea,input:not([type=checkbox]),select") ||
       decisions.querySelector("button:enabled");
     control?.focus({preventScroll:true});
@@ -189,46 +198,29 @@ function monitor(root, ctx, live) {
     const next = "#" + current.toString();
     if (next !== location.hash) history.replaceState(history.state,"",next);
   }
-  const artifactLinks=group("mon-controls"), artifactView=group("mon-output");
-  let artifactKey, artifactRequest=0;
-  const showArtifact=async a=>{
-    const seq=++artifactRequest;artifactView.replaceChildren(message("Загрузка…"));
-    try{
-      const data=await ctx.api(path+"/artifact?path="+enc(a.path));
-      if(live() && seq===artifactRequest) artifactView.replaceChildren(node("h4",a.name),node("pre",data.content));
-    }catch(e){if(live() && seq===artifactRequest)problem(artifactView,e,()=>showArtifact(a));}
-  };
-  const report = group("mon-report"), reportError = status();
-  const readReport = async () => {
-    reportError.textContent = "Загрузка…";
-    try {
-      const result = await ctx.api(path + "/report");
-      report.replaceChildren(node("pre", result.content ?? result.text ?? result.report ?? result));
-      reportError.textContent = "";
-    } catch (e) {problem(reportError,e,readReport);}
-  };
-  const reportBtn = button("Открыть отчёт", readReport);
+  const reports = runReports(ctx,path,live);
   const logs = group("mon-live-log",eventList), diff = group("mon-command-diff");
-  const browser = group("mon-browser",browserError,feed), configPane = group("mon-config");
-  const inspector = commandInspector({log:logs,diff,browser,config:configPane},{
+  const journal = sessionJournal(logs,eventList,{...ctx,live,updateUrl},path,logRow);
+  const browser = group("mon-browser",browserError,feed);
+  const inspector = commandInspector({log:logs,diff,browser},{
     initial: params.get("panel"),
     onSelect(id) {
       updateUrl("panel",id === "log" ? "" : id);
       if (id === "diff") explorer(diff,ctx,{...ctx.task,run_id:runId});
     }
   });
+  ctx.onInspector?.(inspector);
   inspector.caption.textContent = storyFilter.value || "Весь запуск";
   inspector.element.append(decisions);
   root.append(facts, banner, graphHost, group("mon-command-workspace",storyPanel,inspector.element),
-    summary("Фактические переходы", [trace]),
-    group("mon-documents", summary("Артефакты запуска",[artifactLinks,artifactView]),
-      summary("Итоговый отчёт", [reportBtn,reportError,report])));
+    summary("Фактические переходы", [trace]),reports.section);
   const events = new Map(), storyEvents = new Map(), frames = new Map(), runningFrames = new Set();
   let lastGraphRevision, graphEventCount, decisionKey, historyKey, feedKey, storySignature, busy = false;
   function selectStory(id) {
     storyFilter.value = id;
     sessionStorage.setItem(filterKey, id);
     updateUrl("story",id);
+    graph?.selectContextStory(id);
     inspector.caption.textContent = id || "Весь запуск";
     for (const item of stories.children) item.setAttribute("aria-pressed", String(item.dataset.story === id));
     showFeed();
@@ -297,26 +289,29 @@ function monitor(root, ctx, live) {
     if (!feed.children.length) feed.append(node("li","Действий пока нет.","mon-muted"));
   }
   storyFilter.onchange = () => selectStory(storyFilter.value);
-  let previousTransition;
+
   function showHistory(incoming) {
     const atEnd = logs.scrollHeight - logs.scrollTop - logs.clientHeight < 24;
-    if (!incoming) {
-      trace.replaceChildren(); eventList.replaceChildren(); previousTransition = null;
-    } else {
-      trace.querySelector(".mon-muted")?.remove();
-      eventList.querySelector(".mon-muted")?.remove();
-    }
+    if (!incoming) trace.replaceChildren();
+    else trace.querySelector(".mon-muted")?.remove();
     for (const e of incoming ?? events.values()) {
-      if (e.phase && (previousTransition?.phase !== e.phase || previousTransition?.story_id !== e.story_id || /phase_started|phase.enter/.test(e.kind))) {
-        trace.append(node("li",[PHASE[e.phase] ?? e.phase, e.story_id].filter(Boolean).join(" · ")));
-        previousTransition = e;
-      }
-      if (storyFilter.value && e.story_id !== storyFilter.value) continue;
-      eventList.append(logRow(e));
+      if (!e.phase || !["phase_started","phase.enter"].includes(e.kind)) continue;
+      const name = PHASE[e.phase] ?? (e.phase==="complete"?"Завершение":e.phase);
+      const entry = node("li");
+      const link = button([name,e.story_id].filter(Boolean).join(" · "),()=>{
+        inspector.show("log");
+        selectStory(e.story_id || "");
+        ctx.jump?.(inspector.element);
+        journal.focusPhase(e.phase,e.id);
+      });
+      link.title = "Открыть начало этапа в Live Log";
+      link.setAttribute("aria-label","Журнал · "+link.textContent);
+      entry.append(link);
+      trace.append(entry);
     }
     if (!trace.children.length) trace.append(node("li","Переходов пока нет.","mon-muted"));
-    if (!eventList.children.length) eventList.append(node("li","Журнал пуст.","mon-muted"));
-    if (atEnd && !logs.hidden) logs.scrollTop = logs.scrollHeight;
+    journal.append(incoming,storyFilter.value);
+    if (incoming && atEnd && facts.dataset.status==="running" && !logs.hidden && !logs.querySelector("details[open]")) logs.scrollTop = logs.scrollHeight;
   }
   async function poll() {
     if (busy || !live()) return;
@@ -327,11 +322,24 @@ function monitor(root, ctx, live) {
       facts.dataset.status = state.status;
       ctx.onState?.(state);
       facts.replaceChildren(...[["Запуск",runId],["Состояние",STATES[state.status] || state.status],["Фаза", PHASE[state.phase] ?? state.phase],["Story",state.story_id]].filter(([,v])=>v).map(([k,v])=>group("mon-fact",node("small",k),node("strong",v))));
-      const artifacts=state.artifacts ?? [], signature=JSON.stringify(artifacts);
-      if (signature!==artifactKey) {
-        artifactKey=signature;
-        artifactLinks.replaceChildren(...artifacts.map(a=>button([a.story_id,a.name].filter(Boolean).join(" · "),()=>showArtifact(a))));
-        if(!artifacts.length) artifactLinks.append(message("Артефактов пока нет."));
+      reports.update(state);
+      if (state.brief_progress?.total) {
+        const b=state.brief_progress;
+        facts.append(group("mon-fact",node("small","Брифинг · сводки"),node("strong",b.done+" / "+b.total)));
+      }
+      if (state.activity) {
+        const a=state.activity, seconds=v=>Math.max(0,Math.floor((Date.now()-Date.parse(v))/1000));
+        const checking = a.active_tool === "run_check";
+        const caption = checking ? "Проверка Composer" : a.kind==="model_activity" && seconds(a.last)<20
+          ? "Получаем ответ" : "Последнее событие · "+seconds(a.last)+" с назад";
+        facts.append(group("mon-fact",node("small",caption),
+          node("strong",seconds(a.start)+" с"+(a.timeout?" / "+a.timeout+" с":""))));
+        if (checking) facts.append(group("mon-fact",node("small","Выполняется run_check"),
+          node("strong",seconds(a.last)+" с")));
+        else if (a.idle_timeout) facts.append(group("mon-fact",node("small","Без активности"),
+          node("strong",seconds(a.last)+" с / "+a.idle_timeout+" с")));
+        if (a.resumes) facts.append(group("mon-fact",node("small","Автопродолжение"),
+          node("strong",a.resumes+" / 2")));
       }
       const d = state.status === "waiting" ? state.decision : null;
       jumpToDecision.hidden = !d;
@@ -339,7 +347,9 @@ function monitor(root, ctx, live) {
       const key = d && JSON.stringify([d.decision_id,d.revision]);
       if (key !== decisionKey) {
         decisionKey = key; decisions.replaceChildren();
-        if (d) decisions.append(decisionForm(ctx,path,d,poll,state.phase));
+        if (d?.kind==="hierarchy") graphHost.after(decisions);
+        else if(decisions.parentNode!==inspector.element)inspector.element.append(decisions);
+        if (d) decisions.append(decisionForm(ctx,path,d,poll,state));
       }
       banner.textContent = state.error ? pretty(state.error) : "";
       const pendingCursors = Array.from(runningFrames);
@@ -350,29 +360,42 @@ function monitor(root, ctx, live) {
       ]);
       if (!live()) return;
       if (history.status === "fulfilled") {
-        const received = rowsOf(history.value,"events");
+        let received = rowsOf(history.value,"events");
+        while(received.length && received.length%1000===0 && live()) {
+          banner.textContent="Загружаем историю · "+received.length+" событий";
+          const more=rowsOf(await ctx.api(path+"/events?after="+received.at(-1).id),"events");
+          if(!more.length)break;
+          received=received.concat(more);
+        }
+        if(!live())return;
+        if(received.length>=1000)banner.textContent="";
         for (const e of received) {
           events.set(e.id,e); historyKey=e.id;
           if (e.story_id && e.phase) storyEvents.set(e.story_id,e);
         }
-        if (!eventList.children.length || received.length) showHistory(received);
+        if (!historyKey || received.length) showHistory(received);
       } else problem(banner,history.reason);
       showStories(state);
       const config = state.config ?? state.snapshot?.config;
       if (!graph && config?.phases) {
-        graph = mountGraph(graphHost,{...ctx,config,run:state,inspectorHost:configPane,onInspect:id=>{
-          updateUrl("phase",id);
-          inspector.show("config");
-        }});
+        graph = mountGraph(graphHost,{...ctx,config,run:state,
+          onSelectPhase:id=>updateUrl("phase",id)});
         if (Object.hasOwn(PHASE,params.get("phase"))) graph.selectPhase(params.get("phase"),false);
         graphHost.querySelector(".graph-heading").append(mapTools);
         graphHost.querySelector(".graph-toolbar").hidden = true;
         const completion = graphHost.querySelector(".graph-extra");
-        root.append(group("graph-editor mon-run-options",completion));
+        reports.completion.append(completion);
         ctx.onGraph?.(graph);
       }
       if (graph && (state.revision !== lastGraphRevision || events.size !== graphEventCount)) {
-        graph.updateRun(state,Array.from(events.values()));lastGraphRevision=state.revision;graphEventCount=events.size;
+        const history=Array.from(events.values());
+        // Streamed text and token updates do not move markers or dismiss a hovered tooltip.
+        if (state.revision!==lastGraphRevision || graphEventCount==null ||
+            history.slice(graphEventCount).some(e=>["transition","phase_completed","call_started","call_completed","decision"].includes(e.kind))) {
+          graph.updateRun(state,history);
+        }
+        lastGraphRevision=state.revision;
+        graphEventCount=events.size;
       }
       if (actions.status === "fulfilled") {
         const items = rowsOf(actions.value,"actions");
@@ -407,8 +430,10 @@ function monitor(root, ctx, live) {
   return () => {clearInterval(timer);window.removeEventListener("keydown",submitOnKey);graph?.destroy?.();};
 }
 
-const ACTIONS = {stop:"Остановить запуск",register:"Зарегистрировать команду",pass:"Пропустить дальше",edit:"Редактировать",edit_accept:"Принять исправленную версию",edit_review:"Проверить исправленную версию",accept:"Принять", approve:"Согласовать", reject:"Вернуть на доработку", retry:"Повторить", resume:"Продолжить", answer:"Ответить", submit:"Отправить", rework:"Вернуть на доработку", extend:"Разрешить ещё попытки", architect:"Вернуть в Architect", review:"Отправить на проверку", skip:"Пропустить", continue:"Продолжить"};
-function decisionForm(ctx,path,d,refresh,phase) {
+const ACTIONS = {finish_brief:"Завершить брифинг с открытыми вопросами",more_questions:"Разрешить ещё один раунд",stop:"Остановить запуск",register:"Зарегистрировать команду",pass:"Пропустить дальше",edit:"Редактировать",edit_accept:"Принять исправленную версию",edit_review:"Проверить исправленную версию",accept:"Принять", approve:"Согласовать", reject:"Вернуть на доработку", retry:"Повторить", resume:"Продолжить", answer:"Ответить", submit:"Отправить", rework:"Вернуть на доработку", extend:"Разрешить ещё попытки", architect:"Вернуть в Architect", review:"Отправить на проверку", skip:"Пропустить", continue:"Продолжить"};
+function decisionForm(ctx,path,d,refresh,state) {
+  if (d.kind==="hierarchy") return proposalView(ctx,path,d,refresh);
+  const phase = state.phase;
   const info = d.details ?? {};
   const prompts = {
     hierarchy:"Примите предложенные Story или отредактируйте их состав.",
@@ -421,9 +446,21 @@ function decisionForm(ctx,path,d,refresh,phase) {
     approve:"Принять общий результат всех Story?"
   };
   let prompt=prompts[d.kind] ?? d.prompt;
-  if(d.kind?.startsWith("register_")) prompt="Зарегистрировать предложенную команду проверки проекта?";
+  if(d.kind?.startsWith("register_")) prompt=info.script_revision
+    ? "Разрешить команду «"+info.argv.join(" ")+"» в каталоге "+info.cwd+" для этого запуска?"
+    : "Зарегистрировать предложенную команду проверки проекта?";
   if(d.kind?.startsWith("metric_")) prompt=`Показатель ${info.metric} равен ${info.value} и превышает порог ${info.threshold}.`;
   const box=summary("Требуется решение",[node("p",prompt)]);
+  if (phase === "review" && state.config?.phases &&
+      (["gate","manual_review","attempt_limit","correction_limit"].includes(d.kind) || d.kind?.startsWith("metric_"))) {
+    box.append(node("p", reviewGuidance(state.config, state), "review-guidance"));
+  }
+  if (d.kind === "hierarchy" && info.generated) {
+    box.append(details("Предложение Plan", info.generated));
+  }
+  if (d.kind === "hierarchy" && info.previous_edit) {
+    box.append(details("Ваша правка до обновления", info.previous_edit));
+  }
   if (d.kind === "manual_hierarchy") {
     hierarchy(box, ctx, () => box.isConnected, async (epics, hierarchyRevision) => {
       await ctx.api(path+"/decisions", {
@@ -444,7 +481,41 @@ function decisionForm(ctx,path,d,refresh,phase) {
   const reviewText=info.result?.text ?? info.text;
   if(reviewText) box.append(details("Текст на согласование",reviewText));
   if (Object.keys(info).length) box.append(details("Данные для решения",info));
-  const actions = (d.actions ?? []).map(a => typeof a === "string" ? [a,ACTIONS[a] || a] : [a.action ?? a.id,a.label ?? a.action]);
+  const labels = {...ACTIONS, project_runner:"Скрипт из плана", isolated_checks:"Изолированные тесты", allow_integration:"Явно разрешить интеграционные тесты", accept_generated:"Заменить текущую версию предложением Plan"};
+  if(d.kind==="check_scope"){
+    box.append(node("strong","Проверка · "+info.cwd),node("p","Python "+(info.python||"")+" · зависимостей "+info.dependencies+" · "+info.argv.join(" ")));
+    if(info.risks?.length)box.append(node("p","Риск сетевого обращения при импорте. Изолированный запуск pytest пропустит следующие файлы: "+info.risks.join(", "),"proposal-warn"));
+    box.append(node("p","Установка зависимостей может обратиться к реестру пакетов. Окружение создаётся в рабочем дереве при первом запуске проверки."));
+  }
+  if(d.kind==="story_approval")labels.accept="Начать эту Story";
+  labels.inspect_build="Проверить файлы Build";
+  labels.complete_build="Продолжить текущий Build";
+  if(d.kind==="build_recovery"){
+    box.append(node("strong","Build · изменено файлов: "+Object.keys(info.files).length));
+    for (const path of Object.keys(info.files)) box.append(node("div",path));
+    if(info.unlogged.length) box.append(node("p","Изменены вне журнала Pi: "+info.unlogged.join(", "),"proposal-warn"));
+  }
+  labels.inspect_tests="Проверить записанные тесты";
+  labels.complete_tests="Продолжить с сохранённых файлов";
+  if(d.kind==="test_recovery"){
+    box.append(node("strong","Test-First · найдено "+(info.total-info.missing.length)+" из "+info.total+" функций"));
+    box.append(node("p","Сверены имена функций и файлы из графа. Результат выполнения проверит Verify."));
+    for (const item of info.missing) box.append(node("div",item.path+"::"+item.name,"mon-mono"));
+  }
+  if (info.script_revision) {
+    labels.register="Разрешить в этом запуске";
+    labels.reject="Отклонить команду";
+  }
+  if (state.revision_target && ["operation_failed","interrupted"].includes(d.kind)) {
+    labels.retry = "Доработать " + state.revision_target;
+    box.append(node("p", "Для доработки будут использованы предыдущая версия и замечания."
+      + (phase === "enrich" ? " Повторного брифинга не будет." : "")));
+  }
+  if (d.kind === "workspace_changed") labels.retry = "Повторить проверки";
+  if (d.kind === "manual_review") labels.pass = "Подтвердить успешную проверку";
+  if (d.kind === "manual_review" && !state.config?.phases?.build?.enabled) labels.reject = "Записать замечания в отчёт";
+  if (d.kind === "hierarchy" && info.generated) labels.accept = "Принять текущую версию";
+  const actions = (d.actions ?? []).map(a => typeof a === "string" ? [a,labels[a] || a] : [a.action ?? a.id,a.label ?? a.action]);
   const choice = select(actions), inputs = group("mon-inputs"), feedback = status();
   const form = node("form");
   form.append(field("Действие",choice),inputs);
@@ -456,7 +527,15 @@ function decisionForm(ctx,path,d,refresh,phase) {
       if (type==="number") el.min="1";
       el.name=key; el.value=initial; el.required=true; inputs.append(field(label,el));
     };
-    if (/answer|respond/.test(action)) input("answer","Ответ");
+    if(d.kind==="story_approval" || action==="complete_build"){
+      const note=node("textarea");note.name="note";
+      inputs.append(field(action==="complete_build" ? "Что осталось завершить" : "Решения по открытым вопросам этой Story",note));
+    } else if(action==="project_runner") {
+      const scripts=select(Object.keys(info.scripts).map(x=>[x,x]));
+      scripts.name="script"; inputs.append(field("Скрипт · отдельное окружение",scripts));
+    } else if(action==="allow_integration") {
+      inputs.append(node("strong","Запустятся все тесты, включая внешние интеграции."));
+    } else if (/answer|respond/.test(action)) input("answer","Ответ");
     else if (/extend|attempt/.test(action)) input("attempts","Дополнительные попытки","number",info.default_attempts ?? info.limit ?? 1);
     else if (/edit/.test(action)) input("text","Исправленный текст","textarea",info.text ?? "");
     else if (/rework|return|reject/.test(action)) {
@@ -570,6 +649,7 @@ function tariffEditor(ctx, live, reload) {
   }
   const save=node("button","Сохранить тариф","mon-button");
   save.type="submit";form.className="mon-controls";form.append(save);
+  trackFields(form);
   async function refresh() {
     const rows=await ctx.api("/tariffs");
     if(live()) history.replaceChildren(...rows.map(r=>node("li",
@@ -579,31 +659,89 @@ function tariffEditor(ctx, live, reload) {
   box.addEventListener("toggle",()=>{if(box.open) refresh().catch(e=>problem(feedback,e));});
   form.addEventListener("submit",async e=>{
     e.preventDefault();save.disabled=true;
+    for (const input of Object.values(fields)) input.disabled=true;
     try {
       const payload=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value.trim()]));
       if(!payload.cached_input_usd_per_1k)delete payload.cached_input_usd_per_1k;
       await ctx.api("/tariffs",payload);
+      trackFields(form);
       if(live()){feedback.textContent="Тариф сохранён.";await Promise.all([refresh(),reload()]);}
     } catch(error){if(live())problem(feedback,error);}
-    finally{save.disabled=false;}
+    finally{
+      save.disabled=false;
+      for (const input of Object.values(fields)) input.disabled=false;
+    }
   });
   box.append(form,feedback,history);return box;
 }
+function usageCharts(data, rows) {
+  const charts = group("usage-charts");
+  function chart(key, title, total, series, note) {
+    const panel = node("section", undefined, "usage-chart");
+    panel.dataset.chart = key;
+    panel.setAttribute("aria-label", title);
+    panel.append(node("h3", title), node("strong", total));
+    const list = node("ul");
+    const max = series.reduce((max, row) => Math.max(max, row.value), 0);
+    for (const {label, value, text} of series) {
+      const row = node("li"), track = node("div", undefined, "usage-track");
+      const fill = node("span");
+      fill.style.width = (max ? 100 * value / max : 0) + "%";
+      track.setAttribute("aria-hidden", "true");
+      track.append(fill);
+      row.append(node("span", label), node("b", text), track);
+      list.append(row);
+    }
+    if (series.length) panel.append(list);
+    panel.append(message(note));
+    charts.append(panel);
+  }
+  const total = data.total;
+  const tokens = row => row.input_tokens + row.output_tokens;
+  const tokenText = row => {
+    if (!row.calls) return "—";
+    const unknown = row.unknown_input_calls || row.unknown_output_calls;
+    if (unknown && !tokens(row)) return "—";
+    return (unknown ? "≥ " : "") + tokens(row).toLocaleString("ru-RU");
+  };
+  const cost = row => {
+    if (!row.calls || (!row.cost_complete && !Number(row.known_cost_usd))) return "—";
+    return "$" + row.known_cost_usd;
+  };
+  chart("tokens", "Токены", tokenText(total),
+    rows.map(row => ({label:row.label, value:tokens(row), text:tokenText(row)})),
+    !total.calls ? "Появятся после первого вызова агента." :
+      total.unknown_input_calls || total.unknown_output_calls ? "Часть данных о токенах недоступна." : "Входные и выходные токены вместе.");
+  chart("cost", total.cost_complete ? "Стоимость" : "Известная стоимость", cost(total),
+    rows.map(row => ({label:row.label, value:Number(row.known_cost_usd), text:cost(row)})),
+    !total.calls ? "Для расчёта нужны вызовы и тарифы моделей." :
+      total.cost_complete ? "По тарифам на момент вызова." : "Для части вызовов нет тарифа или данных о токенах.");
+  const returns = Object.entries(data.returns ?? {});
+  const count = returns.reduce((sum, [,n]) => sum + n, 0);
+  chart("returns", "Возвраты на доработку", returns.length ? String(count) : "—",
+    returns.map(([phase, n]) => ({label:PHASE[phase] ?? phase, value:n, text:n})),
+    "По исходной фазе. Повторы той же фазы не учитываются.");
+  return charts;
+}
+
 function analytics(root,ctx,live) {
   const scope=select([["","Весь проект"]]);
+  if(ctx.taskId) scope.add(new Option(ctx.taskId,ctx.taskId,true,true));
   ctx.api("/projects/"+enc(ctx.projectId)+"/tasks").then(tasks=>{
     if (!live()) return;
-    for (const task of tasks) scope.add(new Option(task.id,task.id));
+    for (const task of tasks) if(task.id!==ctx.taskId) scope.add(new Option(task.id,task.id));
   }).catch(e=>{if(live()) problem(err,e);});
   const by=select(GROUPS), period=select([["day","День"],["week","Неделя с понедельника"],["month","Месяц"]]);
   const start=node("input"),end=node("input");start.type=end.type="date";
   const controls=group("mon-controls",field("Область",scope),field("Группировка",by),field("Период",period),field("С даты",start),field("До даты, исключая",end));
-  const err=status(),body=group("mon-results");root.append(node("h2","Расход токенов"),controls,err,body);
+  const err=status(),body=group("mon-results");
+  root.append(controls,err,body);
   let request=0;
   async function load() {
     const current=++request;
+    period.disabled = by.value !== "period";
     if (start.value && end.value && start.value>=end.value) {err.textContent="Конец интервала должен быть позже начала.";body.replaceChildren();return;}
-    const q=new URLSearchParams({project_id:ctx.projectId,group_by:by.value,period:period.value});
+    const q=new URLSearchParams({project_id:ctx.projectId,group_by:by.value,period:period.value,include_returns:"1"});
     if (scope.value) q.set("task_id",scope.value);
     if(start.value)q.set("start",start.value);if(end.value)q.set("end",end.value);
     try {
@@ -614,32 +752,23 @@ function analytics(root,ctx,live) {
       const table=node("table"),thead=node("thead"),tr=node("tr");
       for (const name of columns) tr.append(node("th",name));thead.append(tr);table.append(thead);
       const tbody=node("tbody");
-      function row(label,r,showBar=false) {
+      function row(label,r) {
         const el=node("tr"),tokens=(n,unknown)=>(n ?? 0).toLocaleString("ru-RU")+(unknown?" · частично":"");
-        const values=[label,r.calls,tokens(r.input_tokens,r.unknown_input_calls),tokens(r.output_tokens,r.unknown_output_calls),(r.known_cost_usd ?? "0")+(r.cost_complete===false?" · неполная стоимость":"")];
+        const price = !r.cost_complete && !Number(r.known_cost_usd) ? "—" : r.known_cost_usd;
+        const values=[label,r.calls,tokens(r.input_tokens,r.unknown_input_calls),tokens(r.output_tokens,r.unknown_output_calls),price+(r.cost_complete===false?" · неполная стоимость":"")];
         values.forEach((v,i)=>el.append(node(i?"td":"th",v)));
-        if (showBar && Number(data.total.known_cost_usd) > 0) {
-          const bar = node("span", undefined, "mon-cost-bar");
-          bar.setAttribute("aria-hidden", "true");
-          bar.style.width = (100 * Number(r.known_cost_usd) / Number(data.total.known_cost_usd)) + "%";
-          el.lastElementChild.append(bar);
-        }
         return el;
       }
-      for(const r of data.groups ?? []) {
+      const rows = (data.groups ?? []).map(r => {
         const label=by.value==="phase"?PHASE[r.key] ?? r.key:r.key;
         const fallback=by.value==="model"?"Модель неизвестна":by.value==="story"?"Общие фазы":"Не указано";
-        tbody.append(row([r.task_id,label ?? fallback].filter(Boolean).join(" · "),r,true));
-      }
+        return {...r, label:[r.task_id,label ?? fallback].filter(Boolean).join(" · ")};
+      });
+      body.append(usageCharts(data, rows));
+      for (const r of rows) tbody.append(row(r.label, r));
       table.append(tbody);const foot=node("tfoot");foot.append(row("Итого",data.total ?? {}));table.append(foot);
-      const total = data.total;
-      if (total?.calls) {
-        const cost = group("mon-total", node("span", total.cost_complete ? "Стоимость" : "Известная стоимость"),
-          node("strong", "$" + total.known_cost_usd));
-        body.append(cost);
-      }
-      body.append(group("mon-tablewrap",table));
-      if(!data.total?.calls)body.append(message("В этом срезе ещё нет завершённых вызовов."));
+      if (data.total?.calls) body.append(group("mon-tablewrap",table));
+      else body.append(message("В этом срезе ещё нет завершённых вызовов."));
     } catch(e){if(live() && current===request) {body.replaceChildren();problem(err,e,load);}}
   }
   root.append(tariffEditor(ctx,live,load));
@@ -660,7 +789,9 @@ function hierarchy(root,ctx,live,approvePlan=null) {
       err.textContent="Предложение агента доступно в локальной сессии. В демо можно добавить Epic и Story вручную.";
       return;
     }
-    if(busy)return; busy=true;
+    if(busy)return;
+    if(["propose","discard"].includes(action) && hasDraft(root) && !await confirmDiscard(document.body)) return;
+    busy=true;
     const elements=Array.from(body.querySelectorAll("button,input,textarea"));elements.forEach(e=>e.disabled=true);
     try{
       if (approvePlan && action === "accept") {
@@ -685,6 +816,16 @@ function hierarchy(root,ctx,live,approvePlan=null) {
   function display(result){
     version=result.revision;accepted=result.accepted??[]; draft=result.draft!=null;
     epics=structuredClone(result.draft??accepted); draw();
+    const snapshot = JSON.stringify(epics);
+    trackDraft(body, () => JSON.stringify(epics) !== snapshot);
+  }
+  async function removeNode(list, index, isEpic) {
+    const entry = list[index];
+    const title = isEpic ? "Удалить Epic вместе со всеми его Story?" : "Удалить Story?";
+    if (await confirmAction(document.body, title, entry.title || entry.id, "Удалить")) {
+      list.splice(index, 1);
+      draw();
+    }
   }
   function draw(){
     body.replaceChildren();
@@ -705,10 +846,10 @@ function hierarchy(root,ctx,live,approvePlan=null) {
         const inner=node("fieldset",undefined,"mon-story");inner.append(node("legend","Story "+(j+1)));
         const line=group("mon-controls");edit(line,story,"id","ID Story");edit(line,story,"title","Название Story");inner.append(line);
         edit(inner,story,"description","Постановка Story",true);
-        inner.append(button("Убрать Story",()=>{epic.stories.splice(j,1);draw();}));storyCards.append(inner);
+        inner.append(button("Убрать Story",()=>removeNode(epic.stories,j,false)));storyCards.append(inner);
       });
       box.append(group("mon-controls",button("Добавить Story",()=>{epic.stories.push({id:"",title:"",description:""});draw();}),
-        button("Убрать Epic",()=>{epics.splice(idx,1);draw();})));body.append(box);
+        button("Убрать Epic",()=>removeNode(epics,idx,true))));body.append(box);
     });
     const footer=group("mon-controls",button("Сохранить черновик",()=>mutate("save")));
     if(approvePlan){
@@ -723,7 +864,10 @@ function hierarchy(root,ctx,live,approvePlan=null) {
     body.append(footer);
     if(accepted.length)body.append(details("Принятая версия",accepted));
   }
-  async function load(){try{const result=await ctx.api(path);if(live())display(result);}catch(e){if(live())problem(err,e,load);}}
+  async function load(){
+    if(hasDraft(root) && !await confirmDiscard(document.body)) return;
+    try{const result=await ctx.api(path);if(live())display(result);}catch(e){if(live())problem(err,e,load);}
+  }
   load();
 }
 

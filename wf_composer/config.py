@@ -4,9 +4,42 @@ from math import isfinite
 
 
 PHASES = ("enrich", "architect", "plan", "test_first", "build", "verify", "review", "approve")
-DEPEND_ON_BUILD = {"verify", "review", "approve"}
+DEPEND_ON_BUILD = {"verify", "approve"}
 REVIEW_ROLES = ("security", "correctness", "test_completeness", "architecture_compliance")
+INPUT_KEYS = ["instruction", "task", "story", "feedback", "rules", "context_pack.md",
+              "architecture.md", "plan.md", "verify.json", "test_paths.md"]
 CHECKS = ("test", "lint", "mutation", "sast", "dast", "complexity", "coverage")
+
+
+THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+PI_TOOLS = ("read", "ls", "find", "grep", "edit", "write", "project_diff", "read_artifact", "run_check")
+
+
+def _model_options(value, path):
+    if not isinstance(value, dict):
+        raise ValueError(f"{path}: expected an object")
+    for key, setting in value.items():
+        field = f"{path}.{key}"
+        if key == "thinking":
+            _check(THINKING, setting, field)
+        elif key == "session":
+            _check(("fresh", "continue"), setting, field)
+        elif key == "disabled_tools":
+            _check(list(PI_TOOLS), setting, field)
+        elif key == "transport":
+            _check(("auto", "sse", "websocket"), setting, field)
+        elif key == "network_retries":
+            if type(setting) is not int or not 0 <= setting <= 3:
+                raise ValueError(f"{field}: expected 0–3")
+        elif key == "temperature":
+            if type(setting) not in (int,float) or not 0 <= setting <= 2:
+                raise ValueError(f"{field}: expected 0–2")
+        elif key in ("timeout", "idle_timeout", "iterations", "max_tokens"):
+            lo, hi = {"timeout":(1,86400), "idle_timeout":(1,86400), "iterations":(1,1000), "max_tokens":(16,10000000)}[key]
+            if type(setting) is not int or not lo <= setting <= hi:
+                raise ValueError(f"{field}: expected {lo}–{hi}")
+        else:
+            raise ValueError(f"{field}: unknown model parameter")
 
 
 def valid_reviewer_name(name):
@@ -37,6 +70,18 @@ def _check(rule, value, path):
                  and len(set(value)) == len(value))
     elif rule == "reviewer_name":
         valid = valid_reviewer_name(value)
+    elif rule in ("inputs","model_options"):
+        if not isinstance(value, dict):
+            raise ValueError(f"{path}: expected request settings")
+        for name, exclusions in value.items():
+            if name != "executor" and (not isinstance(name, str) or not name.startswith(("reviewer:", "gate:"))
+                                       or not valid_reviewer_name(name.split(":", 1)[1])):
+                raise ValueError(f"{path}: invalid recipient")
+            if rule == "inputs":
+                _check(INPUT_KEYS, exclusions, f"{path}.{name}")
+            else:
+                _model_options(exclusions, f"{path}.{name}")
+        return deepcopy(value)
     elif rule == "models":
         if not isinstance(value, dict):
             raise ValueError(f"{path}: expected role-to-model object")
@@ -138,6 +183,8 @@ def normalise_config(config):
         phase = _check({
             "enabled": ("bool", False), "model": ("model", None),
             "settings": (settings, {}), "gate": (_GATE, {}),
+            **({"model_options": ("model_options", {})} if "model_options" in value else {}),
+            **({"input_exclusions": ("inputs", {})} if "input_exclusions" in value else {}),
         }, value, path)
         if key == "plan" and "decomposition_mode" in phase["settings"]:
             phase["settings"]["auto_slice"] = phase["settings"]["decomposition_mode"] == "auto"
@@ -162,14 +209,17 @@ def factory_preset(name):
     names = {
         "fast": "fast", "fast track": "fast", "standard": "standard",
         "standard sdd": "standard", "deep": "deep", "deep engineering": "deep",
+        "review": "review",
     }
     canonical = names.get(name.strip().casefold()) if isinstance(name, str) else None
     if canonical is None:
         raise ValueError("Unknown factory preset")
-    active = {"enrich", "plan", "build", "verify", "review"}
+    active = {"review"} if canonical == "review" else {"enrich", "plan", "build", "verify", "review"}
     deep = canonical == "deep"
     phases = {key: {"enabled": deep or key in active} for key in PHASES}
-    if canonical != "fast":
+    if canonical == "review":
+        phases["review"]["settings"] = {"clean_runs_required": 1}
+    elif canonical != "fast":
         phases["enrich"]["settings"] = {"depth": "edge_cases" if deep else "medium", "code_research": True}
         phases["plan"]["settings"] = {"engine": "bmad"}
         phases["verify"]["settings"] = {"post_code": not deep}
@@ -184,7 +234,7 @@ def factory_preset(name):
 
 
 def factory_presets():
-    return {name: factory_preset(name) for name in ("fast", "standard", "deep")}
+    return {name: factory_preset(name) for name in ("fast", "standard", "deep", "review")}
 
 
 def effective_phases(config):

@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from wf_composer.codex import _parse, _windows_sandbox_options, run_codex
+from wf_composer.codex import _parse, _session_context, _windows_sandbox_options, run_codex
 
 
 def stream(*events):
@@ -13,6 +13,51 @@ def stream(*events):
 
 
 class TestCodexExecution(unittest.TestCase):
+    @patch("wf_composer.codex._windows_sandbox_options",return_value=[])
+    @patch("wf_composer.codex.subprocess.Popen")
+    def test_explicit_cli_default_and_reasoning(self, popen, probe):
+        process = popen.return_value
+        process.returncode = 0
+        process.communicate.return_value = (b'{"type":"turn.completed"}', b'')
+        run_codex(workspace=".",prompt="Task",model="cli/default",cli_path="test-codex",
+                  parameters={"thinking":"high","timeout":8})
+        argv = popen.call_args.args[0]
+        self.assertNotIn("--model",argv)
+        self.assertEqual(argv[-3:],["-c",'model_reasoning_effort="high"',"-"])
+        process.communicate.assert_called_once_with(b"Task",timeout=8)
+
+    def test_only_matching_exec_journal_instructions(self):
+        session = str(uuid4())
+        with tempfile.TemporaryDirectory() as root, patch("wf_composer.codex.os.environ",{"CODEX_HOME":root}):
+            workspace = Path(root).resolve()
+            folder = workspace/"sessions"/"2026"/"01"/"25"
+            folder.mkdir(parents=True)
+            journal = folder/f"rollout-test-{session}.jsonl"
+            def message(role,text):
+                return dict(type="response_item",payload=dict(type="message",role=role,content=[dict(type="input_text",text=text)]))
+            meta = dict(id=session,cwd=str(workspace),source="exec",base_instructions=dict(text="Base"))
+            journal.write_text(stream(dict(type="session_meta",payload=meta),
+                dict(type="turn_context",payload=dict(model="test",effort="low")),
+                message("developer","Rules"),message("assistant","Private"),
+                message("user","Task")),encoding="utf-8")
+            self.assertIsNone(_session_context(workspace,session,"Other"))
+            self.assertIsNone(_session_context(folder,session,"Task"))
+            self.assertEqual(_session_context(workspace,session,"Task"),
+                dict(blocks=[dict(role="system",text="Base"),dict(role="developer",text="Rules")],
+                     model="test",effort="low"))
+            def usage(n):
+                return dict(type="event_msg",payload=dict(type="token_count",info=dict(
+                    model_context_window=200000,last_token_usage=dict(input_tokens=n,cached_input_tokens=20,
+                    output_tokens=5,other="private"), total_token_usage=dict(input_tokens=900))))
+            with journal.open("a",encoding="utf-8") as log:
+                log.write("\n"+stream(usage(100),usage(300)))
+            info = _session_context(workspace,session,"Task")
+            self.assertEqual(info["context_window"],200000)
+            self.assertEqual(info["usage"],dict(input_tokens=300,cached_input_tokens=20,output_tokens=5))
+            with journal.open("a",encoding="utf-8") as log:
+                log.write("\n"+stream(message("user","Next")))
+            self.assertNotIn("usage",_session_context(workspace,session,"Next"))
+
     def test_resume_usage_is_a_difference_not_session_total(self):
         session = str(uuid4())
         events = stream({"type": "thread.started", "thread_id": session},

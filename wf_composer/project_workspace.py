@@ -7,11 +7,22 @@ from contextlib import closing
 PROGRESS = {"backlog": 0, "enrich": 0, "architect": 0, "plan": 0,
             "test_first": 20, "build": 40, "verify": 60, "review": 80, "done": 100}
 
-LATEST = """WITH ranked AS (
-    SELECT run_id, task_id, ROW_NUMBER() OVER (
-        PARTITION BY task_id ORDER BY created_at DESC, rowid DESC) AS rank
+# The latest run supplies the task status. A project review has no Story transitions,
+# so keep the previous run's progress unless Test-First was explicitly enabled.
+LATEST = """WITH task_runs AS (
+    SELECT run_id,task_id,created_at,rowid AS seq,
+           json_extract(config_json,'$.phases.review.enabled') = 1
+           AND json_extract(config_json,'$.phases.build.enabled') = 0 AS project_review,
+           json_extract(config_json,'$.phases.test_first.enabled') AS writes_tests
     FROM runs WHERE project_id=?
-), latest AS (SELECT run_id, task_id FROM ranked WHERE rank=1)
+), ranked AS (
+    SELECT run_id,task_id,project_review,
+        ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY created_at DESC,seq DESC) AS rank,
+        FIRST_VALUE(run_id) OVER (PARTITION BY task_id ORDER BY
+            CASE WHEN project_review AND NOT writes_tests THEN 1 ELSE 0 END,
+            created_at DESC,seq DESC) AS progress_id
+    FROM task_runs
+), latest AS (SELECT * FROM ranked WHERE rank=1)
 """
 
 
@@ -21,9 +32,12 @@ def project_workspace(store, project_id):
         db.execute("BEGIN")
         rows = db.execute(LATEST + """
             SELECT t.id,t.prompt,t.number,r.run_id,r.phase,r.status,r.story_id,r.revision,
+                   l.project_review,l.progress_id,p.status AS progress_status,
+                   CASE WHEN l.progress_id!=l.run_id THEN json_extract(p.state_json,'$.stories') END AS previous,
                    COALESCE(d.draft_json,h.hierarchy_json,'[]') AS tree,
                    json_extract(r.state_json,'$.stories') AS stories
             FROM tasks t LEFT JOIN latest l ON l.task_id=t.id LEFT JOIN runs r ON r.run_id=l.run_id
+            LEFT JOIN runs p ON p.run_id=l.progress_id
             LEFT JOIN engine_hierarchy h ON h.task_id=t.id
             LEFT JOIN engine_hierarchy_drafts d ON d.task_id=t.id
             WHERE t.project_id=? ORDER BY t.number""", (project_id, project_id)).fetchall()
@@ -33,16 +47,22 @@ def project_workspace(store, project_id):
                        WHEN 'decision' THEN json_extract(e.payload,'$.action')
                        WHEN 'waiting' THEN CASE json_extract(e.payload,'$.kind') WHEN 'offer_review'
                            THEN json_extract(e.payload,'$.details.stories') END END AS detail
-            FROM latest l JOIN events e ON e.run_id=l.run_id
+            FROM latest l JOIN events e ON e.run_id=l.progress_id
             WHERE e.kind IN ('started','transition','phase_started','phase_completed',
                              'review_deferred','waiting','decision')
             ORDER BY e.run_id,e.id""", (project_id,))
         history = defaultdict(dict)
         last_phase = {}
+        build_runs = set()
         deferred = {}
         for run, story, phase, kind, detail in events:
             if kind == "started":
-                last_phase[run] = next((p for p in reversed(json.loads(detail or "[]"))
+                enabled = json.loads(detail or "[]")
+                if "build" in enabled:
+                    build_runs.add(run)
+                elif "review" in enabled:
+                    enabled.remove("review")  # A project-wide review never advances a Story.
+                last_phase[run] = next((p for p in reversed(enabled)
                                         if p in ("test_first", "build", "verify", "review")), None)
             if story and phase in PROGRESS:
                 if kind in ("phase_started", "transition", "review_deferred"):
@@ -61,11 +81,25 @@ def project_workspace(store, project_id):
         assigned = set(stories)
         run_stories = {story["id"] for story in json.loads(item.pop("stories") or "[]")}
         stories.extend(run_stories - assigned)
-        phases = {key: value for key, value in history[item["run_id"]].items() if key in run_stories}
+        run = item.pop("progress_id")
+        status = item.pop("progress_status")
+        previous = item.pop("previous")
+        if previous is not None:
+            run_stories.intersection_update(story["id"] for story in json.loads(previous))
+        phases = {key: value for key, value in history[run].items() if key in run_stories}
         if item["story_id"] in run_stories and item["phase"] in PROGRESS:
             phases[item["story_id"]] = item["phase"]
-        if item["status"] == "done":
+        if status == "done" and run in build_runs:
             phases = dict.fromkeys(run_stories, "done")
+        elif run not in build_runs or all(phases.get(s) == "done" for s in run_stories):
+            # Individual stories may finish while another is being implemented.
+            # A combined result still awaiting approval or delivery is provisional.
+            for sid in run_stories:
+                if phases.get(sid) == "done" or (run not in build_runs and sid not in phases):
+                    phases[sid] = last_phase.get(run) or "backlog"
+        item["project_review"] = bool(item["project_review"])
+        item["planning_only"] = bool(run and run not in build_runs and not last_phase.get(run)
+                                     and not item["project_review"])
         item.update(epic_count=len(epics), story_count=len(stories),
                     progress_sum=sum(PROGRESS.get(phases.get(s), 0) for s in stories),
                     story_phases=phases)

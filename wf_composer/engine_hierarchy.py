@@ -3,6 +3,7 @@ import json
 from contextlib import closing
 
 from .codex import run_codex
+from .story_order import metadata, ordered
 from .engine_storage import tx
 from .phase_content import parse_hierarchy, proposal_prompt
 
@@ -39,8 +40,10 @@ def validate_hierarchy(value, *, draft=False):
         stories = item.get("stories")
         if not isinstance(stories, list):
             raise ValueError("stories must be a list")
-        epic["stories"] = [node(story) for story in stories]
+        epic["stories"] = [dict(node(story), **metadata(story)) for story in stories]
         epics.append(epic)
+    if not draft:
+        ordered(epics)
     return epics
 
 

@@ -20,7 +20,7 @@ def test_rework_starts_with_fresh_browser_storage_and_keeps_history(tmp_path, mo
             if prompt.startswith("Browser action result: "):
                 result = json.loads(prompt.split("\n", 1)[0].removeprefix("Browser action result: "))
                 titles.append(result["result"]["title"])
-                response = "Verified the page title."
+                response = json.dumps({"status": "already_satisfied", "evidence": "Page title: " + titles[-1]})
             else:
                 response = json.dumps({"browser_use": {"target": "app", "op": "navigate", "url": origin}})
             return {"status": "ok", "text": response, "session_id": "build-session"}

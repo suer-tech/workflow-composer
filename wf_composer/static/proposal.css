@@ -1,0 +1,69 @@
+.proposal {container-type:inline-size;overflow-wrap:anywhere;line-height:1.55}
+.proposal .proposal-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.proposal h3 {font-size:16px;margin-right:auto}
+.proposal small,.proposal-actions span {font:11px/1.5 var(--font-mono);color:var(--muted-foreground)}
+.proposal .proposal-actions {padding-top:12px;border-top:1px solid var(--border)}
+.proposal-actions span {margin-right:auto}
+.proposal-tree {display:grid;gap:10px;min-width:0}
+.proposal input[type=search] {flex:1;min-width:160px}
+.proposal [aria-pressed=true],.proposal code,.proposal .proposal-stop {color:var(--primary)}
+.proposal code {font:600 12px var(--font-mono)}
+.proposal [aria-pressed=true],.proposal-epic {background:color-mix(in srgb,var(--primary) 5%,var(--card));border-color:var(--primary)}
+.proposal-epic,.proposal-tree>.proposal-story {border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.proposal-epic {border-left:3px solid var(--primary)}
+.proposal-story {background:var(--card);border-top:1px solid var(--border);padding-left:12px}
+.proposal article>.proposal-row {padding:0 12px;flex-wrap:nowrap}
+.proposal button:is(.proposal-toggle,.proposal-add,.proposal-edit) {border:0;background:transparent;cursor:pointer;color:inherit;min-height:38px}
+.proposal .proposal-toggle {display:flex;align-items:baseline;flex:1;min-width:0;gap:12px;text-align:left;padding:11px 0;font:500 14px/1.45 var(--font-sans,sans-serif)}
+.proposal-toggle span {flex:1;min-width:0;overflow-wrap:anywhere}
+.proposal-toggle:before {content:"›";color:var(--muted-foreground);font:16px var(--font-mono)}
+.proposal-toggle[aria-expanded=true]:before {transform:rotate(90deg)}
+.proposal-epic>.proposal-row .proposal-toggle {font-weight:650}
+.proposal button.proposal-add {margin-left:26px;font:12px var(--font-mono);color:var(--primary)}
+.proposal button.proposal-edit {font-size:18px;color:var(--muted-foreground)}
+.proposal article>.proposal-row:hover {background:var(--surface-raised)}
+.proposal-copy {padding:0 36px 14px;max-width:96ch;font-size:14px;line-height:1.7;white-space:pre-wrap}
+.proposal-copy p {margin:6px 0}
+.proposal-editor {padding:10px 24px;display:grid;grid-template-columns:110px 1fr;gap:12px}
+.proposal-editor label {display:grid;gap:6px;font-size:13px}
+.proposal-editor label:nth-child(n+3),.proposal-editor .proposal-row {grid-column:1/-1}
+.proposal-editor input:not([type=checkbox]),.proposal-editor textarea {width:100%;min-width:0}
+.proposal-editor textarea {min-height:230px;line-height:1.55;resize:vertical}
+.proposal-editor label:has([type=checkbox]) {display:flex;align-items:center}
+.proposal-editor input[type=checkbox] {width:auto;accent-color:var(--primary)}
+.proposal-warn {color:var(--danger)}
+.proposal-warn:empty {display:none}
+@container(max-width:540px){
+ .proposal .proposal-toggle{flex-wrap:wrap;gap:6px}
+ .proposal-toggle span{flex-basis:68%}
+ .proposal .proposal-copy{padding:0 12px 12px}
+ .proposal .proposal-editor{grid-template-columns:minmax(0,1fr);padding:10px}
+ .proposal .proposal-actions button{width:100%}
+}
+
+.proposal-checks summary {cursor:pointer;font:600 12px/1.6 var(--font-mono);padding:8px 0}
+.proposal-checks>div {display:grid;grid-template-columns:minmax(110px,35%) 1fr;gap:4px 12px;padding:8px 0;border-top:1px solid var(--border)}
+.proposal-checks p {grid-column:1/-1;font-size:12px}
+
+.mon-decisions .mon-panel.proposal {border:1px solid var(--border);padding:clamp(12px,1.5vw,24px);gap:14px}
+.proposal-columns {display:grid;grid-template-columns:minmax(200px,23%) minmax(0,1fr);align-items:start;gap:22px}
+.proposal-nav {display:grid;align-content:start;gap:8px;position:sticky;top:150px;min-width:0}
+.proposal-nav .proposal-link {text-align:left;background:transparent;color:var(--foreground);font:500 13px/1.55 var(--font-sans,sans-serif);border:0;border-left:2px solid var(--border);padding:7px 10px;overflow-wrap:anywhere;cursor:pointer}
+.proposal-nav .proposal-link:hover {border-color:var(--primary);background:var(--surface-raised)}
+.proposal-columns summary {cursor:pointer;color:var(--muted-foreground);font-size:12px}
+.proposal .proposal-row h3 {font-size:17px}
+.proposal .proposal-tree article {scroll-margin-top:145px}
+.proposal-copy {max-width:108ch}
+.proposal .proposal-story .proposal-toggle {font-size:14px;font-weight:400}
+.proposal article>.proposal-row>.proposal-edit {font-family:Arial,sans-serif}
+@container(max-width:850px) {
+  .proposal-columns {grid-template-columns:minmax(0,1fr)}
+  .proposal-nav {display:none}
+}
+
+.proposal-files {padding:8px 0}
+.proposal-files div {font:12px/1.7 var(--font-mono);padding-inline-start:14px}
+.proposal-copy .proposal-label {display:block;margin-top:16px;letter-spacing:.08em}
+.proposal-deps {grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px}
+.proposal-deps button {font:12px var(--font-mono)}
+.proposal-deps button[aria-pressed=true] {border-color:var(--primary);color:var(--primary)}

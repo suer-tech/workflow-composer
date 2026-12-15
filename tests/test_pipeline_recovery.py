@@ -164,3 +164,23 @@ def test_fault_while_recording_completed_write_keeps_uncertain_marker(run):
     assert engine.state(rid)["decision"]["actions"] == ["stop"]
     with closing(engine.store.connect()) as db:
         assert db.execute("SELECT status FROM calls").fetchone()[0] == "interrupted"
+
+
+def test_operator_evidence_is_only_shown_to_build_gate_on_matching_tree(run):
+    from types import SimpleNamespace
+    engine, _, _ = run
+    config = factory_preset("fast")
+    config["phases"]["build"]["gate"].update(mode="agent", reviewers=["judge"])
+    ctx = SimpleNamespace(phase="build", config=config, read=lambda _: "summary",
+                          state={"snapshot":{"tree":"original"}},
+                          item={"review_evidence":{"tree":"original","observations":"report"}})
+    seen = []
+    def review(ctx, result, reviewer):
+        seen.append(result)
+        return {"verdict":"reject", "feedback":"needs work"}
+    engine._review_output = review
+    assert engine._gate(ctx,{}) == "needs work"
+    assert seen[-1]["operator_observations_before_verify"]["observations"] == "report"
+    ctx.state["snapshot"]["tree"] = "changed"
+    assert engine._gate(ctx,{}) == "needs work"
+    assert "operator_observations_before_verify" not in seen[-1]

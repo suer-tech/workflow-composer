@@ -69,7 +69,8 @@ def test_mixed_columns_follow_rework_without_resetting_editor(workspace):
     expect(backlog.locator(".workspace-story-card").nth(1)).to_contain_text("Прежняя Story")
     expect(backlog.locator("header span")).to_have_text("2")
     expect(backlog.locator(".workspace-card-status")).to_have_count(0)
-    expect(backlog.get_by_text("Выполнение", exact=True)).to_have_count(2)
+    expect(backlog.get_by_text("Выполнение", exact=True)).to_have_count(0)
+    expect(backlog.get_by_role("progressbar")).to_have_count(2)
     expect(backlog.get_by_text("Epic · E2", exact=True)).to_have_count(0)
     epic_style = backlog.locator(".workspace-epic-card").evaluate(
         "(card) => [getComputedStyle(card).minHeight, getComputedStyle(card).borderLeftWidth]"
@@ -81,6 +82,7 @@ def test_mixed_columns_follow_rework_without_resetting_editor(workspace):
     expect(review.get_by_role("progressbar", name="Прогресс E1")).to_have_attribute("value", "80")
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.get_by_role("button", name="Бэклог 2", exact=True).click()
 
     snapshot = backlog.get_by_role("button", name="Прежняя Story")
     snapshot.focus()
@@ -92,6 +94,7 @@ def test_mixed_columns_follow_rework_without_resetting_editor(workspace):
     page.keyboard.press("Escape")
     expect(snapshot).to_be_focused()
 
+    page.get_by_role("button", name="Review 1", exact=True).click()
     review.get_by_role("button", name="Epic E1 · Доступ").click()
     dialog.get_by_role("button", name="Редактировать E1", exact=True).click()
     dialog.get_by_role("button", name="+ Story", exact=True).click()
@@ -100,7 +103,13 @@ def test_mixed_columns_follow_rework_without_resetting_editor(workspace):
     dialog.get_by_role("button", name="Сохранить черновик").click()
     expect(dialog.get_by_role("alert")).to_contain_text("ID уже есть")
     page.keyboard.press("Escape")
+    confirm = page.get_by_role("dialog", name="Закрыть без сохранения?", exact=True)
+    confirm.get_by_role("button", name="Продолжить редактирование").click()
+    expect(dialog.get_by_label("Название", exact=True)).to_have_value("Попытка занять ID из запуска")
+    dialog.get_by_role("button", name="Закрыть детали").click()
+    confirm.get_by_role("button", name="Закрыть без сохранения").click()
 
+    page.get_by_role("button", name="Verify 1", exact=True).click()
     verify.get_by_role("button", name="Выход").click()
     dialog.get_by_role("button", name="Редактировать S2", exact=True).click()
     dialog.get_by_label("ID", exact=True).fill(history_story["id"])
@@ -123,7 +132,9 @@ def test_mixed_columns_follow_rework_without_resetting_editor(workspace):
     dialog.get_by_role("button", name="Сохранить черновик").click()
     expect(dialog).to_have_count(0)
     expect(build.get_by_role("button", name="Выход")).to_be_focused()
+    page.get_by_role("button", name="Бэклог 2", exact=True).click()
     expect(snapshot).to_be_visible()
+    page.get_by_role("button", name="Build 1", exact=True).click()
     page.reload()
     build.get_by_role("button", name="Выход").click()
     dialog.get_by_role("button", name="Редактировать S2", exact=True).click()
@@ -207,6 +218,45 @@ def test_task_epic_story_draft_crud_and_delete_confirmation(workspace):
     assert saved["draft"] == accepted and saved["accepted"] == accepted
 
 
+def test_kanban_description_layout_preserves_source_and_manual_edits(workspace):
+    server, _, task, page, url = workspace
+    hierarchy = server.app.engine.hierarchy
+    text = ("Зависимости: S01. Файлы: src/app.v2.py, tests/check.py. "
+            "Проверить версию 3.14, поля и `foo. Bar`; записать итог.  Проверка T01: сверить AC-03.\n"
+            "R01: сохранить <button>как текст</button>.")
+    hierarchy.save(task["id"], [
+        {"id": "E1", "title": "Проверки", "description": "Собрать отчёт. Отправить итог.",
+         "stories": [{"id": "S2", "title": "Результат", "description": text}]},
+    ])
+    page.goto(url)
+    page.get_by_role("button", name="Epic E1 · Проверки").click()
+    dialog = page.locator("dialog.workspace-details")
+    expect(dialog.locator(".workspace-detail-group > .workspace-prose p")).to_have_count(2)
+    dialog.get_by_role("button", name="Развернуть описания").click()
+    files = dialog.locator(".workspace-files")
+    expect(files.locator("div").first).not_to_be_visible()
+    files.locator("summary").click()
+    expect(files.locator("div").first).to_have_text("src/app.v2.py")
+    expect(dialog.locator(".workspace-prose-label")).to_have_text(["Как проверить", "Открытые решения"])
+    expect(dialog.locator(".workspace-prose button")).to_have_count(0)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert dialog.locator(".workspace-details-body").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    dialog.get_by_role("button", name="Редактировать S2").click()
+    field = dialog.get_by_label("Описание", exact=True)
+    assert "src/app.v2.py,\ntests/check.py.\n\nПроверить версию 3.14, поля и `foo. Bar`;\n" in field.input_value()
+    dialog.get_by_role("button", name="Исходный вид").click()
+    expect(field).to_have_value(text)
+    dialog.get_by_role("button", name="По абзацам").click()
+    field.fill(field.input_value().replace("записать", "отметить"))
+    field.press("Control+End")
+    field.press("Enter")
+    field.press_sequentially("New line")
+    dialog.get_by_role("button", name="Сохранить черновик").click()
+    expect(dialog).to_have_count(0)
+    saved = hierarchy.get(task["id"])["draft"][0]["stories"][0]
+    assert saved["description"] == text.replace("записать", "отметить") + "\nNew line"
+
+
 def test_stale_story_editor_preserves_other_tabs_save(workspace):
     server, _, task, page, url = workspace
     server.app.engine.hierarchy.save(task["id"], [
@@ -230,6 +280,7 @@ def test_stale_story_editor_preserves_other_tabs_save(workspace):
     expect(first_editor.get_by_role("alert")).to_contain_text("Иерархия изменилась")
     expect(first_editor.get_by_label("Название", exact=True)).to_have_value("Первая правка")
     page.keyboard.press("Escape")
+    page.get_by_role("button", name="Закрыть без сохранения").click()
     expect(page.get_by_role("button", name="Story S · Вторая правка")).to_be_focused()
     hierarchy = server.app.engine.hierarchy.get(task["id"])
     assert hierarchy["draft"][0]["stories"][0]["title"] == "Вторая правка"

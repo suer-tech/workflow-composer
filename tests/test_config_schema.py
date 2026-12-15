@@ -8,6 +8,20 @@ from wf_composer.config import PHASES, effective_phases, factory_preset, factory
 
 
 class ConfigSchemaTest(unittest.TestCase):
+    def test_per_recipient_model_parameters(self):
+        config = factory_preset("standard")
+        phase = config["phases"]["review"]
+        phase["model_options"] = {
+            "reviewer:security":{"thinking":"xhigh","session":"fresh","disabled_tools":["ls","project_diff"]},
+            "gate:security":{"thinking":"medium","temperature":0,"max_tokens":800,"timeout":20,"iterations":8}}
+        self.assertEqual(normalise_config(config), config)
+        for setting in ({"thinking":"unknown"},{"temperature":math.nan},{"temperature":True},
+                        {"timeout":0},{"iterations":1.5},{"session":"all"},{"max_tokens":-1},
+                        {"disabled_tools":["shell"]},{"disabled_tools":["edit","edit"]},{"unknown":True}):
+            with self.subTest(setting=setting), self.assertRaises(ValueError):
+                phase["model_options"] = {"executor":setting}
+                normalise_config(config)
+
     def test_browser_demo_presets_match_local_graphs(self):
         snapshot = files("wf_composer").joinpath("static", "demo-presets.json")
         self.assertEqual(json.loads(snapshot.read_text(encoding="utf-8")), factory_presets())
@@ -31,19 +45,22 @@ class ConfigSchemaTest(unittest.TestCase):
 
     def test_factory_routes(self):
         presets = factory_presets()
-        self.assertEqual(list(presets), ["fast", "standard", "deep"])
+        self.assertEqual(list(presets), ["fast", "standard", "deep", "review"])
         for name, config in presets.items():
             phases = config["phases"]
             self.assertEqual(tuple(phases), PHASES)
             self.assertEqual(normalise_config(json.loads(json.dumps(config))), config)
             self.assertEqual(phases["enrich"]["settings"]["respondent"], "human")
-            self.assertEqual(phases["review"]["settings"]["clean_runs_required"], 2)
+            self.assertEqual(phases["review"]["settings"]["clean_runs_required"], 1 if name == "review" else 2)
             self.assertEqual(phases["review"]["settings"]["trigger"], "immediate")
             self.assertTrue(config["completion"]["report"])
-            if name != "deep":
+            if name == "review":
+                self.assertEqual(effective_phases(config), ["review"])
+                self.assertFalse(config["completion"]["auto_commit"])
+            elif name != "deep":
                 self.assertEqual(effective_phases(config), ["enrich", "plan", "build", "verify", "review"])
                 self.assertEqual(phases["verify"]["settings"]["checks"], ["test", "lint"])
-        fast, standard, deep = [presets[name]["phases"] for name in presets]
+        fast, standard, deep = [presets[name]["phases"] for name in ("fast", "standard", "deep")]
         self.assertEqual(fast["enrich"]["settings"]["depth"], "short")
         self.assertEqual(fast["plan"]["settings"]["engine"], "plan.md")
         self.assertEqual(standard["enrich"]["settings"]["depth"], "medium")
@@ -62,14 +79,14 @@ class ConfigSchemaTest(unittest.TestCase):
         self.assertTrue(deep["review"]["settings"]["adversarial"])
         self.assertEqual(deep["approve"]["settings"], {"condition": "any_trigger", "triggers": ["ddd_core"]})
 
-    def test_switching_build_preserves_hidden_review_and_approve(self):
+    def test_switching_build_keeps_review_available_and_preserves_settings(self):
         config = factory_preset("Deep Engineering")
         gate = config["phases"]["review"]["gate"]
         gate.update(mode="hybrid", reviewers=["judge", "auditor"], model="default",
                     reviewer_models={"auditor": "strong-model"}, max_retries=0)
         config["phases"]["build"]["enabled"] = False
         edited = normalise_config(config)
-        self.assertEqual(effective_phases(edited), ["enrich", "architect", "plan", "test_first"])
+        self.assertEqual(effective_phases(edited), ["enrich", "architect", "plan", "test_first", "review"])
         edited["phases"]["build"]["enabled"] = True
         self.assertEqual(effective_phases(edited), list(PHASES))
         self.assertEqual(edited["phases"]["review"]["gate"], gate)

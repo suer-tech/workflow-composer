@@ -1,4 +1,5 @@
-import {icon} from "./shell.js";
+import {icon, confirmAction, confirmDiscard, trackDraft} from "./shell.js";
+import {descriptionEditor, descriptionView} from "./workspace-description.js";
 
 /** A dialog edits one snapshot of the draft, independently of board polling. */
 export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el, btn, field, save, openApproval, restoreFocus}) {
@@ -14,7 +15,7 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
   const header = el("header"), body = el("div", undefined, "workspace-details-body");
   const footer = el("footer"), error = el("p", undefined, "workspace-details-error");
   error.setAttribute("role", "alert");
-  const close = btn("", () => panel.close(), "icon-button");
+  const close = btn("", requestClose, "icon-button");
   close.append(icon("x"));
   close.setAttribute("aria-label", "Закрыть детали");
   const caption = el("small"), titles = el("div", undefined, "workspace-dialog-title");
@@ -27,16 +28,25 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
     restoreFocus(focusId);
   }, {once: true});
   let saving = false;
-  panel.oncancel = event => { if (saving) event.preventDefault(); };
+  panel.oncancel = event => {
+    if (event.target !== panel) return;
+    event.preventDefault();
+    requestClose();
+  };
 
-  async function persist(tree, removedNode) {
+  async function requestClose() {
+    if (saving) return;
+    if (!pendingChanges?.() || await confirmDiscard(panel)) panel.close();
+  }
+
+  async function persist(tree, removedNode, savedId) {
     if (saving) return;
     saving = true;
     body.inert = footer.inert = close.disabled = true;
     error.textContent = "";
     try {
       await save(tree, hierarchy.revision);
-      if (originNode) focusId = originNode === removedNode ? undefined : originNode.id;
+      if (originNode) focusId = originNode === removedNode ? undefined : (savedId ?? originNode.id);
       panel.close();
     } catch (reason) {
       error.textContent = reason.status === 409
@@ -47,23 +57,15 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
     }
   }
 
-  function confirmRemoval(node, epicIndex, storyIndex) {
+  async function confirmRemoval(node, epicIndex, storyIndex) {
     const isEpic = storyIndex === undefined;
-    const confirm = el("dialog", undefined, "workspace-confirm");
     const question = isEpic ? "Удалить Epic вместе со всеми его Story?" : "Удалить Story?";
-    confirm.setAttribute("aria-label", question);
-    const actions = el("footer");
-    actions.append(btn("Отмена", () => confirm.close()), btn("Удалить", () => {
-      confirm.close();
-      const tree = structuredClone(epics);
-      if (isEpic) tree.splice(epicIndex, 1);
-      else tree[epicIndex].stories.splice(storyIndex, 1);
-      return persist(tree, node);
-    }, "workspace-danger"));
-    confirm.append(el("h3", question), el("p", node.title || node.id), actions);
-    panel.append(confirm);
-    confirm.addEventListener("close", () => confirm.remove(), {once: true});
-    confirm.showModal();
+    const description = (node.title || node.id) + (pendingChanges?.() ? "\nНесохранённые изменения будут потеряны." : "");
+    if (!await confirmAction(panel, question, description, "Удалить")) return;
+    const tree = structuredClone(epics);
+    if (isEpic) tree.splice(epicIndex, 1);
+    else tree[epicIndex].stories.splice(storyIndex, 1);
+    return persist(tree, node);
   }
 
   function usedIds() {
@@ -94,20 +96,13 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
     return button;
   }
 
-  function deleteButton(node, ei, si) {
-    const button = btn("", () => confirmRemoval(node, ei, si), "icon-button workspace-danger");
-    button.append(icon("trash-2"));
-    button.title = "Удалить " + node.id;
-    button.setAttribute("aria-label", button.title);
-    return button;
-  }
   function nodeMeta(node, isEpic = false) {
-    const group = groups.find(entry => entry.id === node.id);
-    const story = groups.flatMap(entry => entry.stories).find(entry => entry.id === node.id);
     const meta = el("div", undefined, "workspace-node-meta");
-    meta.append(el("span", node.id, "workspace-node-id"));
-    if (isEpic) meta.append(el("span", node.stories.length + " стори"));
-    const value = isEpic ? group?.progress : story?.stage?.[2];
+    if (node !== originNode) meta.append(el("span", node.id, "workspace-node-id"));
+    if (!isEpic) meta.append(el("span", originEpic.id, "workspace-node-id"));
+    if (isEpic) meta.append(el("span", node.stories.length + " Story"));
+    const value = isEpic ? groups.find(entry => entry.id === node.id)?.progress
+      : groups[target.epicIndex]?.stories[target.storyIndex]?.stage?.[2];
     if (value !== undefined) meta.append(el("span", Math.round(value) + "% выполнено", "workspace-node-progress"));
     return meta;
   }
@@ -119,27 +114,26 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
     const {epicIndex, storyIndex, snapshot} = target;
     const epic = epics[epicIndex];
     const current = snapshot || (storyIndex === undefined ? epic : epic.stories[storyIndex]);
-    const kind = snapshot || storyIndex !== undefined ? "Story" : "Epic";
-    caption.textContent = current ? kind + " · " + current.id : task.id;
+    caption.textContent = current ? current.id : task.id;
     heading.textContent = current?.title || task.prompt.split("\n")[0];
     if (snapshot) {
-      body.append(el("p", snapshot.description || "Описание не добавлено."));
+      body.append(descriptionView(el, snapshot.description || "Описание не добавлено."));
       return;
     }
     function renderStory(container, story, ei, si, standalone = false) {
       const row = el("div", undefined, "workspace-story-row");
-      const desc = el("p", story.description || "Описание не добавлено.");
+      const desc = descriptionView(el, story.description || "Описание не добавлено.");
       if (!standalone) {
         const disclosure = el("details");
         const summary = el("summary");
         const copy = el("div", undefined, "workspace-story-copy");
-        copy.append(nodeMeta(story), el("strong", story.title || "Без названия"));
+        copy.append(el("span", story.id, "workspace-node-id"), el("strong", story.title || "Без названия"));
         summary.append(icon("chevron-right"), copy);
         disclosure.append(summary, desc);
         row.append(disclosure);
       }
       const actions = el("div", undefined, "workspace-node-actions");
-      actions.append(editButton(story, {epicIndex:ei, storyIndex:si, editing:true}), deleteButton(story, ei, si));
+      actions.append(editButton(story, {epicIndex:ei, storyIndex:si, editing:true}));
       row.append(actions);
       if (standalone) row.classList.add("standalone-story");
       container.append(row);
@@ -150,20 +144,22 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
     }
     if (storyIndex !== undefined) {
       renderStory(body, current, epicIndex, storyIndex, true);
-      if (view.editing) body.querySelector("input")?.focus();
+      if (view.editing) body.querySelector(".workspace-title-input")?.focus();
       return;
     }
+    let toggle;
     if (!view.editing && !view.add && epics.length) {
       const tools = el("div", undefined, "workspace-detail-tools");
-      tools.append(el("span", epics.length + " эпика · " + epics.reduce((n, entry) => n + entry.stories.length, 0) + " стори"));
-      const toggle = btn("Развернуть описания", () => {
+      if (!epic) tools.append(el("span", epics.length + " Epic · " +
+        epics.reduce((n, entry) => n + entry.stories.length, 0) + " Story"));
+      toggle = btn("Развернуть описания", () => {
         const open = toggle.getAttribute("aria-expanded") !== "true";
-        for (const item of body.querySelectorAll("details")) item.open = open;
-        toggle.setAttribute("aria-expanded", String(open));
-        toggle.textContent = open ? "Свернуть описания" : "Развернуть описания";
+        for (const item of body.querySelectorAll("details:not(.workspace-files)")) item.open = open;
       });
       toggle.setAttribute("aria-expanded", "false");
-      tools.append(toggle); body.append(tools);
+      if (epic) tools.append(nodeMeta(epic, true));
+      tools.append(toggle);
+      body.append(tools);
     }
     for (const [ei, entry] of epics.entries()) {
       if (epic && epic !== entry) continue;
@@ -171,15 +167,18 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
       const bar = el("header"), name = el("h3");
       name.append(icon("layers"), entry.title || "Без названия");
       const editingEpic = view.editing && view.epicIndex === ei && view.storyIndex === undefined;
-      bar.append(name);
+      if (!epic) bar.append(name);
+      else if (!toggle) bar.append(nodeMeta(entry, true));
       if (!editingEpic) {
         const actions = el("div", undefined, "workspace-node-actions");
-        actions.append(editButton(entry, {epicIndex:ei, editing:true}), deleteButton(entry, ei));
-        bar.append(actions);
+        actions.append(editButton(entry, {epicIndex:ei, editing:true}));
+        if (epic && toggle) toggle.after(actions);
+        else bar.append(actions);
       }
-      section.append(nodeMeta(entry, true), bar);
+      if (!epic) section.append(nodeMeta(entry, true));
+      if (bar.childElementCount) section.append(bar);
       if (editingEpic) editor(section, view);
-      else section.append(el("p", entry.description || "Описание не добавлено."));
+      else if (entry.description) section.append(descriptionView(el, entry.description));
       const list = el("ul", undefined, "workspace-child-list");
       for (const [si, story] of entry.stories.entries()) {
         const row = el("li");
@@ -190,14 +189,14 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
       if (!(view.add === "story" && view.epicIndex === ei)) {
         section.append(btn("+ Story", () => navigate({add:"story", epicIndex:ei}), "workspace-add-story"));
       }
-      if (!entry.stories.length) list.append(el("li", "Пока нет стори. Добавьте первую, чтобы начать декомпозицию.", "workspace-no-stories"));
+      if (!entry.stories.length) list.append(el("li", "Пока нет Story. Добавьте первую, чтобы начать декомпозицию.", "workspace-no-stories"));
       if (view.add === "story" && view.epicIndex === ei) editor(section, view);
       body.append(section);
     }
     if (!epic) {
       for (const story of snapshots) {
         const disclosure = el("details");
-        disclosure.append(el("summary", story.title), el("p", story.description || "Снимок запуска"));
+        disclosure.append(el("summary", story.title), descriptionView(el, story.description || "Снимок запуска"));
         body.append(disclosure);
       }
       if (view.add === "epic") editor(body, view);
@@ -210,7 +209,16 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
         return openApproval();
       }));
     }
-    if (panel.open && (view.editing || view.add)) body.querySelector("input")?.focus();
+    if (toggle) {
+      const disclosures = [...body.querySelectorAll("details:not(.workspace-files)")];
+      toggle.hidden = !disclosures.length;
+      for (const item of disclosures) item.ontoggle = () => {
+        const allOpen = disclosures.every(entry => entry.open);
+        toggle.setAttribute("aria-expanded", String(allOpen));
+        toggle.textContent = allOpen ? "Свернуть описания" : "Развернуть описания";
+      };
+    }
+    if (panel.open && (view.editing || view.add)) body.querySelector(".workspace-title-input")?.focus();
   }
 
   let pendingChanges;
@@ -220,12 +228,25 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
     const node = add ? {id: nextId(isStory ? "STR-" : "EPIC-"), title:"", description:""}
       : isStory ? epic.stories[storyIndex] : epic;
     const form = el("form", undefined, "workspace-node-form");
-    form.append(el("h4", (add ? "Новая " : "Редактирование · ") + (isStory ? "Story" : "Epic")));
-    const title = field("Название", "text", {value: node.title, required: true});
+    form.append(el("h4", (add ? (isStory ? "Новая " : "Новый ") : "Редактирование · ") + (isStory ? "Story" : "Epic")));
+    const title = field("Название", "textarea", {value: node.title, required: true});
+    title.input.rows = 1;
+    title.input.className = "workspace-title-input";
     title.input.autofocus = true;
     const description = field("Описание", "textarea", {value: node.description || ""});
+    const format = el("button", undefined, "workspace-text-format");
+    format.type = "button";
+    format.title = "Переключить вид описания без изменения текста";
+    const initialText = description.input.value;
+    const editedText = descriptionEditor(description.input, format);
+    function readDescription() {
+      const value = editedText();
+      return value === initialText ? node.description || "" : value;
+    }
+    const descriptionField = el("div", undefined, "workspace-description-field");
+    descriptionField.append(description.wrap,format);
     const id = field("ID", "text", {value: node.id, required: true});
-    form.append(title.wrap, id.wrap, description.wrap);
+    form.append(title.wrap, id.wrap, descriptionField);
     let parent;
     if (add === "story") {
       parent = field("Epic новой Story", "select", {value: String(epicIndex ?? 0),
@@ -237,9 +258,9 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
     saveButton.type = "submit";
     form.id = "workspace-node-form";
     saveButton.setAttribute("form", form.id);
-    function applyFields() {
+    function readFields() {
       if (!form.reportValidity()) return false;
-      const key = id.input.value.trim(), name = title.input.value.trim();
+      const key = id.input.value.trim(), name = title.input.value.replace(/\r?\n/g," ").trim();
       if (!key || !name) {
         error.textContent = "Заполните ID и название.";
         return false;
@@ -248,22 +269,29 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
         error.textContent = "Такой ID уже есть в иерархии или снимке запуска.";
         return false;
       }
-      Object.assign(node, {id: key, title: name, description: description.input.value});
-      return true;
+      return {id: key, title: name, description: readDescription()};
     }
     pendingChanges = () => title.input.value !== node.title || id.input.value !== node.id
-      || description.input.value !== (node.description || "");
+      || readDescription() !== (node.description || "")
+      || (parent && parent.input.value !== String(epicIndex ?? 0));
+    trackDraft(form, pendingChanges);
     form.onsubmit = event => {
       event.preventDefault();
-      if (!applyFields()) return;
+      const fields = readFields();
+      if (!fields) return;
       const tree = structuredClone(epics);
-      if (add === "story") tree[Number(parent.input.value)].stories.push(node);
-      if (add === "epic") tree.push({...node, stories: []});
-      persist(tree);
+      if (add === "story") tree[Number(parent.input.value)].stories.push(fields);
+      else if (add === "epic") tree.push({...fields, stories: []});
+      else {
+        Object.assign(isStory ? tree[epicIndex].stories[storyIndex] : tree[epicIndex], fields);
+      }
+      persist(tree, undefined, originNode === node ? fields.id : undefined);
     };
     const actions = el("div", undefined, "workspace-edit-actions");
     if (!add) actions.append(btn(isStory ? "Удалить Story" : "Удалить Epic", () => confirmRemoval(node, epicIndex, storyIndex), "workspace-danger"));
-    actions.append(btn("Отмена", () => show({})), saveButton);
+    actions.append(btn("Отмена", async () => {
+      if (!pendingChanges() || await confirmDiscard(panel)) show({});
+    }), saveButton);
     container.append(actions);
   }
 

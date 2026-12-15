@@ -1,4 +1,6 @@
-import {icon, setupCommands, setupTheme, setupShortcuts} from "./shell.js";
+import {factoryPrompt} from "./default-prompts.js";
+import {icon, setupCommands, setupTheme, setupShortcuts, trackDraft, trackFields, hasDraft, confirmDiscard} from "./shell.js";
+import {showConnections} from "./connections.js";
 
 const $ = id => document.getElementById(id);
 const esc = encodeURIComponent;
@@ -64,7 +66,8 @@ function dialog(title,fields,submitLabel,onSubmit) {
   $("dialog-title").textContent=title; d.setAttribute("aria-labelledby","dialog-title");
   $("dialog-error").textContent=""; $("submit").textContent=submitLabel;
   $("fields").replaceChildren(...fields); $("submit").disabled=false; $("cancel").disabled=false;
-  d.oncancel=e=>{if($("submit").disabled) e.preventDefault();};
+  trackFields(f);
+  protectClose(d, $("cancel"), () => $("submit").disabled);
   f.onsubmit=async e=>{
     e.preventDefault(); if($("submit").disabled) return;
     $("submit").disabled=true; $("cancel").disabled=true;
@@ -74,7 +77,18 @@ function dialog(title,fields,submitLabel,onSubmit) {
   };
   d.showModal();
 }
-$("cancel").onclick=()=>$("dialog").close();
+function protectClose(panel, button, busy = () => false) {
+  async function close() {
+    if (busy()) return;
+    if (!hasDraft(panel) || await confirmDiscard(panel)) panel.close();
+  }
+  button.onclick = close;
+  panel.oncancel = event => {
+    if (event.target !== panel) return;
+    event.preventDefault();
+    close();
+  };
+}
 document.querySelector(".skip").onclick=e=>{
   e.preventDefault();
   $("main").focus();
@@ -127,7 +141,7 @@ function projectDialog(){
   });
 }
 function gitDialog(p){
-  dialog("Инициализировать Git?",[el("p","Без Git можно создавать задачи и настраивать фазы. Для Build понадобится отдельное рабочее дерево.")],"Инициализировать",async()=>{
+  dialog("Инициализировать Git?",[el("p","Без Git можно создавать задачи, настраивать фазы и проводить ревью проекта. Для Build понадобится отдельное рабочее дерево.")],"Инициализировать",async()=>{
     await api("/projects/"+esc(p.id)+"/git",{}); return ()=>notice("Git инициализирован.");
   });
 }
@@ -147,6 +161,7 @@ function hashFor(p,view,t="",r="") {
   return new URLSearchParams(Object.entries({p,v:view,t,r}).filter(([,v])=>v)).toString();
 }
 async function go(p,view,t="",r="") {
+  if (hasDraft() && !await confirmDiscard(document.body)) return;
   if(graph) await graph.flush();
   const before=new URLSearchParams(location.hash.slice(1));
   if(before.get("v")==="tasks" && before.get("p")) overviewHashes.set(before.get("p"),before.toString());
@@ -162,7 +177,11 @@ function sidebar(p, view, tid) {
   picker.replaceChildren(...projects.map(proj=>new Option(proj.name,proj.id)));
   if(p) picker.value=p.id;
   picker.parentElement.hidden=!p;
-  picker.onchange=()=>go(picker.value,"tasks").catch(e=>{picker.value=p.id;notice(e.message);});
+  picker.onchange=()=>{
+    const next = picker.value;
+    picker.value = p.id;
+    go(next,"tasks").catch(e=>notice(e.message));
+  };
   const rail=$("nav");
   rail.replaceChildren();
   const commands=[{label:"Открыть или создать проект",action:projectDialog}];
@@ -184,6 +203,7 @@ function sidebar(p, view, tid) {
     }
     commands.push({label:"Новая задача",action:()=>taskDialog(p)});
   }
+  commands.push({label:"Горячие клавиши",action:()=>$("open-help").click()});
   commands.push({label:"Сменить тему",action:()=>$("theme").click()});
   updateCommands(()=>[...commands,...taskCommands()]);
   $("route-status").textContent=p ? (taskViews.has(view)?"Пульт задачи":nav[view] || nav.tasks)+" / "+p.name : "Рабочее пространство";
@@ -191,11 +211,11 @@ function sidebar(p, view, tid) {
 const updateCommands=setupCommands(notice);
 setupTheme();
 setupShortcuts();
-$("close-project-tool").onclick=()=>$("project-tool").close();
+protectClose($("project-tool"), $("close-project-tool"));
 $("project-tool").addEventListener("close",()=>{
   releaseTool?.(); releaseTool=null; $("project-tool-body").replaceChildren();
 });
-async function projectTool(project,view){
+async function projectTool(project,view,taskId){
   if(graph) await graph.flush();
   const panel=$("project-tool"), body=el("div");
   $("project-tool-body").replaceChildren(body);
@@ -207,7 +227,7 @@ async function projectTool(project,view){
       const {mountMonitor}=await import("./monitor.js");
       if(!body.isConnected || !panel.open) return;
       const host=el("div"); body.append(host);
-      releaseTool=mountMonitor(host,{api,projectId:project.id,view});
+      releaseTool=mountMonitor(host,{api,projectId:project.id,view,taskId});
     }
   } catch(error){body.append(el("p",error.message));}
 }
@@ -273,6 +293,7 @@ async function render() {
       live:()=>id===generation && root.isConnected,
       selectRun:run=>go(p.id,"graph",tid,run),
       launch:()=>launchDialog(p,task),
+      taskUsage:()=>projectTool(p,"analytics",task.id),
       setGraph:editor=>{if(id===generation) graph=editor;},
       setCommands:commands=>{if(id===generation) taskCommands=commands;},
     });
@@ -293,19 +314,38 @@ async function launchDialog(p,t){
   }
   const editor=graph;
   await editor.flush();
-  const git=await api("/projects/"+esc(p.id)+"/branches");
-  const usesBuild=editor.getConfig().phases.build.enabled;
+  const {phases,completion}=editor.getConfig();
+  const usesBuild=phases.build.enabled;
+  const git=usesBuild?await api("/projects/"+esc(p.id)+"/branches"):{};
   const branch=field("Базовая ветка","select",{items:(git.branches||[]).map(b=>[b,b]),value:git.branch});
   const nodes=usesBuild&&git.branches?.length?[branch.wrap]:[];
+  const budget={};
+  if(phases.enrich.enabled && phases.enrich.settings.briefing && phases.enrich.settings.respondent==="ai_panel"){
+    const details=el("details"), group=el("div",null,"stack");
+    details.append(el("summary","Брифинг · лимиты и расход Enrich"),group);
+    group.append(el("p","Обычно 5 вызовов на первый раунд · вопросы, три эксперта и общая сводка. Уточнения и длинные ответы потребуют дополнительных вызовов. Новый раунд только по согласованию."));
+    for(const [key,label,value,max] of [["questions","Вопросов в раунде",24,100],["rounds","Максимум раундов",3,10],["tokens","Токенов до запроса продления",500000,100000000],["seconds","Время вызовов до продления, с",1200,86400]]){
+      const f=field(label,"number",{value});
+      f.input.type="number";f.input.min="1";f.input.max=String(max);f.input.value=String(value);
+      group.append(f.wrap);budget[key]=f.input;
+    }
+    group.append(el("small","Время и расход проверяются между вызовами агента. Уже начатый вызов может превысить бюджет."));
+    nodes.push(details);
+  }
   const merge=field("Слить изменения в базовую ветку после автокоммита","checkbox");
-  if(usesBuild && editor.getConfig().completion.auto_commit) nodes.push(merge.wrap);
+  if(usesBuild && completion.auto_commit) nodes.push(merge.wrap);
   const init=usesBuild&&!git.initialized, first=usesBuild&&!git.head;
   if(init) nodes.push(el("p","Для отдельного рабочего дерева потребуется инициализировать Git."));
   if(first)nodes.push(el("p","В репозитории нет коммитов. При запуске будет создан пустой начальный коммит."));
-  if(!usesBuild)nodes.push(el("p","Задача запустится с сохранёнными настройками фаз без Build."));
+  if(!usesBuild) {
+    nodes.push(el("p",phases.review.enabled
+      ? "Review проверит текущие файлы проекта. Замечания сохранятся в отчёте без автоматических исправлений."
+      : "Задача запустится с сохранёнными настройками фаз без Build."));
+    if(phases.test_first.enabled) nodes.push(el("p","Включён Test-First. Он запишет тесты в папку проекта."));
+  }
   dialog("Запуск задачи",nodes,init?"Инициализировать Git и запустить":first?"Создать коммит и запустить":"Запустить",async()=>{
     await editor.flush();
-    const res=await api("/tasks/"+esc(t.id)+"/runs",{config:editor.getConfig(),base_branch:branch.input.value||null,merge:merge.input.checked,init_git:init,allow_empty_commit:first});
+    const res=await api("/tasks/"+esc(t.id)+"/runs",{config:editor.getConfig(),brief_policy:Object.fromEntries(Object.entries(budget).map(([k,input])=>[k,Number(input.value)])),base_branch:branch.input.value||null,merge:merge.input.checked,init_git:init,allow_empty_commit:first});
     return ()=>go(p.id,"graph",t.id,res.run_id);
   });
 }
@@ -336,12 +376,29 @@ async function settingsView(root,p){
     });
   }
   async function refreshCommands(){
-    const rows=await api(prefix+"/commands");commands.replaceChildren();
-    if(!rows.length)commands.append(el("p","Команды проверок пока не заданы.","muted"));
+    const rows=await api(prefix+"/commands"+(demo?"":"?detect=1"));
+    commands.replaceChildren();
+    if(!rows.length) commands.append(el("p",demo ? "Автоподбор по файлам доступен в локальном проекте." :
+      "Если команда неизвестна, Verify запросит предложение у модели и покажет его для подтверждения.","muted"));
     for(const row of rows){
-      const b=btn("",()=>editCommand(row),"item");
-      b.append(el("small",row.language+" · "+(purposes[row.purpose]||row.purpose)),el("code",row.argv.join(" ")));commands.append(b);
+      const label=row.language+" · "+(purposes[row.purpose]||row.purpose);
+      const card=row.detected ? el("div",undefined,"item auto-check") : btn("",()=>editCommand(row),"item");
+      card.append(el("small",label+(row.detected?" · Авто":" · Сохранено")),
+        el("code",row.argv.map(arg=>/\s/.test(arg)?JSON.stringify(arg):arg).join(" ")));
+      if(row.detected) card.append(el("small",(row.cwd==="."?"":row.cwd+" · ")+row.detected+
+        (row.script_revision?" · потребуется подтверждение":"")));
+      commands.append(card);
+      if(!demo && !row.detected && ["test","lint"].includes(row.purpose)){
+        commands.append(btn("Вернуть автоподбор · "+purposes[row.purpose]+" · "+row.language,()=>dialog("Вернуть автоподбор?",
+          [el("p","Сохранённая команда «"+row.argv.join(" ")+"» будет удалена. Со следующего запуска Verify выберет команду по файлам проекта.")],
+          "Вернуть автоподбор",async()=>{
+            await api(prefix+"/commands",{...row,action:"reset"});
+            return refreshCommands;
+          })));
+      }
     }
+    if(!demo && rows.length) commands.append(el("small",
+      "Автоподбор учитывает файлы рабочего дерева при запуске Verify. Сохранённая команда заменяет автоподбор для её языка и назначения.","muted"));
     commands.append(btn("Добавить команду",()=>editCommand()));
   }
   prompts.append(el("h2","Промпты ролей"));
@@ -354,40 +411,85 @@ async function settingsView(root,p){
     ["reviewer:adversarial","Оппонент"],
   ]});
   const hist=field("Сохранённая версия","select");
-  const prompt=field("Текст промпта","textarea",{hint:"Новая версия применяется к следующим запускам."});
-  let versions=[],request=0,dirty=false,originalPhase=phase.input.value,originalRole=role.input.value;
+  const prompt=field("Текст промпта","textarea",{hint:"Сохранённая версия действует со следующего запуска. Общий промпт заменяет встроенные инструкции всех ревьюеров фазы, кроме тех, у кого есть своя версия."});
+  prompt.input.rows=12;
+  let versions=[],request=0,originalText="",originalVersion="",originalPhase=phase.input.value,originalRole=role.input.value;
+  trackDraft(prompts, () => prompt.input.value !== originalText);
+  function showVersion() {
+    originalVersion = hist.input.value;
+    originalText = versions.find(x => String(x.version) === originalVersion)?.text || "";
+    prompt.input.value = originalText;
+  }
+  const feedback=el("small", "", "muted");
+  feedback.setAttribute("role", "status");
   const save=btn("Сохранить версию",async()=>{
-    await api(prefix+"/prompts",{phase:phase.input.value,role:role.input.value,text:prompt.input.value});
-    dirty=false;await reloadPrompts();notice("Версия промпта сохранена.");
+    feedback.textContent="";
+    phase.input.disabled=role.input.disabled=prompt.input.disabled=hist.input.disabled=true;
+    try {
+      const saved=await api(prefix+"/prompts",{phase:phase.input.value,role:role.input.value,text:prompt.input.value});
+      graph?.updatePrompt?.(phase.input.value,role.input.value,saved);
+      originalText=prompt.input.value;
+      await reloadPrompts();
+      if (!feedback.textContent) feedback.textContent="Версия промпта сохранена.";
+    } catch (error) {
+      feedback.textContent=error.message;
+    } finally {
+      phase.input.disabled=role.input.disabled=prompt.input.disabled=false;
+      hist.input.disabled=!versions.length;
+    }
   },"primary");
   async function reloadPrompts(){
-    const n=++request; save.disabled=true;prompt.input.disabled=true;
-    const phaseId=phase.input.value,roleId=role.input.value;
+    feedback.textContent="";
+    const n=++request; save.disabled=true;prompt.input.disabled=true;hist.input.disabled=true;
+    const phaseId=phase.input.value;
+    const reviewersOnly=phaseId==="review" || phaseId==="approve";
+    if (reviewersOnly && role.input.value==="executor") role.input.value="reviewer";
+    role.input.querySelector('[value="executor"]').disabled=reviewersOnly;
+    const roleId=role.input.value;
     try{
       const data=await api(prefix+"/prompts?"+new URLSearchParams({phase:phaseId,role:roleId}));
+      const common = !data.length && roleId.startsWith("reviewer:")
+        ? (await api(prefix+"/prompts?"+new URLSearchParams({phase:phaseId,role:"reviewer"}))).at(-1) : null;
       if(n!==request) return;
-      versions=data;hist.input.replaceChildren(...versions.map(x=>new Option("Версия "+x.version,x.version)));
-      const latest=versions.at(-1);
-      if(!latest) hist.input.add(new Option("Нет сохранённых версий",""));
-      else hist.input.value=String(latest.version);
-      prompt.input.value=latest?.text || ""; hist.input.disabled=!latest;
-      originalRole=roleId;originalPhase=phaseId;dirty=false;
-      prompt.input.disabled=false;save.disabled=false;
-    } catch(e){notice(e.message);}
-  }
-  async function changePrompt(){
-    if(dirty && !window.confirm("Отменить несохранённую правку промпта?")){
-      phase.input.value=originalPhase;role.input.value=originalRole;return;
+      versions=[{version:0,text:factoryPrompt(phaseId,roleId),label:"Встроенная инструкция"},...data];
+      if(common) versions.push({version:"common",text:common.text,label:"Общая инструкция · версия "+common.version});
+      hist.input.replaceChildren(...versions.map(x=>new Option(x.label || "Версия "+x.version,x.version)));
+      hist.input.value=String(versions.at(-1).version);
+      showVersion();
+      originalRole=roleId;originalPhase=phaseId;
+    } catch(e){
+      if(n!==request) return;
+      phase.input.value=originalPhase;role.input.value=originalRole;
+      role.input.querySelector('[value="executor"]').disabled=["review","approve"].includes(originalPhase);
+      feedback.textContent=e.message;
+    } finally {
+      if(n===request){
+        prompt.input.disabled=false;save.disabled=false;hist.input.disabled=!versions.length;
+      }
     }
-    await reloadPrompts();
   }
-  phase.input.onchange=changePrompt;role.input.onchange=changePrompt;
-  hist.input.onchange=()=>{prompt.input.value=versions.find(x=>String(x.version)===hist.input.value)?.text||"";dirty=true;};
-  prompt.input.oninput=()=>{dirty=true;};
-  prompts.append(phase.wrap,role.wrap,hist.wrap,prompt.wrap,save);
+  async function changePrompt(event){
+    if(prompt.input.value!==originalText && !await confirmDiscard(root.closest("dialog") || document.body)){
+      phase.input.value=originalPhase;role.input.value=originalRole;hist.input.value=originalVersion;return;
+    }
+    if(event.target===hist.input) showVersion();
+    else await reloadPrompts();
+  }
+  phase.input.onchange=role.input.onchange=hist.input.onchange=changePrompt;
+  prompt.input.oninput=()=>{feedback.textContent="";};
+  const actions=el("div",undefined,"row");
+  actions.append(save,feedback);
+  prompts.append(phase.wrap,role.wrap,hist.wrap,prompt.wrap,actions);
   await Promise.all([refreshCommands(),reloadPrompts()]);
 }
-window.addEventListener("popstate",()=>render().catch(e=>notice(e.message)));
+window.addEventListener("hashchange",async event=>{
+  if (hasDraft() && !await confirmDiscard(document.querySelector("dialog[open]") || document.body)) {
+    history.pushState(null, "", event.oldURL);
+    return;
+  }
+  if ($("dialog").open) $("dialog").close();
+  render().catch(e=>notice(e.message));
+});
 async function migratePreviewLink() {
   const url = new URL(location.href);
   const query = url.searchParams;
@@ -428,6 +530,11 @@ async function init(){
     await render();
   }catch(e){notice(e.message);$("content").replaceChildren(btn("Подключиться повторно",init));}
 }
+$("open-connections").onclick = () => showConnections(api,demo,async () => {
+  try {
+    if (graph?.updateModels) graph.updateModels(await api("/models"));
+  } catch (error) { notice(error.message); }
+});
 init();
 
 

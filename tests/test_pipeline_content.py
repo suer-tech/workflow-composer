@@ -3,7 +3,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from wf_composer.phase_content import execute_content, parse_hierarchy, proposal_prompt
+from wf_composer.model_context import compose
+from wf_composer.phase_content import (
+    DECOMPOSITION_INSTRUCTION, STORY_RULES, execute_content, parse_hierarchy,
+    proposal_prompt, propose_hierarchy,
+)
+from wf_composer.story_order import ordered
 
 
 class Context:
@@ -17,7 +22,7 @@ class Context:
         self.requests = []
         self.files = {}
 
-    def call(self, prompt):
+    def call(self, prompt, *, stage=None):
         self.prompts.append(prompt)
         return next(self.responses)
 
@@ -129,6 +134,49 @@ class ContentTests(unittest.TestCase):
         self.assertEqual([epic], parse_hierarchy(json.dumps({"epics": [epic]})))
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             parse_hierarchy(json.dumps([epic, dict(epic, id="4")]))
+
+    def test_sizing_rules_only_apply_when_plan_will_generate_stories(self):
+        for auto, existing in [(True, False), (False, False), (True, True)]:
+            with self.subTest(auto=auto, existing=existing):
+                settings = {"engine": "markdown", "auto_slice": auto}
+                ctx = Context(self.root, "plan", settings, ["# Plan"])
+                ctx.state = {"hierarchical": existing}
+                execute_content(ctx, "plan")
+                self.assertEqual(STORY_RULES in ctx.prompts[0], auto and not existing)
+                self.assertNotIn(DECOMPOSITION_INSTRUCTION, ctx.prompts[0])
+
+    def test_standalone_and_automatic_decomposition_share_one_contract(self):
+        ctx = Context(self.root, "plan", {"auto_slice": True})
+        ctx.config["phases"]["plan"]["model"] = "mock"
+        ctx.files["plan.md"] = "AC-28: compare the pilot before expanding, then compare all routes."
+
+        def story(key, deps, approval=False):
+            return dict(id=key, title=key, description="Scope\nCheck AC-28",
+                        depends_on=deps, requires_approval=approval)
+
+        # A checkpoint in a later Epic must run before the expansion in the first Epic.
+        tree = [
+            dict(id="E1", title="Routes", description="Extraction",
+                 stories=[story("S05", []), story("S09", ["S13a"])]),
+            dict(id="E2", title="Acceptance", description="Validation",
+                 stories=[story("S13a", ["S05"]), story("S13b", ["S09"]),
+                          story("S14", ["S13b"], True)]),
+        ]
+        ctx.responses = iter([json.dumps({"epics": tree})])
+        parsed = propose_hierarchy(ctx)
+        self.assertEqual(parsed, tree)
+        self.assertEqual([s["id"] for s in ordered(parsed)], ["S05", "S13a", "S09", "S13b", "S14"])
+        self.assertEqual(len(ctx.prompts), 1)
+        body, _ = compose(ctx.config, {}, "plan", ctx.task, None, {}, ctx.prompts[0])
+        direct = proposal_prompt(ctx.task)
+        for request in (body, direct):
+            self.assertEqual(request.count(ctx.task["prompt"]), 1)
+            self.assertEqual(request.count(DECOMPOSITION_INSTRUCTION), 1)
+            for rule in ("one observable outcome", "minimal controlled case", "direct prerequisite",
+                         "separate comparison", "different permissions", "requires_approval", "depends_on"):
+                self.assertIn(rule, request)
+        self.assertEqual(body.count(ctx.files["plan.md"]), 1)
+        self.assertNotIn(ctx.files["plan.md"], direct)
 
 
 if __name__ == "__main__":

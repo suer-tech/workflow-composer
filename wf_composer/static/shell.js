@@ -1,5 +1,63 @@
 const $ = id => document.getElementById(id);
 
+// Each editor compares against the snapshot it opened. Closed dialogs no longer
+// participate, even when their DOM is reused by the next form.
+const drafts = new WeakMap();
+export function trackDraft(root, changed) {
+  root.dataset.draft = "";
+  drafts.set(root, changed);
+}
+export function trackFields(form) {
+  const inputs = [...form.querySelectorAll("input,textarea,select")];
+  const value = input => input.type === "checkbox" ? input.checked : input.value;
+  const initial = inputs.map(value);
+  trackDraft(form, () => inputs.some((input, i) => value(input) !== initial[i]));
+}
+export function hasDraft(root = document) {
+  return [...root.querySelectorAll("[data-draft]")].some(node => {
+    const panel = node.closest("dialog");
+    return (!panel || panel.open) && drafts.get(node)?.();
+  });
+}
+window.addEventListener("beforeunload", event => {
+  if (!hasDraft()) return;
+  event.preventDefault();
+  event.returnValue = true;
+});
+
+export function confirmAction(host, question, description, label, cancel = "Отмена") {
+  if (document.querySelector(".workspace-confirm[open]")) return Promise.resolve(false);
+  const panel = document.createElement("dialog");
+  panel.className = "workspace-confirm";
+  panel.setAttribute("aria-label", question);
+  const title = document.createElement("h3"), text = document.createElement("p");
+  title.textContent = question;
+  text.textContent = description;
+  const actions = document.createElement("footer");
+  for (const [name, value] of [[cancel, "cancel"], [label, "confirm"]]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = name;
+    if (value === "confirm") button.className = "workspace-danger";
+    button.onclick = () => panel.close(value);
+    actions.append(button);
+  }
+  panel.append(title, text, actions);
+  host.append(panel);
+  return new Promise(resolve => {
+    panel.addEventListener("close", () => {
+      panel.remove();
+      resolve(panel.returnValue === "confirm");
+    }, {once: true});
+    panel.showModal();
+  });
+}
+
+export function confirmDiscard(host) {
+  return confirmAction(host, "Закрыть без сохранения?", "Изменения в форме будут потеряны.",
+    "Закрыть без сохранения", "Продолжить редактирование");
+}
+
 export function icon(name) {
   const ns="http://www.w3.org/2000/svg";
   const svg=document.createElementNS(ns,"svg"), use=document.createElementNS(ns,"use");
@@ -53,7 +111,11 @@ export function setupCommands(onError) {
   $("close-commands").onclick=()=>panel.close();
   search.oninput=draw;
   panel.addEventListener("keydown",event=>{
-    if(event.key==="Enter" && event.target===search) results.querySelector("button")?.click();
+    if(event.key==="Enter" && event.target===search) {
+      event.preventDefault();
+      results.querySelector("button")?.click();
+      return;
+    }
     if(!["ArrowDown","ArrowUp"].includes(event.key)) return;
     const options=[search,...results.querySelectorAll("button")];
     const direction=event.key==="ArrowDown"?1:-1;

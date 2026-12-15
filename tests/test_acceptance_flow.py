@@ -83,7 +83,7 @@ class ScriptedCodex:
         if "Interview the task owner" in prompt:
             response = '["What is the expected output?"]'
         elif "Implement this story in the worktree" in prompt:
-            assignment = prompt.split("Implement this story in the worktree")[-1]
+            assignment = prompt.partition("Current story: ")[2].partition("\n")[0]
             first = assignment.find("FIRST_ASSIGNMENT")
             second = assignment.find("SECOND_ASSIGNMENT")
             if first >= 0 and (second < 0 or first < second):
@@ -96,8 +96,12 @@ class ScriptedCodex:
             value = "incomplete" if story == "second" and story not in self.builds else "complete"
             self.builds.append(story)
             assert writable
-            (Path(workspace) / f"{story}.txt").write_text(value, encoding="utf-8")
-            response = f"Wrote {story}.txt"
+            target = Path(workspace) / f"{story}.txt"
+            if target.exists() and target.read_text(encoding="utf-8") == value:
+                response = json.dumps({"status": "already_satisfied", "evidence": f"Verified {target.name} = {value}"})
+            else:
+                target.write_text(value, encoding="utf-8")
+                response = f"Wrote {story}.txt"
         elif "Classify changes to DDD Core" in prompt:
             response = json.dumps({"core_changed": False, "contract_changed": False})
         else:

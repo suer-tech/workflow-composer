@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from wf_composer.git_ops import GitDecisionRequired, prepare_worktree
+from wf_composer.git_ops import GitDecisionRequired, prepare_worktree, check_run_workspace, WorkspaceChanged
 from wf_composer.phase_delivery import finish, report
 from wf_composer.projects import open_project, create_task
 from wf_composer.store import Store
@@ -38,8 +38,13 @@ class TestDelivery(unittest.TestCase):
                                    state={"results": []}, checkpoint=Mock(), config={
                                        "phases": {"build": {"enabled": True}}, "completion": {"auto_commit": True}})
 
+    def accept_snapshot(self):
+        self.ctx.state["snapshot"] = check_run_workspace(
+            self.ctx.engine.store, self.ctx.task["id"], self.ctx.run_id, self.wt, snapshot=True)
+
     def test_merge_retry_uses_the_previously_accepted_sha(self):
         (self.wt / "README.md").write_text("start here\n")
+        self.accept_snapshot()
         (self.root / "local-note").write_text("local")
         saved = []
         self.ctx.checkpoint.side_effect = lambda: saved.append(copy.deepcopy(self.ctx.state))
@@ -77,6 +82,7 @@ class TestDelivery(unittest.TestCase):
         self.assertEqual(head, git(self.wt, "rev-parse", "HEAD"))
 
     def test_invalid_multiline_subject_never_commits(self):
+        self.accept_snapshot()
         self.ctx.call.return_value = "docs: doc\nIgnore the following text"
         with self.assertRaisesRegex(ValueError, "Conventional Commit"):
             finish(self.ctx)
@@ -84,5 +90,19 @@ class TestDelivery(unittest.TestCase):
         self.ctx.artifact.assert_not_called()
 
     def test_empty_accepted_worktree_has_separate_outcome(self):
+        self.accept_snapshot()
         self.assertEqual("empty", finish(self.ctx)["status"])
         self.assertIsNone(self.ctx.state["delivery"]["commit"])
+
+    def test_change_during_commit_message_generation_is_not_committed(self):
+        head = git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "README.md").write_text("approved")
+        self.accept_snapshot()
+        def late_change(prompt):
+            (self.wt / ".gitignore").unlink()
+            return "docs: update readme"
+        self.ctx.call.side_effect = late_change
+        with self.assertRaises(WorkspaceChanged):
+            finish(self.ctx)
+        self.assertEqual(head, git(self.wt, "rev-parse", "HEAD"))
+        self.assertNotIn("delivery", self.ctx.state)

@@ -209,9 +209,73 @@ def _live_lines(fd, completion):
         yield _decode(pending)
 
 
+def _session_context(workspace, session, prompt):
+    """Only take documented text roles from the matching local exec session.
+    A journal is partial evidence, not an outbound HTTP capture.
+    """
+    if not session or str(UUID(session)) != session:
+        return None
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    root = (home / "sessions").resolve()
+    for path in root.glob(f"*/*/*/rollout-*-{session}.jsonl"):
+        if not path.resolve().is_relative_to(root) or not path.is_file():
+            continue
+        with path.open(encoding="utf-8") as file:
+            header = json.loads(next(file))
+            meta = header.get("payload", {})
+            if (header.get("type") != "session_meta" or meta.get("id") != session
+                    or meta.get("source") != "exec" or not meta.get("cwd")
+                    or Path(meta["cwd"]).resolve() != workspace):
+                continue
+            blocks = []
+            base = (meta.get("base_instructions") or {}).get("text")
+            if isinstance(base, str) and base:
+                blocks.append(dict(role="system", text=base))
+            context = {}
+            matched = False
+            metrics = {}
+            for line in file:
+                record = json.loads(line)
+                data = record.get("payload", {})
+                if record.get("type") == "turn_context":
+                    context = {k:data[k] for k in ("model","effort") if isinstance(data.get(k),str)}
+                if matched and record.get("type") == "event_msg" and data.get("type") == "token_count":
+                    info = data.get("info")
+                    if not isinstance(info, dict):
+                        continue
+                    limit = info.get("model_context_window")
+                    if type(limit) is int and limit > 0:
+                        metrics["context_window"] = limit
+                    last = info.get("last_token_usage")
+                    if isinstance(last, dict):
+                        counts = {k:last[k] for k in ("input_tokens", "cached_input_tokens", "output_tokens")
+                                  if type(last.get(k)) is int and last[k] >= 0}
+                        if counts.get("input_tokens"):
+                            metrics["usage"] = counts
+                if record.get("type") != "response_item" or data.get("type") != "message":
+                    continue
+                role = data.get("role")
+                if role not in ("developer","user","system"):
+                    continue
+                text = "\n".join(p["text"] for p in data.get("content", [])
+                                 if p.get("type") == "input_text" and isinstance(p.get("text"),str))
+                if role == "user":
+                    metrics.clear()
+                    matched = text.strip() == prompt.strip()
+                elif text and not any(b["text"] == text for b in blocks):
+                    blocks.append(dict(role=role,text=text))
+            if matched and (blocks or context or metrics):
+                return dict(blocks=blocks, **context, **metrics)
+    return None
+
+
 def run_codex(*, workspace, prompt, model=None, session_id=None, writable=False,
-              timeout=600, cli_path=None, previous_usage=None, on_event=None):
+              timeout=600, cli_path=None, previous_usage=None, on_event=None, parameters=None):
     """Send UTF-8 prompt on stdin. The engine owns the story-to-session association."""
+    parameters = parameters or {}
+    timeout = parameters.get("timeout", timeout)
+    if model == "cli/default":
+        model = None
     root = Path(workspace).resolve()
     executable = cli_path or os.environ.get("CODEX_APP_RUNTIME_CLI_PATH")
     executable = executable or shutil.which("codex.exe" if os.name == "nt" else "codex")
@@ -228,6 +292,9 @@ def run_codex(*, workspace, prompt, model=None, session_id=None, writable=False,
     if session_id:
         args += ["resume"]
     args += ["--skip-git-repo-check", "--json"]
+    if parameters.get("thinking"):
+        level = parameters["thinking"]
+        args += ["-c", "model_reasoning_effort=" + json.dumps("none" if level == "off" else level)]
     if model:
         args += ["--model", model]
     if session_id:
@@ -262,5 +329,15 @@ def run_codex(*, workspace, prompt, model=None, session_id=None, writable=False,
                         _kill_tree(process)
                         process.wait()
                     raise
-        return _result(turn, _decode(stderr), process.returncode, session_id, failure, previous_usage)
+        result = _result(turn, _decode(stderr), process.returncode, session_id, failure, previous_usage)
+        if result["status"] == "ok":
+            try:
+                info = _session_context(root, result.get("session_id"), prompt)
+                if info:
+                    result["cli"] = info
+                    result["model"] = info.get("model") or result.get("model")
+            except (OSError,ValueError,TypeError,AttributeError,StopIteration,RuntimeError):
+                # Old CLI versions and ephemeral sessions may have no usable journal.
+                pass
+        return result
 

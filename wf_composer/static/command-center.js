@@ -1,5 +1,6 @@
 import {mountGraph} from "./graph.js";
-import {mountMonitor,commandInspector,explorer} from "./monitor.js";
+import {mountMonitor,commandInspector,explorer,PANEL_NAMES} from "./monitor.js";
+import {runReports} from "./run-reports.js";
 import {icon} from "./shell.js";
 
 const esc=encodeURIComponent;
@@ -32,13 +33,20 @@ function telemetry(ctx,runId,hasActiveRun) {
     try {
       const query=new URLSearchParams(runId?{run_id:runId}:{task_id:task.id});
       const {total}=await api("/analytics?"+query);
-      function tokenCount(n,unknown) { return count.format(n)+(unknown?" + ?":""); }
+      function tokenCount(n,unknown) { return (unknown?"≥ ":"")+count.format(n); }
       tokens.replaceChildren(tokenCount(total.input_tokens,total.unknown_input_calls), el("em"," / "),
         tokenCount(total.output_tokens,total.unknown_output_calls));
       const knownTokens=total.input_tokens+total.output_tokens;
       tokenShare.hidden=Boolean(total.unknown_input_calls || total.unknown_output_calls);
       tokenShare.value=knownTokens ? total.input_tokens/knownTokens : 0;
-      tokens.title="Вызовы агентов: "+count.format(total.calls);
+      const partial=total.partial_calls || [];
+      const active=partial.filter(x=>x.status==="running").length;
+      const hint=[active && "В работе "+active, partial.length>active && "Неполные данные "+(partial.length-active)].filter(Boolean);
+      if(hint.length)tokens.append(el("small",hint.join(" · "),"partial-usage"));
+      tokens.title=["Вызовы агентов · "+count.format(total.calls),
+        "Из кеша · "+count.format(total.cached_input_tokens||0)+" ("+Math.round(100*(total.cached_input_tokens||0)/(total.input_tokens||1))+"%)",
+        ...partial.map(x=>"№"+x.number+" · "+x.phase+" · "+(x.status==="running"?"в работе":"нет финальных счётчиков")),
+        partial.length?"≥ Учтены последние известные значения":""].filter(Boolean).join("\n");
     } catch {
       tokens.textContent="—"; tokenShare.hidden=true; metricsRevision=undefined;
     } finally { loading=false; }
@@ -56,19 +64,25 @@ function telemetry(ctx,runId,hasActiveRun) {
     return button;
   }
   const pause=control("Приостановить","pause"), stop=control("Остановить","stop");
-  pause.title="Приостановить на границе фаз"; stop.title="Завершить запуск на границе фаз";
+  pause.title="Приостановить перед следующей операцией"; stop.title="Завершить запуск перед следующей операцией";
+  const interrupt=control("Прервать чтение Pi","interrupt_read");
+  interrupt.hidden=true;
+  const cancelRead=interrupt.onclick;
+  interrupt.onclick=()=>{if(confirm("Прервать текущий вызов Pi? Для продолжения потребуется повторить этот вызов."))cancelRead();};
   const indicator=el("span",undefined,"run-indicator");
   const prepare=btn("Настроить следующий запуск",()=>ctx.selectRun("draft"));
-  if(runId) actions.append(indicator,pause,stop,prepare);
+  let launch;
+  if(runId) actions.append(indicator,pause,interrupt,stop,prepare);
   else {
-    const launch=btn("Запустить задачу",ctx.launch,"primary"); launch.prepend(icon("play"));
-    launch.disabled=hasActiveRun; actions.append(launch);
+    launch=btn("Запустить задачу",ctx.launch,"primary"); launch.prepend(icon("play"));
+    launch.disabled=true; actions.append(launch);
     if(hasActiveRun) actions.append(btn("К текущему запуску",()=>ctx.selectRun("")));
   }
   function update(next) {
     state=next;
     const active=["running","waiting"].includes(state.status);
     const supported=Object.hasOwn(state,"pending_control");
+    interrupt.hidden=!state.activity?.can_interrupt;
     pause.hidden=state.status!=="running" || !supported;
     stop.hidden=!active || !supported;
     const delivering=state.phase==="complete" && state.status==="running";
@@ -76,19 +90,19 @@ function telemetry(ctx,runId,hasActiveRun) {
     stop.disabled=requesting || state.pending_control==="stop" || delivering;
     prepare.hidden=active;
     indicator.dataset.state=state.status;
-    indicator.textContent=state.pending_control==="stop"?"Остановка после фазы":state.pending_control==="pause"?"Пауза после фазы":statuses[state.status] || state.status;
+    indicator.textContent=state.pending_control==="stop"?"Остановка запрошена":state.pending_control==="pause"?"Пауза запрошена":statuses[state.status] || state.status;
     trees.textContent=String(state.worktree_count ?? Number(active && Boolean(state.base_sha)));
     trees.title=state.git_branch || "";
     const end=active?Date.now():Date.parse(state.updated_at);
     const secs=Math.max(0,Math.floor((end-Date.parse(state.created_at))/1000));
     elapsed.textContent=Number.isFinite(secs)?[Math.floor(secs/3600),Math.floor(secs/60)%60,secs%60].map(n=>String(n).padStart(2,"0")).join(":"):"—";
-    if(!loading && metricsRevision!==state.revision) { metricsRevision=state.revision; refresh(); }
+    if(!loading && (metricsRevision!==state.revision || state.status==="running")) { metricsRevision=state.revision; refresh(); }
   }
   if(!runId) refresh();
-  return {bar,presets,update};
+  return {bar,presets,update,editorReady(){launch.disabled=hasActiveRun;}};
 }
 
-function draftHierarchy(ctx,initialEdit,initialTree) {
+function draftHierarchy(ctx,initialEdit,initialTree,onStory) {
   const {el,btn}=ctx;
   const element=el("section",undefined,"task-stories");
   element.tabIndex=0; element.dataset.commandZone="stories"; element.setAttribute("aria-label","Story задачи");
@@ -103,6 +117,7 @@ function draftHierarchy(ctx,initialEdit,initialTree) {
     if(value && !release) release=mountMonitor(editor,{...ctx,view:"hierarchy",onChange:draw});
   }
   function draw(tree) {
+    onStory(selected,tree);
     const epics=tree.draft ?? tree.accepted;
     count.textContent=String(epics.reduce((n,e)=>n+e.stories.length,0));
     commands=[]; list.replaceChildren();
@@ -114,9 +129,9 @@ function draftHierarchy(ctx,initialEdit,initialTree) {
       for(const story of epic.stories){
         const row=el("details"), summary=el("summary"); summary.append(el("small",story.id),story.title);
         row.append(summary,el("p",story.description || "Описание отсутствует.")); group.append(row);
-        row.name="current-story"; row.open=selected===story.id;
+        row.name="current-story"; row.dataset.story=story.id; row.open=selected===story.id;
         function selectStory(){
-          selected=story.id; saveSelection("story",selected);
+          selected=story.id; saveSelection("story",selected); onStory(selected);
         }
         summary.addEventListener("click",selectStory);
         summary.addEventListener("focus",selectStory);
@@ -138,7 +153,12 @@ function draftHierarchy(ctx,initialEdit,initialTree) {
     target.parentElement.open=true; target.focus();
   });
   draw(initialTree); showEditor(initialEdit);
-  return {element,commands:()=>commands,dispose:()=>release?.(),openEditor:()=>{
+  function select(id) {
+    selected=id;
+    saveSelection("story",id);
+    for (const row of list.querySelectorAll("details")) row.open=row.dataset.story===id;
+  }
+  return {element,select,commands:()=>commands,dispose:()=>release?.(),openEditor:()=>{
     showEditor(true);
     toggle.focus();
     element.scrollIntoView({block:"start"});
@@ -165,7 +185,49 @@ export async function mountCommandCenter(root,ctx) {
     picker.input.onchange=()=>ctx.selectRun(picker.input.value).catch(e=>{picker.input.value=run?.run_id || "draft";ctx.notice(e.message);});
     context.append(picker.wrap);
   }
-  const canvas=el("div"); root.append(context,bar.bar,canvas);
+  root.classList.add("command-center");
+  const canvas=el("div"), library=el("div",undefined,"command-library");
+  let activeInspector;
+  const nav=el("nav",undefined,"command-sections");
+  nav.setAttribute("aria-label","Разделы командного центра");
+  function jump(target) {
+    if (!target) return;
+    const offset=getComputedStyle(bar.bar).position==="sticky" ? bar.bar.offsetHeight+12 : 12;
+    window.scrollBy({top:target.getBoundingClientRect().top-offset});
+    target.focus({preventScroll:true});
+  }
+  function section(name,symbol,action) {
+    const link=ctx.btn(name,action);
+    link.prepend(icon(symbol));nav.append(link);return link;
+  }
+  section("К фазам","columns-3",()=>jump(root.querySelector('[data-command-zone="graph"]')));
+  if(!run) {
+    const toggle=section("Пресеты и шаблоны","layers",()=>{
+      const tools=library.querySelector("details");
+      if(!tools) return;
+      tools.open=!tools.open;
+      if(tools.open) jump(library);
+    });
+    toggle.setAttribute("aria-expanded","false");
+    library.addEventListener("toggle",e=>{
+      if(e.target.parentNode===library) toggle.setAttribute("aria-expanded",String(e.target.open));
+    },true);
+  }
+  const reviewLink=section("Согласование","check",()=>jump(root.querySelector(".mon-decisions")));
+  reviewLink.hidden=true;
+  section("Story","layout-grid",()=>jump(root.querySelector('[data-command-zone="stories"]')));
+  section("Live Log","terminal",()=>{activeInspector?.show("log");jump(activeInspector?.element);});
+  section("Отчёты","folder-open",()=>jump(root.querySelector(".run-reports"))).dataset.reports="";
+  if(run && !ctx.demo) {
+    const phone=section("Телефон","smartphone",async()=>{
+      const {showPhoneAccess}=await import("./phone-access.js");
+      await showPhoneAccess(ctx,run.run_id,phone);
+    });
+  }
+  if(runs.length) nav.append(context);
+  bar.bar.append(nav);
+  library.tabIndex=-1;
+  root.append(bar.bar,library,canvas);
   const hint=document.querySelector(".key-hint"); hint.hidden=false;
   let editor,storyCommands=[],dispose;
   ctx.setCommands(()=>[...(editor?.phaseCommands?.() || []),...(editor?.presetCommands?.() || []),...storyCommands]);
@@ -174,17 +236,18 @@ export async function mountCommandCenter(root,ctx) {
     if(!ctx.live()) return;
     bar.update(snapshot);
     const name=snapshot.config?.preset_name;
-    if(name) bar.presets.textContent=({fast:"Fast Track",standard:"Standard SDD",deep:"Deep Engineering"})[name] || name;
-    dispose=mountMonitor(canvas,{...ctx,view:"command",projectId:project.id,run:snapshot,
+    if(name) bar.presets.textContent=({fast:"Fast Track",standard:"Standard SDD",deep:"Deep Engineering",review:"Только Review"})[name] || name;
+    dispose=mountMonitor(canvas,{...ctx,jump,view:"command",projectId:project.id,run:snapshot,
       onGraph:value=>{editor=value;ctx.setGraph(value);},
+      onInspector:value=>{activeInspector=value;},
       onCommands:items=>{storyCommands=items;},
-      onState:state=>{if(ctx.live()) bar.update(state);},
+      onState:state=>{if(ctx.live()) {bar.update(state);reviewLink.hidden=!state.decision;}},
     });
   } else {
     const [config,models,tree]=await Promise.all([api(base+"/config"),api("/models"),api(base+"/hierarchy")]);
     if(!ctx.live()) return;
-    const stories=draftHierarchy(ctx,ctx.view==="hierarchy",tree);
-    const panes={config:el("div"),log:el("div"),diff:el("div"),browser:el("div")};
+    const stories=draftHierarchy(ctx,ctx.view==="hierarchy",tree,(id,value)=>editor?.selectContextStory(id,value));
+    const panes={log:el("div"),diff:el("div"),browser:el("div")};
     for(const [id,text] of [["log","События появятся после запуска задачи."],["diff","Рабочее дерево выделяется при запуске с фазой Build."],["browser","Здесь появятся действия браузера и снимки экрана во время запуска."]]){
       panes[id].append(el("p",ctx.demo ? {
         log:"Журнал исполнения доступен при запуске задачи локальным агентом.",
@@ -193,21 +256,36 @@ export async function mountCommandCenter(root,ctx) {
       }[id] : text,"muted"));
     }
     const params=new URLSearchParams(location.hash.slice(1)), initial=params.get("panel");
-    const inspector=commandInspector(panes,{initial:Object.hasOwn(panes,initial)?initial:"config",onSelect(id){
+    const inspector=commandInspector(panes,{initial,onSelect(id){
       saveSelection("panel",id);
       if(id==="diff" && !runs.length && task.worktree) explorer(panes.diff,ctx,task);
     }});
     canvas.tabIndex=0; canvas.dataset.commandZone="graph"; canvas.setAttribute("aria-label","Диаграмма фаз");
     const split=el("section",undefined,"mon-command-workspace preflight-workspace");
-    split.append(stories.element,inspector.element); root.append(split);
-    editor=mountGraph(canvas,{task,config,api,projectId:project.id,models,demo:ctx.demo,onEditHierarchy:stories.openEditor,
-      inspectorHost:panes.config,presetHost:bar.presets,onInspect:id=>{
-      saveSelection("phase",id); inspector.show("config");
-    }});
+    activeInspector=inspector;
+    const reports=runReports(ctx);
+    if(runs.length) {
+      const previous=el("div",undefined,"report-links");
+      previous.append(el("small","Прошлые запуски"));
+      for(const row of runs.slice(0,5)) {
+        const date=new Date(row.created_at).toLocaleString("ru-RU");
+        previous.append(ctx.btn(date+" · "+(statuses[row.status] || row.status),async()=>{
+          await ctx.selectRun(row.run_id);
+          if (new URLSearchParams(location.hash.slice(1)).get("r")===row.run_id) document.querySelector(".command-sections [data-reports]")?.click();
+        }));
+      }
+      reports.section.append(previous);
+    }
+    split.append(stories.element,inspector.element); root.append(split,reports.section);
+    editor=mountGraph(canvas,{task,config,api,runs,projectId:project.id,models,demo:ctx.demo,onEditHierarchy:stories.openEditor,
+      onSelectStory:stories.select,
+      presetHost:bar.presets,libraryHost:library,completionHost:reports.completion,
+      onSelectPhase:id=>saveSelection("phase",id)});
     if(params.has("phase")) editor.selectPhase(params.get("phase"),false);
     ctx.setGraph(editor);
+    bar.editorReady();
     ctx.setCommands(()=>[...editor.phaseCommands(),...editor.presetCommands(),...stories.commands(),
-      ...Object.keys(panes).map(id=>({label:"Панель · "+({log:"Live Log",diff:"Diff",browser:"Browser",config:"Phase Config"})[id],action:()=>inspector.show(id)}))]);
+      ...Object.entries(PANEL_NAMES).map(([id,label])=>({label:"Панель · "+label,action:()=>inspector.show(id)}))]);
     dispose=()=>{editor.destroy();stories.dispose();};
   }
   return ()=>{dispose?.();hint.hidden=true;};

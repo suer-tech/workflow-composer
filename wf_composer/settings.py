@@ -2,8 +2,31 @@
 
 from contextlib import closing, contextmanager
 import json
+from importlib.resources import files
 
 from .config import PHASES, normalise_config, valid_reviewer_name
+
+
+_CATALOG = json.loads(files("wf_composer").joinpath("static", "default-prompts.json").read_text("utf-8"))
+
+
+def effective_prompts(overrides):
+    """Version zero is bundled. Freeze the resolved text for each new run."""
+    snapshot = {}
+    for phase in PHASES:
+        saved = overrides.get(phase, {})
+        defaults = _CATALOG["phases"][phase]
+        records = snapshot[phase] = {}
+        for role in ("executor", "reviewer"):
+            text = defaults[role] + "\n\n" + _CATALOG[role + "Rules"]
+            records[role] = {"version": 0, "text": text}
+        # A project-wide reviewer instruction also governs roles without a saved override.
+        if "reviewer" not in saved:
+            for name, focus in _CATALOG["reviewers"].items():
+                text = "\n\n".join((defaults["reviewer"], focus, _CATALOG["reviewerRules"]))
+                records["reviewer:" + name] = {"version": 0, "text": text}
+        records.update(saved)
+    return snapshot
 
 
 _TABLES = (
@@ -140,7 +163,7 @@ class SettingsService:
                 (project_id, phase, role),
             )]
 
-    def prompt_snapshot(self, project_id):
+    def prompt_snapshot(self, project_id, *, include_defaults=False):
         snapshot = {}
         with closing(self.store.connect()) as db:
             for row in db.execute(
@@ -152,4 +175,4 @@ class SettingsService:
                 snapshot.setdefault(row["phase"], {})[row["role"]] = {
                     "version": row["version"], "text": row["text"],
                 }
-        return snapshot
+        return effective_prompts(snapshot) if include_defaults else snapshot

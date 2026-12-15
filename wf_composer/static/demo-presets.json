@@ -525,5 +525,178 @@
       "auto_commit": false,
       "report": true
     }
+  },
+  "review": {
+    "schema_version": 1,
+    "preset_name": "review",
+    "phases": {
+      "enrich": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "briefing": true,
+          "depth": "short",
+          "respondent": "human",
+          "code_research": false,
+          "use_glossary": true,
+          "use_kb": true,
+          "enrichment": "auto"
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "architect": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "mermaid": false,
+          "use_kb": true
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "plan": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "engine": "plan.md",
+          "auto_slice": false
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "test_first": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "cfg": false
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "build": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "browser_tool": false,
+          "max_corrections": 3
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "verify": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "post_code": false,
+          "language": "auto",
+          "checks": [
+            "test",
+            "lint"
+          ]
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "review": {
+        "enabled": true,
+        "model": null,
+        "settings": {
+          "trigger": "immediate",
+          "roles": [
+            "correctness"
+          ],
+          "adversarial": false,
+          "clean_runs_required": 1,
+          "threshold_verdict": "pass",
+          "thresholds": {
+            "cyclomatic": null,
+            "cognitive": null,
+            "duplication": null,
+            "crap": null
+          }
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      },
+      "approve": {
+        "enabled": false,
+        "model": null,
+        "settings": {
+          "condition": "always",
+          "triggers": []
+        },
+        "gate": {
+          "mode": "off",
+          "model": null,
+          "reviewers": [
+            "judge"
+          ],
+          "reviewer_models": {},
+          "max_retries": 2,
+          "human_condition": "always"
+        }
+      }
+    },
+    "completion": {
+      "auto_commit": false,
+      "report": true
+    }
   }
 }

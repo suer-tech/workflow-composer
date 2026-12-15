@@ -52,37 +52,45 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
             with closing(server.app.store.connect()) as db:
                 assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
             page.get_by_role("button", name="Применить предложение").click()
-            inspector = page.locator(".graph-inspector")
+            plan_lane = page.locator("[data-lane=plan][data-editing]")
             page.get_by_role("button", name="Открыть настройки Plan", exact=True).click()
-            inspector.get_by_label("Движок SDD").select_option("openspec")
-            inspector.get_by_label("Промпт исполнителя").fill("Use the saved plan instructions.")
-            inspector.get_by_label("Модель исполнителя").select_option("plan-writer")
-            page.get_by_role("button", name="Проверка результата", exact=True).click()
-            inspector.get_by_label("Режим проверки").select_option("hybrid")
-            inspector.get_by_label("Модель · Судья", exact=True).select_option("plan-judge")
-            inspector.get_by_label("Промпт ревьюера").fill("Check the button label.")
+            plan_lane.locator("[data-step=engine] summary").click()
+            plan_lane.locator(".timeline-general .timeline-disclosure > summary").click()
+            plan_lane.get_by_label("Движок SDD").select_option("openspec")
+            plan_lane.get_by_label("Промпт исполнителя").fill("Use the saved plan instructions.")
+            plan_lane.get_by_label("Модель исполнителя").select_option("plan-writer")
+            for name in ("Судья", *custom_judges, "Решение человека"):
+                plan_lane.get_by_label(name, exact=True).check()
+            plan_lane.locator("[data-step=gate] summary").click()
+            plan_lane.get_by_label("Модель · Судья", exact=True).select_option("plan-judge")
+            plan_lane.get_by_label("Промпт ревьюера").fill("Check the button label.")
             for name in custom_judges:
-                inspector.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
-            inspector.get_by_label("Модель · Lead QA", exact=True).select_option("plan-judge")
+                plan_lane.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
+            plan_lane.get_by_label("Модель · Lead QA", exact=True).select_option("plan-judge")
             for name in ("Security", "Correctness"):
-                inspector.get_by_label(name, exact=True).check()
-                inspector.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
-            inspector.get_by_label("Лимит повторов при отклонении").fill("4")
+                plan_lane.get_by_label(name, exact=True).check()
+                plan_lane.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
+            plan_lane.get_by_label("Лимит повторов при отклонении").fill("4")
+            page.locator("[data-edit-phase=plan]").click()
             expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
             page.reload()
-            for phase in ("verify", "review", "approve"):
+            for phase in ("verify", "approve"):
                 expect(page.locator(f'[data-phase={phase}]')).to_contain_text("Пропуск · Build выключен")
+            expect(page.locator("[data-lane=review]")).to_contain_text("Замечания → отчёт")
+            page.locator("[data-edit-phase=review]").click()
+            page.get_by_role("switch", name="Фаза Review").click()
+            page.locator("[data-edit-phase=review]").click()
+            expect(page.locator("[data-lane=review]")).to_have_count(0)
             page.get_by_role("button", name="Открыть настройки Plan", exact=True).click()
-            expect(inspector.get_by_label("Движок SDD")).to_have_value("openspec")
-            expect(inspector.get_by_label("Модель исполнителя")).to_have_value("plan-writer")
-            page.get_by_role("button", name="Проверка результата", exact=True).click()
-            expect(inspector.get_by_label("Модель · Судья", exact=True)).to_have_value("plan-judge")
+            expect(plan_lane.get_by_label("Движок SDD")).to_have_value("openspec")
+            expect(plan_lane.get_by_label("Модель исполнителя")).to_have_value("plan-writer")
+            expect(plan_lane.get_by_label("Модель · Судья", exact=True)).to_have_value("plan-judge")
             for name in custom_judges:
-                expect(inspector.get_by_label("Промпт · " + name, exact=True)).to_have_value(
+                expect(plan_lane.get_by_label("Промпт · " + name, exact=True)).to_have_value(
                     "Instructions for " + name)
                 assert server.app.settings.prompt_history(project["id"], "plan", "reviewer:" + name) == [
                     {"version": 1, "text": "Instructions for " + name}]
-            expect(inspector.get_by_label("Лимит повторов при отклонении")).to_have_value("4")
+            expect(plan_lane.get_by_label("Лимит повторов при отклонении")).to_have_value("4")
             page.get_by_role("button", name="Запустить задачу").click()
             with page.expect_response(lambda r: r.request.method == "POST"
                                       and r.url.endswith("/runs")) as launch:

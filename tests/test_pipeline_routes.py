@@ -13,6 +13,105 @@ class RoutingTests(unittest.TestCase):
         self.addCleanup(self.case.doCleanups)
         self.case.setUp()
 
+    def test_project_review_reports_findings_without_git_or_story_corrections(self):
+        from wf_composer.project_workspace import project_workspace
+        c = self.case
+        c.enable('review', 'verify', 'approve')
+        c.cfg['completion']['auto_commit'] = True
+        c.cfg['phases']['review']['settings'].update(trigger='pre_commit', clean_runs_required=3)
+        c.cfg['phases']['build']['settings']['max_corrections'] = 0
+        root = Path(c.project['path'])
+        source = root / 'app.py'
+        source.write_text('def first(xs): return xs[0]\n')
+        note = 'app.py:1 — empty input crashes'
+
+        def runner(**request):
+            c.calls.append(request)
+            return dict(status='ok', text=json.dumps({'verdict':'reject', 'feedback':note}))
+
+        c.engine.runner = runner
+        run = c.start(stories=[dict(id='A', title='first'), dict(id='B', title='second')],
+                      init_git=True, allow_empty_commit=True, merge=True)
+        state = c.wait(run, 'done')
+        self.assertEqual(len(c.calls), 1)
+        self.assertFalse(c.calls[0]['writable'])
+        self.assertEqual(c.calls[0]['workspace'], root)
+        self.assertIn('Review the existing project as correctness', c.calls[0]['prompt'])
+        self.assertNotIn('Current story:', c.calls[0]['prompt'])
+        self.assertFalse((root / '.git').exists())
+        self.assertEqual(source.read_text(), 'def first(xs): return xs[0]\n')
+        self.assertEqual(state['worktree_count'], 0)
+        self.assertEqual(state['delivery'], dict(status='disabled', commit=None, merged=False))
+        events = c.engine.events(run)
+        self.assertFalse(any(e['kind'].startswith('pre_commit_') for e in events))
+        self.assertEqual([(e['phase'],e['story_id']) for e in events if e['kind']=='phase_started'],
+                         [('review',None),('complete',None)])
+        files = {a['name']:(root / a['path']).read_text('utf-8') for a in state['artifacts']}
+        self.assertEqual(set(files), {'summary_report.md','review.json'})
+        self.assertEqual(json.loads(files['review.json'])['verdict'], 'reject')
+        self.assertIn(note, files['summary_report.md'])
+        overview, = project_workspace(c.store, c.project['id'])
+        self.assertTrue(overview['project_review'])
+        self.assertFalse(overview['planning_only'])
+        self.assertEqual(overview['story_phases'], {'A':'backlog','B':'backlog'})
+
+    def test_project_review_keeps_previous_story_progress(self):
+        from wf_composer.config import factory_preset
+        from wf_composer.project_workspace import project_workspace
+        c = self.case
+        c.enable('build')
+        (Path(c.project['path']) / '.wf-composer' / 'context_pack.md').write_text('Shared')
+        stories = [dict(id='A', title='first'),dict(id='B', title='second')]
+        c.wait(c.start(stories=stories, init_git=True, allow_empty_commit=True), 'done')
+        c.cfg = factory_preset('review')
+        for _ in range(2):
+            run = c.start(stories=stories + [dict(id='C', title='new')])
+            c.wait(run,'done')
+            task, = project_workspace(c.store, c.project['id'])
+            self.assertEqual(task['run_id'], run)
+            self.assertEqual(task['story_phases'], {'A':'done','B':'done'})
+            self.assertEqual(task['progress_sum'], 200)
+
+    def test_manual_project_review_honors_gate_and_clean_rounds_without_build(self):
+        c = self.case
+        c.enable('review')
+        review = c.cfg['phases']['review']
+        review['settings'].update(trigger='manual', clean_runs_required=2)
+        review['gate'].update(mode='agent', reviewers=['judge'], max_retries=1)
+        c.gates = [{'verdict':'reject','feedback':'Check again'}, {'verdict':'pass'}, {'verdict':'pass'}]
+        run = c.start()
+        choice = c.wait(run, 'waiting', 'offer_review')
+        self.assertFalse(c.calls)
+        c.decide(run, choice, 'review')
+        self.assertEqual(c.wait(run, 'done')['stories'], [])
+        self.assertEqual(len(c.calls), 6)
+        self.assertTrue(all(not call['writable'] for call in c.calls))
+        self.assertIn('Check again', c.calls[2]['prompt'])
+        self.assertEqual([e['phase'] for e in c.engine.events(run) if e['kind']=='phase_started'],
+                         ['review', 'review', 'review', 'complete'])
+        run = c.start()
+        c.decide(run, c.wait(run,'waiting','offer_review'), 'skip')
+        self.assertEqual([a['name'] for a in c.wait(run,'done')['artifacts']], ['summary_report.md'])
+        self.assertEqual(len(c.calls), 6)
+
+    def test_project_review_after_decomposition_keeps_task_context(self):
+        c = self.case
+        c.enable('enrich','plan','review')
+        c.cfg['phases']['enrich']['settings']['briefing'] = False
+        c.cfg['phases']['plan']['settings']['decomposition_mode'] = 'manual'
+        c.cfg['phases']['review']['settings']['clean_runs_required'] = 1
+        root = Path(c.project['path'])
+        (root / '.wf-composer' / 'glossary.md').write_text('Read-only project terminology')
+        run = c.start()
+        pause = c.wait(run,'waiting','manual_hierarchy')
+        tree = [{'id':'E','title':'Example','stories':[{'id':i,'title':i} for i in ('A','B')]}]
+        c.decide(run, pause, 'accept', {'epics':tree, 'hierarchy_revision':0})
+        c.wait(run, 'done')
+        self.assertEqual(len(c.calls), 2)
+        self.assertIn('Read-only project terminology', c.calls[-1]['prompt'])
+        self.assertIn('Plan revision 1', c.calls[-1]['prompt'])
+        self.assertIn('Review the existing project', c.calls[-1]['prompt'])
+
     def check_review_route(self, trigger, answer, approve):
         c = self.case
         c.enable('build', 'verify', 'review')
@@ -122,6 +221,8 @@ class RoutingTests(unittest.TestCase):
         c.decide(rid,proposal,'accept')
         final = c.wait(rid,'done')
         self.assertEqual([s['id'] for s in final['stories']], ['S'])
+        self.assertEqual(final['map_progress']['epics'], [
+            dict(id='E',title='Epic',description='Features',story_ids=['S'])])
         report = next(a for a in final['artifacts'] if a['name']=='summary_report.md')
         content = (Path(final['workspace']) / report['path']).read_text('utf-8')
         self.assertIn(revised,content)
@@ -166,7 +267,9 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual([s['id'] for s in c.wait(c.start(), 'done')['stories']], ['A', 'B'])
         from wf_composer.project_workspace import project_workspace
         overview, = project_workspace(c.store, c.project['id'])
-        self.assertEqual(overview['story_phases'], {'A': 'done', 'B': 'done'})
+        self.assertEqual(overview['story_phases'], {'A': 'backlog', 'B': 'backlog'})
+        self.assertTrue(overview['planning_only'])
+        self.assertEqual(overview['progress_sum'], 0)
 
     def test_empty_accepted_tree_keeps_whole_task_build(self):
         c = self.case
