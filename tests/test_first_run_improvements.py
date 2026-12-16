@@ -113,7 +113,8 @@ def test_gate_advice_and_pending_draft(case):
         {"id":"S1","title":"one","description":"work","depends_on":["S2"]},
         {"id":"S2","title":"two","description":"first"}]}]
     responses=iter(["old",json.dumps(dict(verdict="reject",feedback="old feedback")),
-        "corrected",json.dumps(dict(verdict="pass",feedback="open advice",findings=True)),json.dumps(tree)])
+        "corrected",json.dumps(dict(verdict="pass",feedback="open advice",findings=True)),json.dumps(tree),
+        json.dumps(dict(verdict="pass",feedback="ok"))])
     prompts=[]
     def runner(**kw):
         prompts.append(str(kw["prompt"]))
@@ -121,7 +122,8 @@ def test_gate_advice_and_pending_draft(case):
     case.engine.runner=runner
     rid=case.start()
     s=case.wait(rid,"waiting","hierarchy")
-    assert "old feedback" not in prompts[-1] and prompts[-1].count("open advice")==1
+    assert "old feedback" not in prompts[-2] and prompts[-2].count("open advice")==1
+    assert "S2" in prompts[-1] and "corrected" in prompts[-1]
     d=s["decision"]
     tree[0]["title"]="Updated Epic"
     state=case.engine.save_proposal(rid,dict(decision_id=d["decision_id"],revision=d["revision"],epics=tree))

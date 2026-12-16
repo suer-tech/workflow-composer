@@ -17,7 +17,8 @@ def test_build_feedback_and_independent_verify(case, tmp_path, monkeypatch):
     pi.catalog = {"openai-codex": ["fixture"]}
     pi.default_model = "pi/openai-codex/fixture"
     case.engine.runner = pi
-    case.enable("build", "verify")
+    case.enable("build", "verify", "review")
+    case.cfg["phases"]["review"]["settings"].update(clean_runs_required=1)
     case.cfg["phases"]["verify"]["settings"].update(checks=["test"], post_code=False)
     case.cfg["phases"]["build"]["gate"]["mode"] = "agent"
     log = tmp_path / "count"
@@ -28,7 +29,9 @@ def test_build_feedback_and_independent_verify(case, tmp_path, monkeypatch):
         if body["writable"]:
             assert body["checks"] == ("test",)
             got.append(on_event.run_check({"purpose":"test"}))
+            assert on_event.project_diff() == ""
             result = case.run_model(**body)
+            assert "first.txt" in on_event.project_diff()
             got.append(on_event.run_check({"purpose":"test"}))
             return result
         assert not hasattr(on_event, "run_check") and not body["checks"]
@@ -39,6 +42,10 @@ def test_build_feedback_and_independent_verify(case, tmp_path, monkeypatch):
     case.wait(rid, "done", timeout=60)
     assert [r["status"] for r in got] == ["failed", "passed"]
     assert log.read_text() == "xxx"
+    review = case.calls[-1]["prompt"]
+    assert "build_evidence" in review and "verified_snapshot" in review
+    assert '"status": "failed"' in review and '"status": "passed"' in review
+    assert "hidden" not in review
     assert all("hidden" not in r["output"] for r in got)
     events = case.engine.events(rid)
     assert len([e for e in events if e["kind"]=="agent_message" and "check" in e["payload"]]) == 2

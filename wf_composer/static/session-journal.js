@@ -1,12 +1,13 @@
 import {discussionView} from "./journal-discussion.js";
 import {phaseNames,roleNames} from "./transition-plan.js";
-import {estimate, requestUsage, renderUsage} from "./context-usage.js";
+import {estimate, requestUsage, renderUsage, documentDelivery} from "./context-usage.js";
 import {requestBlocks, systemSections} from "./transition-context.js";
 
 const stages = {revision:"Доработка артефакта",briefing:"Брифинг",panel_product_owner:"Брифинг · Product Owner",panel_engineer:"Брифинг · Engineer",
   panel_tester:"Брифинг · Tester",synthesis:"Сводка брифинга",research:"Исследование кода",decomposition:"Разбиение на Story",
   architect:"Архитектура",plan:"Планирование",cfg:"Карта ветвлений",tests:"Создание тестов",build:"Реализация",
   test_recovery:"Восстановление тестов",build_recovery:"Продолжение Build",
+  scope_hierarchy:"Проверка объёма Story",scope_graph:"Проверка карты до записи тестов",
   classification:"Классификация изменений",command:"Подбор команды",gate:"Проверка результата",review:"Ревью",complete:"Сообщение коммита"};
 const label = key=>stages[key] || phaseNames[key] || key;
 const runtime = call=>call.runtime === "pi" ? "Pi SDK" : "Codex CLI";
@@ -103,6 +104,7 @@ function inspect(box, request, call) {
       ? "Инструкции взяты из журнала Codex CLI. Полный сетевой запрос недоступен."
       : "Сохранено сообщение Workflow Composer. Внутренние инструкции среды недоступны.","mon-muted"));
     if(view==="Текст запроса") {body.append(node("pre",text)); return;}
+    for (const line of documentDelivery(request)) body.append(node("p",line,"mon-muted"));
     function part(title,value,layer=true) {
       const row=node("details");
       const summary=node("summary",title);
@@ -230,7 +232,10 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
       const elapsed=Date.parse(call.finished_at)-Date.parse(call.started_at);
       const row=node("li",null,"journal-finish");
       row.dataset.status=call.status;
-      row.append(node("strong","№"+call.index+" · "+(call.status==="failed"?"Ошибка":"Завершён")),
+      const verdict = event.payload.verdict;
+      const result = verdict==="reject" ? "Вердикт · отклонено" : verdict==="pass" ? "Вердикт · пройдено" :
+        call.status==="failed" ? "Ошибка" : call.status==="interrupted" ? "Прерван" : "Завершён";
+      row.append(node("strong","№"+call.index+" · "+result),
         node("span",[Number.isFinite(elapsed) && (elapsed/1000).toLocaleString("ru-RU")+" с",
           call.turns && "Запросов "+call.turns, call.peak && "Пик входа "+number(call.peak),
           call.input_tokens!=null && "Вход "+number(call.input_tokens),call.output_tokens!=null && "Выход "+number(call.output_tokens),

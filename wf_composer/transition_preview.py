@@ -99,7 +99,8 @@ def _assignment(ctx, reviewer, gate):
         return quality.tests_prompt(ctx, paths=target == "test_first" and
                                     ctx.config["phases"][target]["settings"]["cfg"])
     if target == "review" and reviewer == "adversarial":
-        return quality.verdict_prompt(quality.challenge_prompt("⟨Заключения выбранных ревьюеров⟩"))
+        evidence = ctx.read("verify.json") if ctx.story else None
+        return quality.verdict_prompt(quality.challenge_prompt("⟨Заключения выбранных ревьюеров⟩", evidence))
     if target == "review" and reviewer:
         return quality.verdict_prompt(quality.review_prompt(ctx, reviewer, ctx.read("verify.json") or "{}"))
     if target == "complete":
@@ -180,6 +181,10 @@ def preview(app, task, body):
     else:
         prompt = _assignment(ctx, reviewer, body.get("gate"))
     browser = target == "build" and role == "executor" and phases["build"]["settings"]["browser_tool"]
+    command = target == "verify" and not reviewer and (not phases[target]["settings"]["post_code"] or phases["test_first"]["enabled"])
+    if command:
+        files = {}
+        feedback = ""
     message, model = compose(config, prompts, target, task, ctx.story, files, prompt, role=role,
                              reviewer=reviewer, feedback=feedback, browser=browser)
     resumed = writing_tests or bool(ctx.story and role == "executor" and any(p in available for p in ("test_first", "build")))
@@ -190,8 +195,14 @@ def preview(app, task, body):
         if model != previous and any((m or "").startswith("pi/") for m in (model, previous)):
             resumed = False
     options = model_parameters(config,target,message.assembly["recipient"],model)
+    if command:
+        options = dict(options, session="fresh")
+        notes.append("Подбор команды запускается отдельно. Composer добавит сведения об окружении и доступных инструментах.")
     if options.get("session") == "fresh":
         resumed = False
+    if resumed and role == "executor" and target in ("test_first", "build", "verify"):
+        notes.append("Предпросмотр показывает полные документы. При запуске Composer проверит историю сессии "
+                     "и сможет сослаться на уже переданные версии. Фактический состав виден в журнале.")
     if options.get("session") == "continue" and not resumed:
         notes.append("При повторном вызове того же получателя будет использована его сохранённая сессия.")
     result = dict(describe(message, files, resumed), model=model, notes=notes, assembly=message.assembly,
@@ -207,7 +218,7 @@ def preview(app, task, body):
         writable = role == "executor" and (target == "build" or
             (target == "verify" and phases["verify"]["settings"]["post_code"] and not phases["test_first"]["enabled"]) or
             (target == "test_first" and (writing_tests or not phases[target]["settings"]["cfg"])))
-        diff = "build" in active and target in ("build", "verify", "review", "approve")
+        diff = not command and "build" in active and target in ("build", "verify", "review", "approve")
         disabled = tuple(options.get("disabled_tools", []))
         from .build_checks import purposes
         checks = purposes(config) if writable and target == "build" and "verify" in active and "run_check" not in disabled else ()

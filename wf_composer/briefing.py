@@ -1,5 +1,6 @@
 """Bounded panel interview. Stable IDs are local to the task's briefing."""
 import json
+import re
 from difflib import SequenceMatcher
 
 
@@ -22,6 +23,18 @@ def _batches(ids, positions):
         size += amount
     if batch:
         yield batch
+
+
+def _positions(raw, agenda):
+    values = _object(raw)
+    if values:
+        return {k:v.strip() for k,v in values.items() if k in agenda and isinstance(v,str) and v.strip()}
+    if len(agenda) == 1 and not raw.lstrip().startswith(("{", "[")):
+        return {next(iter(agenda)):raw.strip()}
+    blocks = re.split(r"(?m)^[ \t]*(?:#{1,6}[ \t]*)?(\d+)[.)][ \t]+",raw)
+    if blocks[1::2] == [str(i+1) for i in range(len(agenda))]:
+        return {k:v.strip() for k,v in zip(agenda,blocks[2::2])}
+    return {}
 
 
 def panel(ctx, settings, source, first, deep):
@@ -58,40 +71,27 @@ def panel(ctx, settings, source, first, deep):
         agenda = {v["id"]:v["question"] for v in current}
         checkpoint()
         roles = {}
-        structured = True
         for role in ("product owner","engineer","tester"):
             raw = ask(f"Answer each interview question independently as the {role} on an AI panel. "
                       "Return JSON mapping question IDs to concise answers. Mark assumptions and disagreements.\n"
                       +source+"\nPrior answers:\n"+"\n".join(transcript)+"\nQuestions:\n"+json.dumps(agenda,ensure_ascii=False),
                       "panel_"+role.replace(" ","_"))
-            positions = _object(raw)
-            if not positions:
-                # Older agents sometimes return numbered Markdown. Preserve their original
-                # positions and use the single-question contract for this round only.
-                import re
-                structured = False
-                blocks = re.split(r"(?m)^\s*(?:#{1,6}\s*)?\d+[.)]\s+",raw)[1:]
-                positions = dict(zip(agenda,blocks)) if len(blocks)==len(agenda) else dict.fromkeys(agenda,raw)
+            positions = _positions(raw, agenda)
             missing = [k for k in agenda if not positions.get(k)]
             if missing:
                 more = ask(f"As {role}, return only missing answers as a JSON object keyed by ID.\n"+source+
                            "\n"+json.dumps({k:agenda[k] for k in missing},ensure_ascii=False),"panel_"+role.replace(" ","_"))
-                positions.update({k:v for k,v in _object(more).items() if k in missing})
+                positions.update(_positions(more, missing))
             roles[role] = positions
             for q in current:
                 q.setdefault("opinions",{})[role] = positions.get(q["id"],"")
             checkpoint()
         answers={}
-        for batch in (_batches(agenda,roles) if structured else ([k] for k in agenda)):
+        for batch in _batches(agenda,roles):
             missing=batch
             for attempt in range(2):
                 payload={k:dict(question=agenda[k],opinions={r:v.get(k) for r,v in roles.items()}) for k in missing}
                 ctx.item["summary_ids"]=missing
-                if not structured:
-                    raw=ask("Synthesize the panel's responses to this question. Preserve assumptions and disagreements.\n"+
-                            json.dumps(payload,ensure_ascii=False)+"\nQuestion: "+agenda[missing[0]],"synthesis")
-                    answers[missing[0]]={"answer":raw,"status":"assumption"}
-                    break
                 raw=ask("Synthesize the panel's responses to each question. No tools. Preserve disagreements. "
                         "A panel assumption is never owner approval. Return ONLY JSON keyed by ID, each value "
                         'an object with answer (text) and status (resolved, assumption or open).\n'+

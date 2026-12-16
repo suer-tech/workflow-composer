@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 from .codex import public_message, run_codex
 from .model_context import compose, describe, model_parameters, Prompt, part
+from . import session_documents
 from .attempts import recommendations
 from .pi_runner import PiRunner, PiTimeout, pi_limits, pi_tools
 from .engine_storage import dump, now, record, tx, uid
@@ -143,13 +144,15 @@ class RunContext:
         tool_enabled = bool(self.engine.browser and self.sid and phase == 'build' and
                             cfg['settings'].get('browser_tool') and role == 'executor')
         files = {'context_pack.md': pack}
+        if phase == "plan" and (reviewer == "judge" or stage == "decomposition"):
+            files["architecture.md"] = self.read("architecture.md")
         if phase in ('test_first','build','verify','review'):
             files.update({name:self.read(name) for name in ('plan.md','architecture.md')})
-        if stage in ("test_recovery","build_recovery"):
+        if stage in ("test_recovery","build_recovery","command"):
             # The original artifacts are still available through read_artifact.
             files = {}
         feedback = self.item.get("feedback", "")
-        if stage in ("classification", "decomposition"):
+        if stage in ("classification", "decomposition", "command"):
             feedback = ""
         if self.sid and stage not in ("classification", "command", "synthesis", "briefing"):
             # The executor and the reviewer must evaluate the same approved scope.
@@ -231,7 +234,7 @@ class RunContext:
             self.check_workspace(binding_only=True)
         model = model or self.state.get('default_model')
         options = model_parameters(self.config, self.phase, recipient, model)
-        if stage in ("test_recovery","build_recovery"):
+        if stage in ("test_recovery","build_recovery","command"):
             options = dict(options, session="fresh")
         if stage == "build_recovery":
             options["recovering"] = True
@@ -240,8 +243,9 @@ class RunContext:
         if stage == "synthesis" and self.state.get("brief_policy"):
             options=dict(options,disabled_tools=["read","ls","find","grep","read_artifact","project_diff"])
         runner = self.engine.runner
+        streams_events = isinstance(runner, PiRunner) or (runner.func if isinstance(runner, partial) else runner) is run_codex
         using_pi = isinstance(runner, PiRunner) and (model or '').startswith('pi/')
-        with_diff = using_pi and 'build' in self.state['phases'] and self.phase in ('build','verify','review','approve')
+        with_diff = using_pi and stage != 'command' and 'build' in self.state['phases'] and self.phase in ('build','verify','review','approve')
         checks = ()
         if (using_pi and writable and self.phase == "build" and role == "executor" and not reviewer
                 and "verify" in self.state["phases"] and "run_check" not in options.get("disabled_tools", ())):
@@ -261,6 +265,19 @@ class RunContext:
             sessions = self.item.setdefault("isolated_sessions", {})
             session_key = turn_key.rsplit("/", 1)[0] if turn_key else None
             previous = sessions.get(session_key, {}) if continuation else {}
+        paths = self.state.get('artifacts', {})
+        available = {**paths.get('', {}), **paths.get(self.sid, {})}
+        reuse = (self.sid and role == "executor" and not reviewer and not continuation
+                 and self.phase in ("test_first", "build", "verify") and options.get("session") != "fresh"
+                 and (not using_pi or "read_artifact" not in options.get("disabled_tools", ())))
+        history = set()
+        if reuse and streams_events:
+            history = session_documents.verified_history(
+                previous, self.workspace, runner.home if using_pi else None, model, prompt)
+            if history is None:
+                previous = {}
+        prompt, delivery, documents = session_documents.prepare(
+            prompt, previous, available, history or set(), pi=using_pi)
         call_id = uid()
         with tx(self.engine.store) as db:
             db.execute("""INSERT INTO calls(call_id,run_id,task_id,project_id,story_id,phase,role,model,
@@ -269,9 +286,17 @@ class RunContext:
                  model,previous.get('session_id'),now(),reviewer or role,self.item['id']))
             if writable:
                 self.item['pending_write'] = call_id
-            paths = self.state.get('artifacts', {})
-            artifacts = set(paths.get('', {})) | set(paths.get(self.sid, {}))
+            artifacts = set(available)
+            if self.phase != "enrich" and self.state.get("filtered_brief"):
+                # The original transcript and decisions remain available in the owner's audit.
+                artifacts.difference_update(("brief.md", "questions.json", "scope-decisions.json"))
+            if stage == "command":
+                artifacts.clear()
             request = describe(prompt, artifacts, bool(previous.get('session_id')))
+            if delivery:
+                request["documents"] = delivery
+            if history is None:
+                request["session_restored"] = True
             self.item.update(active_stage=stage or self.phase, active_reviewer=reviewer)
             self.item["activity"]={"can_interrupt":using_pi and not writable, **(pi_limits(options) if using_pi else {})}
             if using_pi:
@@ -304,8 +329,20 @@ class RunContext:
 
         if checks:
             def check(args):
+                def snapshot():
+                    return check_run_workspace(self.engine.store, self.task["id"], self.run_id,
+                                               self.workspace, snapshot=True)
+                before = snapshot()
                 result = run_check(self, args)
                 metadata = {k:v for k,v in result.items() if k in ("purpose","project","exit_code","status")}
+                if result.get("status") in ("passed", "failed"):
+                    metadata.update(snapshot=before, files=result["files"])
+                    after = snapshot()
+                    if after != before:
+                        metadata["after"] = after
+                    # Keep redacted excerpts in the private evidence, never in the event stream.
+                    records = self.data.setdefault("build_checks", [])
+                    records.append(dict(metadata, output_tail=result["output"][-400:]))
                 label = " · ".join(str(metadata[k]) for k in ("purpose","project","status") if k in metadata)
                 on_event("agent_message", {"text":"Pi · run_check · " + label, "check":metadata})
                 return result
@@ -313,7 +350,6 @@ class RunContext:
             on_event.checks = checks
         if using_pi and not writable:
             on_event.register_cancel = lambda callback: self.engine.cancellations.update({self.run_id: callback})
-        streams_events = isinstance(runner, PiRunner) or (runner.func if isinstance(runner, partial) else runner) is run_codex
         if streams_events:
             kwargs['on_event'] = on_event
             if options:
@@ -324,7 +360,13 @@ class RunContext:
                 kwargs['artifacts'] = {name: self.read(name) for name in artifacts}
                 if with_diff:
                     from .git_ops import task_diff
-                    kwargs['diff'] = task_diff(self.engine.store, self.task['id'], run_id=self.run_id)['diff']
+                    def current_diff():
+                        data = task_diff(self.engine.store, self.task['id'], run_id=self.run_id)
+                        if not data["available"]:
+                            raise ValueError("Project diff unavailable")
+                        return data["diff"]
+                    on_event.project_diff = current_diff
+                    kwargs['diff'] = ""  # bridge requests the current tree on each tool call
             result = runner(**kwargs)
             if stage=="command" and result.get("status")=="ok":
                 from .check_safety import validate_args
@@ -370,16 +412,23 @@ class RunContext:
                 output_tokens=?,finished_at=?,model=COALESCE(?,model) WHERE call_id=?""",(
                 result['status'],result.get('error'),result.get('session_id'),result.get('input_tokens'),
                 result.get('cached_input_tokens'),result.get('output_tokens'),now(),result.get('model'),call_id))
+            snapshot = request.get("pi") or request.get("cli") or {}
             if ok:
                 if turn_key is not None:
                     self.item.setdefault('calls', {})[turn_key] = result['text']
                 if session_key:
-                    sessions[session_key] = {k:result.get(k) for k in ('session_id','session_usage')}
+                    sessions[session_key] = session_documents.receipt(result, model, documents, snapshot, prompt)
             if not unsafe_retry:
                 self.item.pop('pending_write', None)
             completed = {"call_id":call_id}
+            if reviewer and ok:
+                try:
+                    verdict = json.loads(result["text"].strip().removeprefix("```json").removesuffix("```").strip())
+                except (ValueError, KeyError, AttributeError):
+                    verdict = None
+                if isinstance(verdict,dict) and verdict.get("verdict") in ("pass","reject"):
+                    completed["verdict"] = verdict["verdict"]
             # Live Log receives counters only. Prompt and response stay in the private inspector.
-            snapshot = request.get("pi") or request.get("cli") or {}
             counts = snapshot.get("usage")
             if isinstance(counts, list):
                 counts = counts[-1] if counts else None

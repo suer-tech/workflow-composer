@@ -395,6 +395,9 @@ class Application:
                     return [dict(row) for row in con.execute(
                         "SELECT run_id,status,phase,story_id,created_at,updated_at FROM runs "
                         "WHERE task_id=? ORDER BY created_at DESC,rowid DESC", (tid,))]
+            case "launch-roles", True:
+                from .model_context import launch_roles
+                return launch_roles(required(body, "config", dict), self.engine.runner)
             case "runs", True:
                 return self.start(task, body)
             case "tree", False:

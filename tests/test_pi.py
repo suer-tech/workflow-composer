@@ -42,6 +42,10 @@ def test_preview_cache_tracks_project_instructions(tmp_path, monkeypatch):
 def test_pi_tools_and_session(tmp_path):
     subprocess.run(["node","--input-type=module","-",str(tmp_path)],cwd=SDK,timeout=45,check=True,
                    input=Path(__file__).with_name("pi_sdk.mjs").read_bytes())
+    from wf_composer.session_documents import _pi_messages, digest
+    sid = (tmp_path/"resumed-session.txt").read_text()
+    messages = _pi_messages((tmp_path/"private"/"sessions").resolve(), sid, (tmp_path/"repo").resolve())
+    assert messages == {digest("Build example"), digest("Review")}
 
 
 @requires_pi
@@ -145,6 +149,7 @@ def test_explicit_cli_overrides_pi_default_and_displays_journal(graph_browser, m
     panel = page.locator(".transition-context")
     expect(panel.locator(".context-meta")).to_contain_text("Codex CLI")
     expect(panel).to_contain_text("Базовые инструкции Codex CLI")
+    expect(panel).to_contain_text("context_pack.md · целиком")
     expect(panel.get_by_role("progressbar")).to_have_attribute("aria-valuenow","20000")
     expect(panel.locator(".token-budget")).to_contain_text("Свободно 180 000")
     expect(panel.locator(".token-budget")).to_contain_text("10%")
@@ -203,6 +208,7 @@ def test_pi_turns_in_transition_panel(graph_browser, monkeypatch):
     page.get_by_role("button",name="Live Log",exact=True).click()
     log = page.locator(".mon-live-log")
     log.get_by_text("Запрос и ответ",exact=True).click()
+    expect(log.locator(".journal-body")).to_contain_text("context_pack.md · целиком")
     log.get_by_role("button",name="Текст запроса").click()
     expect(log.locator(".journal-body pre")).not_to_contain_text("Fixture file")
     expect(log.locator(".journal-inspect .token-budget")).to_contain_text("10%")
@@ -239,6 +245,8 @@ def test_pipeline_pi_scopes_and_artifacts(tmp_path, monkeypatch):
         requests = []
         def respond(body, on_event):
             requests.append(body)
+            if body.get("liveDiff"):
+                body["observed_diff"] = on_event.project_diff()
             pi.default_model = "pi/google/other"
             return dict(c.run_model(**body), pi={"blocks":[{"role":"system","text":"Pi test"}],"turns":[[0]]})
         monkeypatch.setattr(pi,"_invoke",respond)
@@ -255,7 +263,7 @@ def test_pipeline_pi_scopes_and_artifacts(tmp_path, monkeypatch):
         assert log[2]["resumed"] and not log[3]["resumed"]
         assert "plan.md" in requests[1]["artifacts"]
         assert requests[-1]["parameters"] == {"thinking":"high","disabled_tools":["ls"]}
-        assert "first.txt" in requests[-1]["diff"]
+        assert "first.txt" in requests[-1]["observed_diff"]
         assert "implementation.md" in requests[-1]["artifacts"]
         actual = recorded_request(c.store, rid, "build")["request"]
         assert actual["pi"]["blocks"][0]["text"] == "Pi test"

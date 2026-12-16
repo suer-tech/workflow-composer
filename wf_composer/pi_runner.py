@@ -147,6 +147,7 @@ class PiRunner:
             timeout = limits["timeout"] if running else 200 if oauth else 30
             idle = limits["idle_timeout"] if running else timeout
             run_check = getattr(on_event, "run_check", None) if running and body.get("writable") else None
+            diff_reader = getattr(on_event, "project_diff", None) if running else None
             checking = Event()
             start = last = monotonic()
             finished = Event()
@@ -189,7 +190,7 @@ class PiRunner:
                 try:
                     proc.stdin.write(json.dumps(body, ensure_ascii=False).encode() + b"\n")
                     proc.stdin.flush()
-                    if not run_check:
+                    if not (run_check or diff_reader):
                         proc.stdin.close()
                 except BrokenPipeError:
                     pass
@@ -205,13 +206,18 @@ class PiRunner:
                         last = monotonic()
                     if oauth and event.get("url", "").startswith("https://auth.openai.com/"):
                         self.pending = {"url": event["url"]}
-                    elif "checkId" in event and run_check:
+                    elif "checkId" in event and (run_check or diff_reader):
                         checking.set()
                         try:
                             if expired or proc.poll() is not None:
                                 continue
                             try:
-                                response = run_check(event.get("check"))
+                                if event.get("operation") == "diff" and diff_reader:
+                                    response = {"diff":diff_reader()}
+                                elif event.get("operation", "check") == "check" and run_check:
+                                    response = run_check(event.get("check"))
+                                else:
+                                    response = {"status":"unavailable"}
                             except Exception:
                                 response = {"status":"unavailable", "error":"Composer check failed."}
                             reply = {"checkId":event["checkId"], "result":response}
@@ -385,7 +391,7 @@ class PiRunner:
         result = self._invoke(dict(action="run", provider=provider,id=model_id, workspace=str(workspace),
                                    prompt=prompt,session_id=session_id,writable=writable,diff=diff,
                                    artifacts=artifacts or {},parameters=parameters or {},
-                                   checks=getattr(on_event, "checks", ())),on_event)
+                                   liveDiff=hasattr(on_event, "project_diff"), checks=getattr(on_event, "checks", ())),on_event)
         if result["status"] == "ok" and on_event:
             message = public_message(result["text"])
             if message:

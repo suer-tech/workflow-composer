@@ -2,6 +2,16 @@
 export const estimate = text => Math.ceil((text.length + (text.match(/[^\x00-\x7F]/g)?.length || 0)) / 4);
 const valid = n => Number.isSafeInteger(n) && n >= 0;
 const fmt = n => n.toLocaleString("ru-RU");
+export function documentDelivery(request) {
+  const rows = (request.documents || []).map(doc=>{
+    const mode = doc.mode === "history"
+      ? "из истории сессии · сообщение короче на " + fmt(doc.omitted) + " зн."
+      : "целиком · " + fmt(doc.characters) + " зн.";
+    return doc.name + " · " + mode + " · SHA-256 " + doc.version.slice(0,12);
+  });
+  if(request.session_restored) rows.unshift("Файл сессии недоступен. Composer начал новую сессию с полными документами.");
+  return rows;
+}
 const item = (tag,text) => {
   const el=document.createElement(tag);
   el.textContent=text;

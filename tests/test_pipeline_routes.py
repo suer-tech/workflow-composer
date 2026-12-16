@@ -229,7 +229,9 @@ class RoutingTests(unittest.TestCase):
         if action!='accept':
             self.assertNotIn(initial, content)
         judges = [call for call in c.calls if 'Assess this phase output' in call['prompt']]
-        self.assertEqual(len(judges), 2 if action=='edit_review' else 1)
+        hierarchy = [j for j in judges if "Оцени только предложенную иерархию" in j["prompt"]]
+        self.assertEqual(len(hierarchy), 1)
+        self.assertEqual(len(judges) - len(hierarchy), 2 if action=='edit_review' else 1)
 
     def test_plan_accept_after_limit_continues_auto_slice(self):
         self.check_manual_plan('accept')

@@ -1,3 +1,4 @@
+import {phaseNames,roleNames} from "./transition-plan.js";
 import {factoryPrompt} from "./default-prompts.js";
 import {icon, setupCommands, setupTheme, setupShortcuts, trackDraft, trackFields, hasDraft, confirmDiscard} from "./shell.js";
 import {showConnections} from "./connections.js";
@@ -319,10 +320,39 @@ async function launchDialog(p,t){
   const git=usesBuild?await api("/projects/"+esc(p.id)+"/branches"):{};
   const branch=field("Базовая ветка","select",{items:(git.branches||[]).map(b=>[b,b]),value:git.branch});
   const nodes=usesBuild&&git.branches?.length?[branch.wrap]:[];
+  let roles=[];
+  try {
+    roles=await api("/tasks/"+esc(t.id)+"/launch-roles",{config:editor.getConfig()});
+  } catch(error) {
+    if(error.status!==404) throw error;
+    nodes.push(el("p","Обновите локальный сервер Composer для просмотра моделей перед запуском."));
+  }
+  if(roles.length) {
+    const runtimes=[...new Set(roles.map(r=>r.runtime))];
+    const section=el("details"), list=el("div",null,"stack");
+    section.open=runtimes.length>1;
+    section.append(el("summary","Агенты · "+runtimes.join(" + ")),list);
+    if(section.open) list.append(el("strong","В этом запуске используются разные адаптеры."));
+    for(const r of roles){
+      const name=(r.kind==="gate"?"Проверка фазы · ":"")+(Object.hasOwn(roleNames,r.role)?roleNames[r.role]:r.role);
+      const row=el("div");
+      row.append(el("strong",phaseNames[r.phase]+" · "+name),el("div",
+        [r.runtime,r.model || "Модель по умолчанию",r.thinking ? r.thinking+(r.auto?" (авто)":"") : "Авто",r.inherited && "модель унаследована"].filter(Boolean).join(" · ")));
+      list.append(row);
+    }
+    list.append(el("small","Для автоматических параметров показаны доступные настройки адаптера. Фактические значения можно сверить в журнале."));
+    nodes.push(section);
+  }
+  if(phases.review.enabled){
+    const s=phases.review.settings;
+    const adaptive=s.adaptive_rounds && usesBuild && phases.verify.enabled && s.clean_runs_required>1;
+    nodes.push(el("p","Review · чистых раундов подряд "+(adaptive?"1 или "+s.clean_runs_required+" в зависимости от риска":s.clean_runs_required)));
+  }
   const budget={};
   if(phases.enrich.enabled && phases.enrich.settings.briefing && phases.enrich.settings.respondent==="ai_panel"){
     const details=el("details"), group=el("div",null,"stack");
     details.append(el("summary","Брифинг · лимиты и расход Enrich"),group);
+    if(phases.enrich.settings.depth==="adaptive") group.append(el("p","Авто · один вызов на поиск существенных вопросов. Если вопросов нет, группа экспертов не запускается."));
     group.append(el("p","Обычно 5 вызовов на первый раунд · вопросы, три эксперта и общая сводка. Уточнения и длинные ответы потребуют дополнительных вызовов. Новый раунд только по согласованию."));
     for(const [key,label,value,max] of [["questions","Вопросов в раунде",24,100],["rounds","Максимум раундов",3,10],["tokens","Токенов до запроса продления",500000,100000000],["seconds","Время вызовов до продления, с",1200,86400]]){
       const f=field(label,"number",{value});

@@ -136,6 +136,12 @@ def retry_measurement(ctx, replacements):
     digests.update(replacements)
     ctx.item = following
     following.update(verify_scope=scope, local_checks=digests)
+    # Older queues copied a failed measurement into every subsequent review.
+    for step in state["queue"][1:]:
+        if step.get("story_id") != sid or step["phase"] not in ("verify", "review"):
+            break
+        if step.get("feedback") == previous["result"].get("feedback"):
+            step.pop("feedback", None)
     for purpose, digest in digests.items():
         local_check(ctx, purpose, digest)
     cache = {}

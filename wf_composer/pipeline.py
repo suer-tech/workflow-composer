@@ -16,6 +16,7 @@ from .model_context import Prompt, part
 from .revision import OUTPUTS, prepare_revision, previous_output
 from .test_recovery import offer, inspect_tests, inspect_build, resume_timeout
 from .pi_runner import PiTimeout
+from . import scope_review
 
 class DecisionConflict(ValueError):
     pass
@@ -30,7 +31,8 @@ def cycle(phases, story):
 
 def _return_steps(phases, story, start, source, feedback):
     # Reuse prior documents and intact tests. Always measure and review changed code afresh.
-    return [item(phase, story, feedback=feedback, revise=phase not in ("verify", "review"),
+    return [item(phase, story, feedback="" if source == "verify" and phase in ("verify", "review") else feedback,
+                 revise=phase not in ("verify", "review"),
                  recheck=phase == "verify",
                  **({"return_from": source} if phase == start else {}))
             for phase in phases[phases.index(start):] if phase != "approve"]
@@ -74,6 +76,15 @@ def output_prompt(ctx, reviewer, result_text):
                 "verify": "verify.json", "review": "review.json"}.get(ctx.phase)
     parts = [part("Задание ревьюеру", reviewer, instruction),
              part("Результат фазы", ctx.phase, result_text, "\n", artifact)]
+    if ctx.phase == "enrich" and reviewer == "judge" and ctx.config["phases"]["enrich"]["settings"].get("scope_decider"):
+        parts.insert(1, part("Спорные требования", "Enrich", scope_review.ENRICH_SCOPE))
+    if reviewer == "judge" and ctx.phase in ("enrich", "architect", "plan", "test_first"):
+        parts.insert(-1, part("Соразмерность", "Судья",
+            "Проверь, соразмерны ли документ, Story или граф задаче и рискам. Выяви повтор ТЗ, плана, "
+            "истории работы, дубли проверок и новые обязательства без основания. Укажи, что можно убрать "
+            "без потери требований, решений, ограничений и проверок. Если повторы скрывают обязательный "
+            "результат или расширяют объём, верни reject. Для безвредных повторов дай рекомендацию "
+            "с findings=true без нового цикла. Не отклоняй за длину или необходимую детализацию."))
     if ctx.phase == "approve":
         parts.append(part("Рекомендация", "Approve",
                           "Give an advisory verdict on all stories with a reason in feedback for the human decision.", "\n"))
@@ -181,7 +192,7 @@ class Engine:
             prompts=SettingsService(self.store).prompt_snapshot(task['project_id'], include_defaults=True),
             commands=commands,
             counts={},clean={},signals=[],review_choice={},merge=merge,
-            brief_policy=limits)
+            brief_policy=limits, scope_review=True)
         with tx(self.store) as db:
             try:
                 db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(run_id,task_id,project['id'],
@@ -351,6 +362,9 @@ class Engine:
             actions.append('accept_generated')
             details['generated'] = generated
             details.setdefault('feedback', 'Показана ваша версия. Предложение Plan доступно отдельно.')
+        if step.get("hierarchy_advice"):
+            details["feedback"] = (details.get("feedback", "") + "\nСудья по Story · " +
+                                   step["hierarchy_advice"]).strip()
         return actions, details
 
     def save_proposal(self, run_id, body):
@@ -385,6 +399,9 @@ class Engine:
             if action not in d['actions']:
                 raise ValueError('Unavailable decision action')
             step = s['queue'][0]
+            if action in ("replace_measurement", "compare_mutations"):
+                from .measurement_recovery import replace
+                replace(RunContext(self, row, s), d, action, args)
             if action in ("inspect_tests","complete_tests","inspect_build","complete_build"):
                 build = action.endswith("_build")
                 stage = "build_recovery" if build else "test_recovery"
@@ -506,6 +523,10 @@ class Engine:
                         changed = self.hierarchy.update_in_transaction(db, row['task_id'], 'accept', tree,
                                                                       step['hierarchy_revision'])
                         step['resolved_hierarchy'] = changed['accepted']
+                        if step.get("hierarchy_advice") and tree == step.get("generated_proposal"):
+                            for entry in s["results"]:
+                                if entry["attempt_id"] == step["id"]:
+                                    entry["hierarchy_advice"] = step["hierarchy_advice"]
                 step.setdefault('answers',{})[key]={'action':action,'args':args}
                 if d['kind'].startswith('register_') and action=='reject':
                     step['rejected_registration'] = key
@@ -637,7 +658,7 @@ class Engine:
                 state['artifacts'].get(sid, {}).pop(name, None)
 
     def _step(self,ctx):
-        from .phase_content import execute_content, propose_hierarchy
+        from .phase_content import execute_content, propose_hierarchy, parse_hierarchy
         from .phase_quality import execute_quality
         from .phase_delivery import finish
         p,s,step=ctx.phase,ctx.state,ctx.item
@@ -702,8 +723,9 @@ class Engine:
                 ctx.ask('manual_hierarchy', 'Введите Epic и Story, затем утвердите иерархию.', ['accept'])
             elif settings['auto_slice'] and 'resolved_hierarchy' not in step:
                 if 'proposal' not in step:
-                    revision=self.hierarchy.get(ctx.task['id'])['revision']
+                    revision=step.setdefault("proposal_base", self.hierarchy.get(ctx.task['id'])['revision'])
                     proposal=propose_hierarchy(ctx)
+                    proposal=scope_review.review_draft(ctx, proposal, stage="scope_hierarchy", parse=parse_hierarchy)
                     with tx(self.store) as db:
                         current = self.hierarchy._read(db, ctx.task['id'])
                         changed = current['revision'] != revision
@@ -729,8 +751,15 @@ class Engine:
         if p=='review' and not result.get('defect'):
             key=ctx.sid or ''
             n=s['clean'].get(key,0)+1
+            from .phase_quality import review_rounds
+            required = review_rounds(ctx, result)
+            settings = ctx.config["phases"][p]["settings"]
+            if settings.get("adaptive_rounds") and n == 1:
+                ctx.checkpoint("review_policy", {"text":f"Чистых раундов требуется · {required}" +
+                               (" · небольшая проверенная правка" if required < settings["clean_runs_required"]
+                                else " · по настройкам"), "required":required})
             s['clean'][key]=n
-            if n<ctx.config['phases'][p]['settings']['clean_runs_required']:
+            if n < required:
                 return [item('review',ctx.sid)]
         return []
 
@@ -777,9 +806,11 @@ class Engine:
         step['transition_event']='review_deferred'
         return []
 
-    def _review_output(self,ctx,result,reviewer):
+    def _review_output(self,ctx,result,reviewer,*,stage=None,focus=None):
         prompt = output_prompt(ctx, reviewer, dump(result))
-        answer=ctx.call(prompt,role='reviewer',reviewer=reviewer)
+        if focus:
+            prompt = Prompt([*prompt.parts, part("Границы проверки", "Судья", focus)])
+        answer=ctx.call(prompt,role='reviewer',reviewer=reviewer,stage=stage)
         try:
             verdict=json.loads(answer.strip().removeprefix('```json').removesuffix('```').strip())
             if verdict['verdict'] not in ('pass','reject'):
@@ -801,7 +832,14 @@ class Engine:
         if mode in ('agent','hybrid'):
             ctx.item['reviews'] = []
             for reviewer in cfg['reviewers'] or ['judge']:
-                verdict=self._review_output(ctx,result,reviewer)
+                if ctx.phase == "enrich" and reviewer == "judge" and scope_review.enabled(ctx):
+                    verdict = ctx.item.get("scope_verdict")
+                    if verdict is None:
+                        verdict = self._review_output(ctx, result, reviewer)
+                        if verdict["verdict"] == "pass":
+                            scope_review.resolve_requirements(ctx, result, verdict)
+                else:
+                    verdict=self._review_output(ctx,result,reviewer)
                 ctx.item['reviews'].append(dict(verdict, reviewer=reviewer))
                 findings=findings or bool(verdict.get('findings'))
                 if verdict['verdict']=='reject':
@@ -914,6 +952,11 @@ class Engine:
 
 def _validate(d,action,args):
     details=d['details']
+    if action == "resolve_scope":
+        choices = args.get("choices")
+        if (not isinstance(choices, list) or len(choices) != len(details["items"])
+                or any(c not in ("keep", "drop") for c in choices)):
+            raise ValueError("Выберите решение для каждого спорного требования.")
     if action=='answer' or action.startswith('edit'):
         key='answer' if action=='answer' else 'text'
         if not isinstance(args.get(key),str) or not args[key].strip():

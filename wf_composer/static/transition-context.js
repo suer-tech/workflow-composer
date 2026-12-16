@@ -1,4 +1,4 @@
-import {estimate, requestUsage} from "./context-usage.js";
+import {estimate, requestUsage, documentDelivery} from "./context-usage.js";
 import {mountPhaseOutput} from "./phase-output.js";
 import {phaseNames, roleNames, planTransition} from "./transition-plan.js";
 
@@ -316,6 +316,7 @@ export function mountTransitionContext({api, taskId, runs, demo, modelWindow, dr
     const placeholders = !runId && (demo || /⟨[^⟩]+⟩/.test(text));
     if (placeholders) current.help.unshift("В ⟨скобках⟩ отмечены данные, которые появятся при выполнении.");
     if (data.resumed && !data.pi?.turns) current.notes.push("Вызов продолжает сессию. История сессии в тексте не показана.");
+    current.notes.push(...documentDelivery(data));
     if (actual?.status === "failed") current.notes.unshift("Ошибка вызова. Показан текст, переданный исполнителю.");
     pathLine.textContent = route;
     if (!actual) current.previewLimit = modelWindow?.(data.model);

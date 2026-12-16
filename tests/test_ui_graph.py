@@ -1585,8 +1585,10 @@ def test_live_log_discussion_groups_answers_without_tool_noise(graph_browser):
             role = "Инженер" if "as the engineer" in text else "Продукт"
             return dict(status="ok", text="### 1. Первый\n"+role+" А\n"+"x"*8800+
                         "\n### 2. Второй\n**"+role+" Б** <button>данные</button>")
+        if "As tester, return only missing answers" in text:
+            return dict(status="ok",text=json.dumps({"Q001":"А","Q002":"Б"}))
         if "Synthesize" in text:
-            return dict(status="ok",text="Итог 2" if text.endswith("Второй вопрос?") else "Итог 1")
+            return dict(status="ok",text=json.dumps({"Q001":"Итог 1","Q002":"Итог 2"},ensure_ascii=False))
         raise AssertionError(text[:60])
     app.engine.runner=answer
     cfg=factory_preset("fast")
@@ -1621,7 +1623,8 @@ def test_live_log_discussion_groups_answers_without_tool_noise(graph_browser):
     expect(log.locator(".journal-body")).to_contain_text("Итог 2")
     log.get_by_role("button",name="Обсуждение",exact=True).click()
     log.get_by_label("Этап журнала").select_option("panel_tester")
-    expect(talk.locator(".talk-call")).to_have_count(1)
+    # Keep both the unstructured original and the request to fill missing IDs.
+    expect(talk.locator(".talk-call")).to_have_count(2)
     expect(talk).not_to_contain_text("Инженер Б")
     page.set_viewport_size({"width":390,"height":800})
     log.get_by_role("button",name="Сбросить",exact=True).click()
@@ -1663,8 +1666,8 @@ def test_live_log_discussion_keeps_failed_synthesis_on_retry(graph_browser):
         dict(status="ok", text=json.dumps(["Один?", "Два?"])),
         *[dict(status="ok", text="### 1. Да\n### 2. Нет") for _ in range(3)],
         dict(status="failed", error="Проблема модели"),
-        dict(status="ok", text="Итог А"),
-        dict(status="ok", text="Итог Б"),
+        dict(status="ok", text=json.dumps({"Q001":"Итог А"})),
+        dict(status="ok", text=json.dumps({"Q002":"Итог Б"})),
     ])
     app.engine.runner = lambda **kwargs: next(results)
     config = factory_preset("fast")

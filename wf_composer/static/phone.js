@@ -6,6 +6,7 @@ if(location.hash) {
 }
 const names={enrich:"Enrich",plan:"Plan",architect:"Architect",test_first:"Test-First",build:"Build",verify:"Verify",review:"Review",approve:"Approve",complete:"Поставка"};
 const stages={revision:"Доработка артефакта",briefing:"Брифинг",panel_engineer:"Инженер",panel_product_owner:"Владелец продукта",panel_tester:"Тестировщик",
+  scope_hierarchy:"Проверка объёма Story",scope_graph:"Проверка карты тестов",
   synthesis:"Сводка",research:"Исследование кода",gate:"Проверка результата",classification:"Классификация",tests:"Тесты",decomposition:"Разбиение на Story"};
 const status={running:"В работе",waiting:"Ждёт решения",failed:"Ошибка",ok:"Готово",interrupted:"Прервано",stopped:"Остановлено",done:"Завершено"};
 const actions={pause:"Приостановить",retry:"Повторить",resume:"Продолжить",answer:"Ответить",accept:"Принять контекст",edit:"Сохранить правки",

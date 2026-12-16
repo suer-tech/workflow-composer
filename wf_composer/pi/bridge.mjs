@@ -65,12 +65,18 @@ try {
   try {
     const request = JSON.parse((await input.next()).value);
     let id = 0;
-    request.runCheck = async args => {
+    const query = async (operation, args) => {
       const checkId = ++id;
-      emit({checkId,check:args});
+      emit({checkId,operation,check:args});
       const reply = JSON.parse((await input.next()).value);
       if (reply.checkId !== checkId) throw new Error("Missing check result");
       return reply.result;
+    };
+    request.runCheck = args => query("check", args);
+    if (request.liveDiff) request.diff = async () => {
+      const result = await query("diff");
+      if (typeof result?.diff !== "string") throw new Error("Cannot read current project diff");
+      return result.diff;
     };
     emit(await handle(request));
   } finally {

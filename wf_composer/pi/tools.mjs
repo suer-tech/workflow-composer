@@ -92,8 +92,8 @@ export function projectTools(root, writable, diff, privateDir, artifacts = {}, r
       writeFile:async (file,text)=>fs.writeFile(await checked(file,true),text,{flag:"wx"}),
     } : write}));
   if (diff != null) tools.push({
-    name:"project_diff", label:"Git diff", description:"View the project's changes since the start of Build, as of the start of this request.",
-    parameters:{type:"object",properties:{}}, execute:async () => result(diff || "No changes"),
+    name:"project_diff", label:"Git diff", executionMode:"sequential", description:"View current project changes since the start of Build, including edits made in this turn.",
+    parameters:{type:"object",properties:{}}, execute:async () => result((typeof diff === "function" ? await diff() : diff) || "No changes"),
   });
   if (writable && checks.length && runCheck) tools.push({
     name:"run_check", label:"Composer check", executionMode:"sequential",

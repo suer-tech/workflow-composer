@@ -158,7 +158,7 @@ def list_tasks(store, project_id):
             "SELECT * FROM tasks WHERE project_id=? ORDER BY number", (project_id,))]
 
 
-def set_command(store, project_id, language, purpose, argv):
+def set_command(store, project_id, language, purpose, argv, *, replace_argv=None):
     language = _text(language, "language")
     purpose = _text(purpose, "purpose")
     if not isinstance(argv, (list, tuple)) or not argv:
@@ -170,6 +170,11 @@ def set_command(store, project_id, language, purpose, argv):
     validate_args(list(argv))
     with store.transaction() as conn:
         _require_project(conn, project_id)
+        if replace_argv is not None:
+            current = conn.execute("SELECT argv FROM project_commands WHERE project_id=? AND language=? AND purpose=?",
+                                   (project_id, language, purpose)).fetchone()
+            if current and json.loads(current[0]) not in (replace_argv, list(argv)):
+                return None  # The project setting changed while the replacement was running.
         conn.execute(
             """INSERT INTO project_commands(project_id, language, purpose, argv)
                VALUES(?,?,?,?) ON CONFLICT(project_id,language,purpose)

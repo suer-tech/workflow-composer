@@ -18,6 +18,9 @@ def offer(state, db):
     if not d or not state.get("queue"):
         return d
     step = state["queue"][0]
+    if state.get("answer_key") == "recovery" and d["kind"] == "operation_failed" and step["phase"] == "verify":
+        from .measurement_recovery import offer as measurement_offer
+        return measurement_offer(state, d)
     if (state.get("answer_key") == "recovery" and d["kind"] == "operation_failed"
             and step["phase"] == "test_first" and step.get("active_stage") == "tests"
             and step.get("pending_write") and "before_tests" in step.get("data", {})

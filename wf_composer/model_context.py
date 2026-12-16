@@ -78,24 +78,88 @@ def assemble(parts, cfg, reviewer):
     return message
 
 
+def role_model(cfg, reviewer=None):
+    if reviewer is None:
+        return cfg["model"]
+    gate = cfg["gate"]
+    return gate.get("reviewer_models", {}).get(reviewer) or gate["model"]
+
+
+def launch_roles(config, runner):
+    """Report configured inheritance without starting agents or reading credentials."""
+    import os
+    from pathlib import Path
+    import tomllib
+    from .config import effective_phases, normalise_config, THINKING
+    cfg = normalise_config(config)
+    phases = cfg["phases"]
+    default = getattr(runner, "default_model", None)
+    try:
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        cli = tomllib.loads((home / "config.toml").read_text("utf-8-sig"))
+    except (OSError, ValueError):
+        cli = {}
+    cli_model = cli.get("model")
+    cli_effort = cli.get("model_reasoning_effort")
+    rows = []
+    for phase in effective_phases(cfg):
+        spec = phases[phase]
+        gate, settings = spec["gate"], spec["settings"]
+        recipients = []
+        if phase == "review":
+            recipients.extend(("reviewer", r) for r in settings["roles"])
+            if settings["adversarial"] and (settings["roles"] or "sast" in phases["verify"]["settings"]["checks"]):
+                recipients.append(("reviewer", "adversarial"))
+        elif phase != "approve" and (phase != "enrich" or settings["briefing"] or settings["code_research"]):
+            recipients.append(("executor", None))
+        if gate["mode"] in ("agent", "hybrid"):
+            recipients.extend(("gate", r) for r in gate["reviewers"])
+        for kind, reviewer in recipients:
+            recipient = kind + ":" + reviewer if reviewer else kind
+            explicit = role_model(spec, reviewer)
+            model = explicit or default
+            pi = (model or "").startswith("pi/")
+            params = model_parameters(cfg, phase, recipient, model)
+            thinking = params.get("thinking")
+            if not thinking and pi:
+                levels = getattr(runner, "parameters", {}).get(model, {}).get("levels", [])
+                if "medium" in levels:
+                    thinking = "medium"
+                elif len(levels) == 1:
+                    thinking = levels[0]
+            if not thinking and not pi and cli_effort in THINKING:
+                thinking = cli_effort
+            rows.append(dict(phase=phase, role=reviewer or "executor", kind=kind,
+                             runtime="Pi" if pi else "Codex CLI", inherited=not explicit,
+                             model=(model if model and model != "cli/default" else
+                                    cli_model if isinstance(cli_model, str) else None),
+                             thinking=thinking, auto="thinking" not in params))
+    return rows
+
+
 def compose(config, prompts, phase, task, story, files, prompt, *, role='executor',
             reviewer=None, feedback='', browser=False):
     key = phase if phase in config['phases'] else 'build'
     cfg = config['phases'][key]
-    model = cfg['model']
+    model = role_model(cfg, reviewer)
     records = prompts.get(key, {})
     instruction = records.get(role, {})
     if role == 'reviewer':
-        gate = cfg['gate']
-        model = gate.get('reviewer_models', {}).get(reviewer) or gate['model']
         if reviewer:
             instruction = records.get('reviewer:' + reviewer) or instruction
     parts = [part('Инструкция роли', reviewer or key, instruction.get('text', '')),
              part('Задача', 'Task', 'Task: ' + task['prompt'])]
     if story:
         parts.append(part('Текущая Story', 'JSON', 'Current story: ' + dump(story)))
-    if story or key == 'review':
+    # A concise proposal can cite upstream documents. Independent readers
+    # need the same sources even before a Story exists.
+    proposal = isinstance(prompt, Prompt) and any(p["label"] in ("Декомпозиция", "Принятый план")
+                                                 for p in prompt.parts)
+    sources = key in ("architect", "plan") and (reviewer == "judge" or proposal)
+    if story or key == 'review' or sources:
         parts.append(part('context_pack.md', 'Контекст', files.get('context_pack.md'), artifact='context_pack.md'))
+    if sources and key == "plan":
+        parts.append(part('architecture.md', 'Architect', files.get('architecture.md'), artifact='architecture.md'))
     if key in ('test_first', 'build', 'verify', 'review'):
         for name, origin in [('plan.md', 'Plan'), ('architecture.md', 'Architect')]:
             parts.append(part(name, origin, files.get(name), artifact=name))

@@ -42,6 +42,14 @@ def _json(text):
     return json.loads(fenced[1] if fenced else raw)
 
 
+DOCUMENT_RULES = (
+    "Scale the document to the actual change and risks. For one local fix prefer a few precise lines "
+    "or one small table. Omit empty sections, generic advice, repeated summaries and unrelated scenarios. "
+    "State each fact once. Cite earlier artifacts by name and stable IDs instead of copying them. "
+    "Keep every requirement, exclusion, owner decision, unresolved risk, acceptance case and required format. "
+    "Expand details wherever needed for a complex change."
+)
+
 # Share the sizing rules with Plan so that acceptance does not freeze oversized stories.
 STORY_RULES = """Group related outcomes into Epics. Each Story runs its own enabled test, build and review phases.
 - Give each Story one observable outcome that can be verified as soon as its prerequisites are done.
@@ -66,6 +74,8 @@ When splitting an existing milestone, retain its ID as a reference and use disti
 """ + STORY_RULES + """
 
 Write concise cards that can be read without opening the whole plan.
+- Size each card to its outcome and risks. For a local fix, a few lines can cover the change,
+  constraints and all checks. Do not copy the work log, implementation steps or full plan into a card.
 - State the Epic outcome once. Use a short action title for each Story. In its description use short
   paragraphs separated by escaped newlines for the result, scope boundaries and acceptance checks.
   Include relevant requirement and test IDs when supplied. Specify an input or action and observable
@@ -169,6 +179,12 @@ def enrichment_request(ctx, prompt):
 
 def interview_prompt(settings, source):
     depth = settings["depth"]
+    if depth == "adaptive":
+        return ("Interview the task owner only when missing information materially changes acceptance, "
+                "safety, scope or compatibility. Check the task and available project evidence first. "
+                "Do not ask about optional improvements, implementation preferences or facts already established. "
+                "Return ONLY a JSON array of up to 3 specific blocking question strings. "
+                "Return [] if the task can proceed as written.\n" + source, 0, 3)
     deep = depth in {"deep", "edge_cases"}
     minimum, maximum = (0, None) if deep else (1, 3) if depth == "short" else (5, 7)
     count = "every identified unresolved edge case" if deep else f"{minimum} to {maximum} distinct questions"
@@ -185,6 +201,10 @@ def _brief(ctx, settings, source):
         return ctx.call(enrichment_request(ctx, prompt), stage=stage)
 
     questions = _questions(ask_model(prompt), minimum, maximum)
+    if not questions and settings["depth"] == "adaptive":
+        if hasattr(ctx, "engine"):
+            ctx.checkpoint("brief_skipped", {"text":"Нет вопросов, влияющих на выполнение задачи. Опрос пропущен."})
+        return "# Brief\n\n" + source
     if settings["respondent"]=="ai_panel" and getattr(ctx,"state",{}).get("brief_policy"):
         from .briefing import panel
         return panel(ctx,settings,source,questions,deep)
@@ -253,11 +273,13 @@ def with_rules(ctx, context, settings):
 def research_prompt(context):
     return (
         "Act as Code Researcher. Inspect the project's actual source files read-only. Produce a compact "
-        "context_pack.md with affected paths and symbols, DDD Core/Supporting/Generic zones with "
-        "evidence, architecture rules, and unresolved questions. Preserve the full original scope. Separate "
-        "requirements, approved owner decisions, panel recommendations and unresolved issues. Include a matrix "
-        "linking requirement IDs to evidence, decisions, planned checks and remaining gaps.\n"
-        + context
+        "context_pack.md with affected paths and symbols, relevant DDD zones only where evidenced, "
+        "applicable architecture rules and unresolved questions. Preserve the full original scope. Separate "
+        "requirements, approved owner decisions, panel recommendations and unresolved issues. Write each "
+        "optional addition as a standalone top-level bullet on one line. Keep it out of mandatory criteria. Include a matrix "
+        "linking requirement IDs to evidence, decisions, planned checks and remaining gaps. "
+        "The matrix may serve as the entire specification. Keep test mechanics and mandatory checks "
+        "out of optional scope additions. " + DOCUMENT_RULES + "\n" + context
     )
 
 
@@ -268,7 +290,7 @@ def _enrich(ctx, settings):
             "Do not repeat the interview, panel or research from scratch. "
             "Retain the distinction between requirements, recommendations and open decisions. "
             "Use brief.md for missing evidence when available. Resolve only the requested gaps. "
-            "Return the entire revised context_pack.md in Markdown, without a change log or patch.")]
+            "Return the entire revised context_pack.md in Markdown, without a change log or patch. " + DOCUMENT_RULES)]
         if settings.get("use_kb"):
             instructions.append(part("Правила проекта", "База знаний", architecture_rules(ctx)))
         if settings.get("use_glossary") and not ctx.previous["files"].get("brief.md"):
@@ -289,6 +311,8 @@ def _enrich(ctx, settings):
                          ["accept", "edit"], {"text": context})
         if choice["action"] == "edit":
             context = _text(choice["args"].get("text"), "Edited context")
+            if hasattr(ctx, "item"):
+                ctx.item["owner_context"] = context
     ctx.artifact("context_pack.md", context)
     return context
 
@@ -296,7 +320,8 @@ def _enrich(ctx, settings):
 def content_prompt(ctx, phase):
     settings = ctx.config["phases"][phase]["settings"]
     if phase == "architect":
-        instruction = "Produce a technical design in Markdown grounded in the task and actual project."
+        instruction = ("Produce a technical design in Markdown grounded in the task and actual project. "
+                       "Describe the design delta, affected contracts and technical risks. " + DOCUMENT_RULES)
         if settings.get("mermaid"):
             instruction += " Include a fenced mermaid diagram describing the design."
         parts = [part("Задание архитектору", "Architect", instruction)]
@@ -307,7 +332,9 @@ def content_prompt(ctx, phase):
         root = Path(ctx.workspace).resolve()
         references = "\n\n".join(_file(root, root / p) for p in FRAMEWORK_FILES.get(engine, []))
         instruction = (f"Planning engine: {engine}.\n{FRAMEWORKS[engine]}\n{references}\n"
-                       "Map requirement IDs to Story IDs and test IDs. Separate owner decisions from assumptions. Return the resulting plan as Markdown.")
+                       "Map requirement IDs to Story IDs and test IDs. Separate owner decisions from assumptions. "
+                       "Combine related steps and checks in one mapping where possible. Return the resulting plan as Markdown. "
+                       + DOCUMENT_RULES)
         if settings.get("auto_slice") and not getattr(ctx, "state", {}).get("hierarchical"):
             instruction += "\n\n" + STORY_RULES
         parts = [part("Правила планирования", engine, instruction)]

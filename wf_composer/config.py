@@ -119,12 +119,13 @@ _GATE = {
 _PHASE_SETTINGS = {
     "enrich": {
         "briefing": ("bool", True),
-        "depth": (("short", "medium", "edge_cases"), "short"),
+        "depth": (("adaptive", "short", "medium", "edge_cases"), "short"),
         "respondent": (("human", "ai_panel"), "human"),
         "code_research": ("bool", False),
         "use_glossary": ("bool", True),
         "use_kb": ("bool", True),
         "enrichment": (("auto", "human_edit"), "auto"),
+        "scope_decider": (("agent", "human"), "agent"),
     },
     "architect": {"mermaid": ("bool", False), "use_kb": ("bool", True)},
     "plan": {
@@ -143,6 +144,7 @@ _PHASE_SETTINGS = {
         "roles": (list(REVIEW_ROLES), ["correctness"]),
         "adversarial": ("bool", False),
         "clean_runs_required": ("positive", 2),
+        "adaptive_rounds": ("bool", False),
         "threshold_verdict": (("pass", "reject"), "pass"),
         "thresholds": ({
             "cyclomatic": ("threshold", None),
@@ -219,7 +221,10 @@ def factory_preset(name):
     phases = {key: {"enabled": deep or key in active} for key in PHASES}
     if canonical == "review":
         phases["review"]["settings"] = {"clean_runs_required": 1}
-    elif canonical != "fast":
+    elif canonical == "fast":
+        phases["enrich"]["settings"] = {"depth": "adaptive"}
+        phases["review"]["settings"] = {"adaptive_rounds": True}
+    else:
         phases["enrich"]["settings"] = {"depth": "edge_cases" if deep else "medium", "code_research": True}
         phases["plan"]["settings"] = {"engine": "bmad"}
         phases["verify"]["settings"] = {"post_code": not deep}

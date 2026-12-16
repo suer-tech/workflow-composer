@@ -61,7 +61,7 @@ class ConfigSchemaTest(unittest.TestCase):
                 self.assertEqual(effective_phases(config), ["enrich", "plan", "build", "verify", "review"])
                 self.assertEqual(phases["verify"]["settings"]["checks"], ["test", "lint"])
         fast, standard, deep = [presets[name]["phases"] for name in ("fast", "standard", "deep")]
-        self.assertEqual(fast["enrich"]["settings"]["depth"], "short")
+        self.assertEqual(fast["enrich"]["settings"]["depth"], "adaptive")
         self.assertEqual(fast["plan"]["settings"]["engine"], "plan.md")
         self.assertEqual(standard["enrich"]["settings"]["depth"], "medium")
         self.assertTrue(standard["enrich"]["settings"]["code_research"])

@@ -112,13 +112,14 @@ const labels = {
   max_corrections: "Лимит исправлений Build", post_code: "Создавать тесты после реализации",
   language: "Язык команд проекта", checks: "Команды проверки", trigger: "Когда проводить ревью",
   roles: "Роли ревью", adversarial: "Перепроверять находки агентом Adversarial",
+  adaptive_rounds: "Один раунд для небольших правок с успешными тестами",
   clean_runs_required: "Чистых раундов подряд", threshold_verdict: "При превышении порога",
   thresholds: "Пороги качества", cyclomatic: "Цикломатическая сложность", cognitive: "Когнитивная сложность",
   duplication: "Дублирование, %", crap: "Индекс CRAP", condition: "Участие человека", triggers: "Условия эскалации",
   auto_commit: "Автокоммит после успешного завершения", report: "Формировать отчёт",
 };
 const choices = {
-  depth: {short: "Короткий · 1–3 вопроса", medium: "Средний · 5–7 вопросов", edge_cases: "До разбора крайних случаев"},
+  depth: {adaptive: "Авто · только существенные вопросы (0–3)", short: "Короткий · 1–3 вопроса", medium: "Средний · 5–7 вопросов", edge_cases: "До разбора крайних случаев"},
   respondent: {human: "Человек", ai_panel: "AI-консилиум"},
   enrichment: {auto: "Автоматически", human_edit: "Черновик с правкой человеком"},
   engine: {"plan.md": "plan.md", bmad: "BMAD", openspec: "OpenSpec", speckit: "SpecKit", superpowers: "Superpowers"},
@@ -215,6 +216,7 @@ function defectBar(caption, config) {
 function timelineSteps(id, config) {
   if (id === "commit") return [positionStep(timelineBar("Итоговый коммит"), "commit", 0)];
   const {settings, gate} = config.phases[id];
+  const judge = usesReviewers(gate) && gate.reviewers.includes("judge");
   const steps = [];
   function add(key, bar, slot = key) {
     steps.push(positionStep(typeof bar === "string" ? timelineBar(bar) : bar, key,
@@ -240,6 +242,7 @@ function timelineSteps(id, config) {
       break;
     case "test_first":
       if (settings.cfg) add("cfg", "Карта ветвлений");
+      if (settings.cfg && judge) add("scope_graph", "Судья · границы тестов", "cfg");
       add("tests", "Написание тестов");
       break;
     case "build":
@@ -301,11 +304,14 @@ function timelineSteps(id, config) {
     if (mode === "manual") add("decomposition_mode", "Утверждение иерархии при необходимости");
     if (mode === "auto") {
       add("decomposition_mode", "Предложение Epic и Story при необходимости");
+      if (judge) add("scope_hierarchy", "Судья · объём Story", "decomposition_mode");
       add("decomposition_approval", "Согласование разбиения", "decomposition_mode");
     }
   }
   if (id === "review" && settings.clean_runs_required > 1) {
-    add("clean_runs_required", returnBar("Чистых раундов подряд · " + settings.clean_runs_required, "Повтор до набора серии", id, "clean"));
+    const adaptive = settings.adaptive_rounds && config.phases.build.enabled && config.phases.verify.enabled;
+    add("clean_runs_required", returnBar("Чистых раундов подряд · " + settings.clean_runs_required,
+      adaptive ? "Для небольшой проверенной правки · 1" : "Повтор до набора серии", id, "clean"));
   }
   return steps;
 }
@@ -788,6 +794,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       const currentSteps = new Map(timelineSteps(id, draft).map(bar => [bar.dataset.step, bar]));
       for (const bar of lane.querySelectorAll(".workflow-steps > li")) {
         const key = bar.dataset.step;
+        if (key === "scope_graph") bar.dataset.active = String(enabled && settings.cfg);
         if (key === "thresholds") bar.dataset.active = String(enabled && Object.values(settings.thresholds).some(value => value != null));
         if (key === "clean_runs_required") bar.dataset.active = String(enabled && settings.clean_runs_required > 1);
         const current = currentSteps.get(key);
@@ -927,6 +934,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         break;
       case "test_first":
         optional("cfg", "Карта ветвлений");
+        if (usesReviewers(gate) && gate.reviewers.includes("judge")) add("scope_graph", "Судья · границы тестов", settings.cfg, "cfg");
         add("tests", "Написание тестов");
         break;
       case "build":
@@ -1005,11 +1013,16 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       startStage("finish", "Разбиение задачи");
       const body = disclosure(add("decomposition_mode", null, mode !== "existing"), "decomposition_mode", "Декомпозиция");
       renderDecomposition(body, settings, update);
+      if (usesReviewers(gate) && gate.reviewers.includes("judge")) add("scope_hierarchy", "Судья · объём Story", mode === "auto", "decomposition_mode");
       add("decomposition_approval", "Согласование разбиения", mode === "auto", "decomposition_mode");
     }
     if (id === "review") {
       startStage("finish", "Завершение ревью");
-      settingsStep("clean_runs_required", "Чистые раунды");
+      const body = settingsStep("clean_runs_required", "Чистые раунды");
+      if (draft.phases.build.enabled && draft.phases.verify.enabled && "adaptive_rounds" in settings) {
+        renderSetting(body, id, "adaptive_rounds", update);
+        body.append(el("small","Для одной Story с заменой одной строки кода и без сигналов риска. Все выбранные роли сохраняются.", "graph-note"));
+      }
     }
     refreshSteps();
   }
@@ -1449,6 +1462,11 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       });
       const body = el("div", null, "timeline-settings");
       details.append(body);
+      if (id === "enrich" && role === "judge") {
+        inputFor(body, phase.settings, "scope_decider", "Спорные требования",
+          {choices:{agent:"Решает Судья",human:"Решаю я"}}, update);
+        body.append(el("small","Судья проверит дополнения к ТЗ. Решения по каждому пункту сохранятся в журнале. Согласование всей фазы настраивается отдельно.", "graph-note"));
+      }
       reviewerModel(body, id, role, update, true, fallback);
       promptField(body, id, "reviewer:" + role);
       card.append(details);
@@ -1774,7 +1792,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       runEvents = events;
       transition.refreshRun(events);
       if (deliveryChanged) drawCompletion();
-      let completed, rejected;
+      let previousPhase;
       returned = null;
       repeated.clear();
       passed.clear();
@@ -1800,15 +1818,9 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
             completedStories.get("build")?.has(event.story_id)) {
           passed.get("build").add(event.story_id);
         }
-        if (event.kind === "phase_rejected") rejected = event;
-        if (event.kind === "transition" && rejected) {
-          if (event.story_id === rejected.story_id && event.phase === "build" && rejected.phase === "review") {
-            passed.get("verify")?.delete(event.story_id);
-          }
-          rejected = null;
-        }
+        // A rejected attempt also starts a transition, without earning a pass.
+        if (event.kind === "phase_completed" || event.kind === "phase_rejected") previousPhase = event;
         if (event.kind === "phase_completed") {
-          completed = event;
           // The meter counts unique successful visits, even after a return to Build.
           // An intermediate clean Review round is not the final pass.
           const next = events[index+1];
@@ -1824,11 +1836,12 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         }
         if (["transition","phase_started","phase_rejected"].includes(event.kind))
           passed.get(event.phase)?.delete(event.story_id ?? null);
-        if (event.kind !== "transition" || !completed) continue;
-        const sameStory = event.story_id === completed.story_id;
-        const approvalRework = completed.phase === "approve" && completed.story_id == null;
-        if (!sameStory && !approvalRework) { completed = null; continue; }
-        const from = PHASES.findIndex(([id]) => id === completed.phase);
+        if (event.kind !== "transition" || !previousPhase) continue;
+        const sameStory = event.story_id === previousPhase.story_id;
+        const approvalRework = previousPhase.phase === "approve" && previousPhase.story_id == null;
+        const from = PHASES.findIndex(([id]) => id === previousPhase.phase);
+        previousPhase = null;
+        if (!sameStory && !approvalRework) continue;
         const to = PHASES.findIndex(([id]) => id === event.phase);
         if (to >= 0 && to === from) repeated.add(event.phase);
         if (to >= 0 && to < from) {
@@ -1837,7 +1850,6 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
             passed.get(phase)?.delete(phase === "approve" ? null : event.story_id ?? null);
           }
         }
-        completed = null;
       }
       recentTransition.hidden = !returned;
       recentTransition.textContent = returned ? ["Последний возврат", returned.from[1] + " → " + returned.to[1], returned.story].filter(Boolean).join(" · ") : "";

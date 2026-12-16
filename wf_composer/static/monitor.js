@@ -62,6 +62,7 @@ function problem(box, err, retry) {
   if (retry) box.append(" ", button("Повторить", retry));
 }
 const eventsRU = {started:"Запуск", transition:"Переход",phase_started:"Начало фазы",
+  scope_resolved:"Решения по требованиям",
   timeout_resumed:"Продолжение после тайм-аута",tests_restored:"Тесты восстановлены",test_file_restored:"Дополнен файл тестов",
   model_activity:"Pi · приём ответа",phase_rejected:"Возврат на доработку",phase_completed:"Конец фазы",checkpoint:"Контрольная точка",artifact:"Артефакт",done:"Запуск завершён",
   waiting:"Ожидает решения", decision:"Решение",stopped:"Запуск остановлен",failed:"Ошибка запуска",
@@ -69,6 +70,16 @@ const eventsRU = {started:"Запуск", transition:"Переход",phase_star
 const localTime = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString("ru-RU") : value || "";
 function logRow(event,call) {
   const {kind, payload = {}} = event, row = node("li");
+  if (["tool_preparation","measurement_saved","review_policy","brief_skipped"].includes(kind)) {
+    row.append(node("time",localTime(event.created_at)),node("strong",PHASE[event.phase] || event.phase),
+      node("span",payload.text + (payload.duration != null ? " · "+payload.duration+" мс" : "")));
+    return row;
+  }
+  if (kind === "scope_resolved") {
+    row.append(node("time",localTime(event.created_at)),node("strong","Enrich · "+(payload.decider==="agent"?"Судья":"Человек")),
+      node("span",`Оставлено ${payload.kept} · исключено ${payload.dropped} · scope-decisions.json`));
+    return row;
+  }
   const labels = {agent_message:call?.runtime==="pi"?"Pi SDK":"Codex CLI",command_started:"Команда",command_finished:"Вывод"};
   const meta = [node("time",localTime(event.created_at)),node("strong",labels[kind] ?? eventsRU[kind] ?? kind),
     node("span",[PHASE[event.phase] ?? (event.phase==="complete"?"Завершение":event.phase),event.story_id,kind==="artifact" && payload.name].filter(Boolean).join(" · "))];
@@ -488,6 +499,16 @@ function decisionForm(ctx,path,d,refresh,state) {
     box.append(node("p","Установка зависимостей может обратиться к реестру пакетов. Окружение создаётся в рабочем дереве при первом запуске проверки."));
   }
   if(d.kind==="story_approval")labels.accept="Начать эту Story";
+  labels.resolve_scope="Применить решения";
+  if(info.measurement) {
+    labels.replace_measurement="Заменить команду и продолжить Verify";
+    labels.compare_mutations="Проверить операторы сравнения · Python unittest";
+    labels.retry="Повторить после исправления окружения";
+    box.append(node("strong","Команда проверки"),node("pre",JSON.stringify(info.measurement.argv)));
+    if(info.completed_checks?.length)
+      box.append(node("p","На текущем снимке сохранены успешные проверки · "+info.completed_checks.join(", ")));
+    box.append(node("p","Замена действует в этом запуске. Результат проверки будет измерен заново."));
+  }
   labels.inspect_build="Проверить файлы Build";
   labels.complete_build="Продолжить текущий Build";
   if(d.kind==="build_recovery"){
@@ -527,7 +548,27 @@ function decisionForm(ctx,path,d,refresh,state) {
       if (type==="number") el.min="1";
       el.name=key; el.value=initial; el.required=true; inputs.append(field(label,el));
     };
-    if(d.kind==="story_approval" || action==="complete_build"){
+    if(["replace_measurement","compare_mutations"].includes(action)){
+      const save=node("input");
+      save.type="checkbox"; save.name="save_after_success";
+      inputs.append(field("Сохранить замену для следующих задач проекта после успешной проверки",save));
+    }
+    if(action==="replace_measurement"){
+      inputs.append(node("p","Команда запускается в рабочей папке задачи. Введите JSON-массив аргументов без секретов. Проверьте программу и параметры перед подтверждением."));
+      input("argv","Команда и аргументы","textarea",JSON.stringify(info.measurement.argv,null,2));
+    } else if(action==="compare_mutations"){
+      inputs.append(node("p","Только для проекта с одним модулем и unittest. Composer запустит тесты на временных копиях, заменяя каждый одиночный оператор сравнения пятью альтернативами. Другие виды мутаций в этот профиль не входят."));
+    } else if(action==="resolve_scope"){
+      for (const [i,item] of info.items.entries()) {
+        const group=node("fieldset");
+        const pick=select([["","Выберите решение"],["keep","Оставить"],["drop","Исключить"]]);
+        pick.name="scope_choice"; pick.required=true;
+        group.append(node("legend",(i+1)+". "+item.text),
+          node("p","Судья предлагает "+(item.decision==="keep"?"оставить":"исключить")+" · "+item.reason),
+          field("Ваше решение",pick));
+        inputs.append(group);
+      }
+    } else if(d.kind==="story_approval" || action==="complete_build"){
       const note=node("textarea");note.name="note";
       inputs.append(field(action==="complete_build" ? "Что осталось завершить" : "Решения по открытым вопросам этой Story",note));
     } else if(action==="project_runner") {
@@ -560,6 +601,25 @@ function decisionForm(ctx,path,d,refresh,state) {
   form.onsubmit=async ev=>{
     ev.preventDefault(); send.disabled=true; const args={};
     const formData=new FormData(form);
+    if(formData.has("save_after_success")){
+      args.save_after_success=true;
+      formData.delete("save_after_success");
+    }
+    if(choice.value==="replace_measurement"){
+      try {
+        args.argv=JSON.parse(formData.get("argv"));
+        if(!Array.isArray(args.argv) || !args.argv.length || !args.argv.every(x=>typeof x==="string") || !args.argv[0].trim()) throw Error();
+        formData.delete("argv");
+      } catch {
+        feedback.textContent="Укажите JSON-массив строк с именем программы и аргументами.";
+        send.disabled=false;
+        return;
+      }
+    }
+    if (choice.value==="resolve_scope") {
+      args.choices=formData.getAll("scope_choice");
+      formData.delete("scope_choice");
+    }
     for (const [key,val] of formData) if (val !== "" && key!=="story_ids") args[key]=key==="attempts"?Number(val):val;
     if (choice.value==="rework" && info.stories?.length) {
       args.story_ids=formData.getAll("story_ids");

@@ -27,8 +27,10 @@ def recommendations(ctx):
             continue
         if entry["phase"] == ctx.phase and not ctx.item.get("gate_accepted"):
             continue
+        if ctx.sid and entry.get("hierarchy_advice"):
+            return "Story · Судья — " + entry["hierarchy_advice"]
         return "\n".join(f"{entry['phase']} · {r['reviewer']} — {r['feedback']}"
-                         for r in entry.get("reviews", []) if r.get("findings") and
+                         for r in entry.get("reviews", []) if r.get("findings") and not r.get("scope") and
                          r.get("verdict") == "pass" and r.get("feedback"))
     return ""
 
@@ -86,9 +88,9 @@ def traceability(state):
         description=s.get("description","")
         def refs(pattern):
             return ", ".join(dict.fromkeys(re.findall(pattern,description))) or "Не указано"
-        requirement=refs(r"(?:§\s*\d+(?:\.\d+)*|\b(?:AC-|REQ-)\d+)(?:[–-](?:AC-|REQ-)?\d+)?")
+        requirement=refs(r"(?:§\s*\d+(?:\.\d+)*|\b(?:AC-|REQ-|R)\d+)(?:[–-](?:AC-|REQ-|R)?\d+)?")
         tests=refs(r"\bT\d+(?:\.\d+)?(?:[–-]T?\d+)?\b")
-        decisions=refs(r"\bR\d+(?:[–-]R?\d+)?\b")
+        decisions=refs(r"\b(?:D|ADR-)\d+(?:[–-](?:D|ADR-)?\d+)?\b")
         answer=state.get("story_decisions",{}).get(sid)
         if answer:
             decisions+=" · пользователь · "+answer["at"]+" · "+(answer["note"] or "разрешено начало работы")

@@ -141,12 +141,24 @@ try {
   await assert.rejects(fs.access(path.join(temp,'outside.txt')));
   expected.push(['find',{pattern:'*.txt'}],['grep',{pattern:'world'}],['project_diff',{}],['read_artifact',{name:'plan.md'}]);
   const out2=await runAgent(runtime,home,{...req,prompt:'Review',writable:false,session_id:out.session_id},()=>{});
+  assert.ok(seen.at(-1).messages.some(m=>m.role==="user" && (m.content===req.prompt ||
+    (Array.isArray(m.content) && m.content.some(block=>block.type==="text" && block.text===req.prompt)))));
+  await fs.writeFile(path.join(temp,"resumed-session.txt"),out.session_id);
   const results=seen.at(-1).messages.filter(m=>m.role==='tool').map(m=>m.content);
   assert.ok(results.includes('saved plan'));
   assert.ok(results.includes('diff fixture'));
   assert.ok(results.includes('test.txt:1:world'));
   assert.equal(out2.session_id,out.session_id);
   assert.deepEqual(seen.at(-1).tools.map(t=>t.function.name).sort(),['find','grep','ls','project_diff','read','read_artifact']);
+  expected.push(["project_diff",{}],["write",{path:"fresh.txt",content:"new file"}],["project_diff",{}]);
+  let reads=0;
+  const live=await runAgent(runtime,home,{...req,diff:async()=>{
+    reads++;
+    return fs.readFile(path.join(workspace,"fresh.txt"),"utf8").catch(()=>"");
+  }},()=>{});
+  assert.equal(live.status,"ok");
+  assert.equal(reads,2);
+  assert.equal(seen.at(-1).messages.at(-1).content,"new file");
   const checks={checks:["test","lint"],runCheck:async args=>({status:"passed",purpose:args.purpose})};
   expected.push(["run_check",{purpose:"test"}]);
   const checked=await runAgent(runtime,home,{...req,...checks},()=>{});

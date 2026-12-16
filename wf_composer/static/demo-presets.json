@@ -8,12 +8,13 @@
         "model": null,
         "settings": {
           "briefing": true,
-          "depth": "short",
+          "depth": "adaptive",
           "respondent": "human",
           "code_research": false,
           "use_glossary": true,
           "use_kb": true,
-          "enrichment": "auto"
+          "enrichment": "auto",
+          "scope_decider": "agent"
         },
         "gate": {
           "mode": "off",
@@ -129,6 +130,7 @@
           ],
           "adversarial": false,
           "clean_runs_required": 2,
+          "adaptive_rounds": true,
           "threshold_verdict": "pass",
           "thresholds": {
             "cyclomatic": null,
@@ -186,7 +188,8 @@
           "code_research": true,
           "use_glossary": true,
           "use_kb": true,
-          "enrichment": "auto"
+          "enrichment": "auto",
+          "scope_decider": "agent"
         },
         "gate": {
           "mode": "off",
@@ -302,6 +305,7 @@
           ],
           "adversarial": false,
           "clean_runs_required": 2,
+          "adaptive_rounds": false,
           "threshold_verdict": "pass",
           "thresholds": {
             "cyclomatic": null,
@@ -359,7 +363,8 @@
           "code_research": true,
           "use_glossary": true,
           "use_kb": true,
-          "enrichment": "auto"
+          "enrichment": "auto",
+          "scope_decider": "agent"
         },
         "gate": {
           "mode": "off",
@@ -481,6 +486,7 @@
           ],
           "adversarial": true,
           "clean_runs_required": 2,
+          "adaptive_rounds": false,
           "threshold_verdict": "pass",
           "thresholds": {
             "cyclomatic": null,
@@ -540,7 +546,8 @@
           "code_research": false,
           "use_glossary": true,
           "use_kb": true,
-          "enrichment": "auto"
+          "enrichment": "auto",
+          "scope_decider": "agent"
         },
         "gate": {
           "mode": "off",
@@ -656,6 +663,7 @@
           ],
           "adversarial": false,
           "clean_runs_required": 1,
+          "adaptive_rounds": false,
           "threshold_verdict": "pass",
           "thresholds": {
             "cyclomatic": null,

@@ -27,6 +27,7 @@ function activeStep(phase, progress, decision) {
   if (kind==="approve" || kind==="gate") return "human";
   if (kind.startsWith("metric_")) return "threshold:"+kind.slice(7);
   if (kind==="manual_review" || kind==="offer_review") return "verdict";
+  if (stage==="scope_hierarchy" || stage==="scope_graph") return stage;
   if (stage==="gate" && reviewer) return "reviewer:"+reviewer;
   if (phase==="verify") {
     if (output || stage==="revision") return "results";

@@ -29,7 +29,8 @@ def test_scope_only_applies_to_one_verify_attempt(sample, monkeypatch):
     ctx.item["verify_scope"] = verify_scope.select(ctx, request)
     monkeypatch.setattr(phase_quality, "isolated_test", lambda *_: (["python", str(ctx.workspace/"runner.py")], {}))
     monkeypatch.setattr(phase_quality, "_python_tool", lambda *_: "python")
-    monkeypatch.setattr(phase_quality, "_run", lambda cwd, argv, timeout: dict(argv=argv, output="", exit_code=0))
+    monkeypatch.setattr(phase_quality, "_run", lambda cwd, argv, timeout: dict(
+        argv=argv, output='{"coverage":{"code":80}}' if "coverage" in argv else "", exit_code=0))
     test, = _execute_check(ctx, "test", None)
     lint, = _execute_check(ctx, "lint", None)
     assert test["scope"]["excluded_projects"] == ["sibling"]

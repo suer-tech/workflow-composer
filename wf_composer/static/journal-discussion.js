@@ -101,7 +101,10 @@ export function discussionView(ctx,path,label,jump) {
     const excerpt=call.fullResponse || call.excerpt || "";
     if(call.questionId){
       body.textContent="Загрузка…";
-      response(call).then(text=>prose(body,byId(text,call.questionId) || text)).catch(()=>prose(body,excerpt));
+      response(call).then(text=>{
+        const single=call.summary_ids?.length===1 && !text.trimStart().startsWith("{");
+        prose(body,byId(text,call.questionId) || (single ? text : "Нет ответа по этому вопросу."));
+      }).catch(()=>prose(body,"Не удалось загрузить ответ."));
       return;
     }
     show(excerpt);
