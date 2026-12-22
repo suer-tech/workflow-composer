@@ -9,7 +9,7 @@ def test_scope_choice_saved_and_applied(graph_browser):
     lane.get_by_label("Судья",exact=True).check()
     lane.get_by_label("Спорные требования").select_option("human")
     close_phase(page,"enrich")
-    expect(page.locator('[data-edit-phase="enrich"][aria-expanded=false]')).to_be_visible()
+    expect(page.locator('[data-phase="enrich"] .phase-title')).to_be_visible()
     cfg=app.settings.get_workflow(tid)
     assert cfg["phases"]["enrich"]["settings"]["scope_decider"]=="human"
     for name,p in cfg["phases"].items():
@@ -31,5 +31,5 @@ def test_scope_choice_saved_and_applied(graph_browser):
     page.get_by_role("button",name="Подтвердить решение").click()
     expect(page.locator(".mon-meta")).to_contain_text("Завершён",timeout=12000)
     assert app.engine.state(rid)["status"]=="done"
-    page.get_by_role("button",name="Live Log",exact=True).click()
+    page.get_by_role("button", name="Журнал", exact=True).click()
     expect(page.locator(".mon-live-log")).to_contain_text("Оставлено 1 · исключено 1")

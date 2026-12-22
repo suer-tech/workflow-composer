@@ -5,24 +5,12 @@ const states = {
   queued:"В очереди", rework:"На доработке", done:"Завершено", stopped:"Остановлено",
 };
 
-export function markerLegend() {
-  const legend=document.createElement("span");
-  legend.className="marker-legend";
-  for(const [status,label] of Object.entries(states)) {
-    const key=document.createElement("span");
-    key.dataset.status=status;
-    key.textContent=label;
-    legend.append(key);
-  }
-  return legend;
-}
-
 function activeStep(phase, progress, decision) {
   const {stage,reviewer,check,output}=progress;
   const kind=decision?.kind || "";
   if (kind==="hierarchy") return "decomposition_approval";
   if (kind==="manual_hierarchy" || stage==="decomposition") return "decomposition_mode";
-  if (kind==="brief_answer") return "briefing";
+  if (kind==="brief_answer" || kind==="brief_round") return "briefing";
   if (kind==="context_edit") return "enrichment";
   if (kind==="approve" || kind==="gate") return "human";
   if (kind.startsWith("metric_")) return "threshold:"+kind.slice(7);
@@ -36,6 +24,7 @@ function activeStep(phase, progress, decision) {
     if (stage==="tests") return "post_code";
   }
   if (phase==="review") {
+    if (stage==="revision" && reviewer) return "role:"+reviewer;
     if (output || stage==="revision") return "verdict";
     if (reviewer) return reviewer==="adversarial" ? reviewer : "role:"+reviewer;
   }
@@ -69,6 +58,21 @@ function badge(type,item,status,detail,epicId,active,caption) {
   return tag;
 }
 
+function markerPair(entry, parent, taskOnly, caption) {
+  const {story,status,active}=entry;
+  const pair=document.createElement("span");
+  pair.className="marker-pair";
+  if(parent) {
+    const {epic,detail}=parent;
+    const label=badge("epic",epic,status,detail,epic.id,active);
+    label.dataset.forStory=story.id;
+    pair.append(label);
+  }
+  pair.append(badge(taskOnly ? "task" : "story",story,status,
+    parent && "Epic · "+parent.epic.id+" · "+parent.epic.title,parent?.epic.id,active,caption));
+  return pair;
+}
+
 function waitingQueue(entries, parents, key, expanded, resize) {
   const panel=document.createElement("span");
   panel.className="story-queue";
@@ -83,38 +87,23 @@ function waitingQueue(entries, parents, key, expanded, resize) {
   const groups=document.createElement("span");
   groups.className="queue-groups";
   panel.append(toggle,groups);
-  const byEpic=new Map();
+  const counts=new Map();
   entries.forEach((entry,index)=>{
     const parent=parents.get(entry);
-    const id=parent?.epic.id;
-    if(!byEpic.has(id)) byEpic.set(id,[]);
-    byEpic.get(id).push({entry,index});
+    const caption="В очереди · "+(index+1)+" из "+entries.length;
+    groups.append(markerPair(entry,parent,false,caption));
+    if(parent) counts.set(parent,(counts.get(parent) ?? 0)+1);
   });
-  for (const members of byEpic.values()) {
-    const group=document.createElement("span");
-    group.className="queue-group";
-    const parent=parents.get(members[0].entry);
-    if(parent) {
-      const {epic,detail,leader}=parent;
-      // The active Epic still travels with its running Story.
-      const reference=!members.some(m=>m.entry===leader);
-      const label=badge("epic",epic,"queued",detail+"\nВ этой очереди · "+members.length,
-        epic.id,false,reference ? "Ожидающие Story" : undefined);
-      if(reference) label.dataset.reference="";
-      group.append(label);
-    }
-    const count=document.createElement("span");
-    count.className="queue-count";
-    count.textContent=String(members.length);
-    count.setAttribute("aria-label",members.length+" Story");
-    group.append(count);
-    for(const {entry,index} of members) {
-      const detail=parent ? "Epic · "+parent.epic.id+" · "+parent.epic.title : "";
-      const label=badge("story",entry.story,"queued",detail,parent?.epic.id,false,
-        "В очереди · "+(index+1)+" из "+entries.length);
-      group.append(label);
-    }
-    groups.append(group);
+  for (const [{epic,detail},count] of counts) {
+    const summary=document.createElement("span");
+    summary.className="queue-summary";
+    const label=badge("epic",epic,"queued",detail+"\nВ этой очереди · "+count,epic.id,false);
+    const total=document.createElement("span");
+    total.className="queue-count";
+    total.textContent=String(count);
+    total.setAttribute("aria-label",count+" Story");
+    summary.append(label,total);
+    panel.append(summary);
   }
   function show(open) {
     panel.dataset.expanded=String(open);
@@ -214,49 +203,44 @@ export function drawRunMarkers(route,run,events,expanded=new Map(),resize=()=>{}
     locations.set(id,placement);
   }
 
-  // An Epic has no worker of its own. Show it once, alongside the active
-  // child, then its first queued child, then its last completed child.
+  // Each displayed Story carries its own Epic, even when siblings share a step.
   const parents=new Map();
   if(!taskOnly) for(const epic of info.epics ?? []) {
     const members=epic.story_ids.map(id=>locations.get(id)).filter(Boolean);
-    const leader=members.find(m=>m.active) || members.find(m=>m.rank===1) || members.at(-1);
-    if(!leader) continue;
     const done=members.filter(m=>m.status==="done").length;
     const detail="Завершено Story · "+done+" из "+epic.story_ids.length;
-    for(const member of members) parents.set(member,{epic,leader,detail});
+    const parent={epic,detail};
+    for(const member of members) parents.set(member,parent);
   }
 
-  for(const [bar,entries] of grouped) {
+  for(const entries of grouped.values()) entries.sort((a,b)=>a.rank-b.rank);
+  const ordered=[...grouped].sort((a,b)=>a[1][0].rank-b[1][0].rank);
+  for(const [bar,entries] of ordered) {
     const lane=bar.closest("[data-lane]");
-    const side=Number(lane.style.getPropertyValue("--column")) > lanes.size/2 ? "left" : "right";
-    const inline=lanes.size===1 || lane.hasAttribute("data-editing") || bar.matches("h4");
-    const row=document.createElement(inline ? "span" : "li");
+    const row=document.createElement("div");
     row.className="phase-markers";
-    row.dataset.side=inline ? "inline" : side;
     row.dataset.forStep=bar.dataset.step || "phase";
-    row.style.setProperty("--row",bar.style.getPropertyValue("--row"));
-    entries.sort((a,b)=>a.rank-b.rank);
     const waiting=entries.filter(entry=>entry.status==="queued" && !entry.active);
     const compact=waiting.length>=4;
     for(const entry of entries) {
-      const {story,status,active}=entry;
-      if(compact && status==="queued" && !active) continue;
-      const parent=parents.get(entry);
-      const group=document.createElement("span");
-      if(parent?.leader===entry) group.append(badge("epic",parent.epic,status,parent.detail,parent.epic.id,active));
-      group.append(badge(taskOnly ? "task" : "story",story,status,
-        parent && "Epic · "+parent.epic.id+" · "+parent.epic.title,parent?.epic.id,active));
-      row.append(group);
+      if(compact && entry.status==="queued" && !entry.active) continue;
+      row.append(markerPair(entry,parents.get(entry),taskOnly));
     }
     if(compact) {
       const key=JSON.stringify([run.run_id,lane.dataset.lane,row.dataset.forStep]);
       row.append(waitingQueue(waiting,parents,key,expanded,resize));
     }
     bar.dataset.runState=entries[0].active ? activeStatus : entries[0].status;
-    if(inline) bar.append(row);
-    else {
-      bar.dataset.markerSide=side;
-      bar.after(row);
+    if (entries[0].active && activeStatus==="running") {
+      delete bar.dataset.progress;
+      bar.setAttribute("aria-description","Выполняется");
     }
+    let markers=lane.querySelector(".lane-markers");
+    if(!markers) {
+      markers=document.createElement("div");
+      markers.className="lane-markers";
+      lane.append(markers);
+    }
+    markers.append(row);
   }
 }

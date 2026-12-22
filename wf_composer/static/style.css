@@ -61,9 +61,8 @@ main:focus { outline: none }
 .topbar { display: flex; align-items: center; min-height: 48px; gap: 25px; padding: 0 20px; border-bottom: 1px solid var(--border); font: 12px var(--font-mono) }
 .brand-name { font-size: 13px; font-weight: 500; letter-spacing: -.03em; white-space: nowrap }
 .brand-name span { color: var(--success) }
-.top-project, .top-right { color: var(--muted-foreground) }
-.top-project, .top-right, .project-choice, .local, .shortcut-button { display: flex; align-items: center; gap: 8px; min-width: 0 }
-.top-project select { width: auto; max-width: min(30vw, 28rem); color: var(--foreground); background: var(--background); border: 0; cursor: pointer }
+.top-right { color: var(--muted-foreground) }
+.top-right, .local, .shortcut-button { display: flex; align-items: center; gap: 8px; min-width: 0 }
 .top-right { margin-left: auto; font-size: 10px; gap: 16px }
 #open-project { gap: 6px; white-space: nowrap }
 .local i { width: 7px; height: 7px; background: var(--success) }
@@ -162,10 +161,6 @@ details[open]>p { margin: 8px 0 }
 .metric strong em { color: var(--muted-foreground); font-style: normal; }
 .metric-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 14px; flex: 1 0 auto }
 .metric-actions button { display: inline-flex; align-items: center; gap: 7px }
-.command-bar { position: sticky; bottom: 0; z-index: 3; display: flex; align-items: center; gap: 14px; min-height: 30px; padding: 5px 22px; font: 11px var(--font-mono); color: var(--muted-foreground); background: var(--surface-deep); border-top: 1px solid var(--border) }
-.mode-badge { background: var(--success); color: var(--surface-deep); padding: 3px 7px; font-weight: 600 }
-.command-bar button { margin-left: auto; font-size: 10px; color: inherit; border: 0; padding: 1px 2px; background: transparent }
-.command-bar kbd { color: var(--foreground) }
 #command-search { width: 100%; margin: 8px 0 }
 #command-results { display: grid; gap: 2px; max-height: 42vh; overflow: auto }
 #command-results button { text-align: left; background: transparent; border-color: transparent }
@@ -188,18 +183,12 @@ details[open]>p { margin: 8px 0 }
   .rail-button { width: 42px; height: 40px }
   .side-bottom { margin: 0 0 0 auto }
   .topbar { min-height: 47px; gap: 6px; padding: 4px 12px }
-  .top-project select { max-width: min(36vw, 170px); padding: 5px }
   .top-right { gap: 7px }
   #session-label { font-size: 10px; gap: 4px }
   #switch-session { position: absolute; top: 16px; right: 68px; font-size: 11px }
-  .top-project { flex: 1 }
-  .top-project select { width: 100%; text-overflow: ellipsis }
   .top-right { flex-shrink: 0 }
-  .project-choice { overflow: hidden }
   #open-project, .shortcut-button { min-height: 34px; padding: 5px }
-  .top-project, .project-choice { gap: 4px }
-  .top-project select { font-size: 13px; font-weight: 500 }
-  #open-help, .command-bar { display: none }
+  #open-help { display: none }
   @media (max-width: 385px) {
     .sidebar { gap: 4px; padding-inline: 8px }
     .rail-button { width: 35px }
@@ -230,9 +219,6 @@ details[open]>p { margin: 8px 0 }
 #shortcut-list dt, #shortcut-list dd { margin: 0; padding: 8px 5px; border-top: 1px solid var(--border) }
 #shortcut-list dt { color: var(--primary); font: 11px var(--font-mono) }
 #open-help { background: var(--card); padding: 3px 9px }
-.mode-badge.insert-mode { background: var(--primary); color: var(--primary-foreground) }
-.command-telemetry { position: sticky; top: 0; z-index: 2; background: var(--card) }
-.command-telemetry select { max-width: 100% }
 .run-context:empty { display: none }
 #project-tool { width: min(1160px,94vw); padding: 20px }
 #close-project-tool { float: right; margin: 0 0 6px 10px }
@@ -245,16 +231,9 @@ details[open]>p { margin: 8px 0 }
 .run-context select { width: auto; max-width: min(32rem,72vw) }
 .run-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap }
 .run-actions .stop { color: var(--danger) }
-.command-telemetry .metric-actions { flex-wrap: wrap; align-items: center; justify-content: flex-start }
 .command-telemetry .metric { min-width: 0; flex: 1 1 85px }
 .command-telemetry .metric strong { overflow-wrap: anywhere }
 .preflight-workspace { margin-top: 12px }
 .task-stories > .story-list { display: grid }
 .task-stories summary[aria-current=true] { color: var(--primary) }
-#route-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .breadcrumb { overflow-wrap: anywhere }
-@media(max-width:850px) {
-  .command-telemetry { position: static }
-  .key-hint { display: none }
-  .command-telemetry .metric { flex-basis: 40% }
-}

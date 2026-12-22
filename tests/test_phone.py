@@ -49,6 +49,7 @@ def test_phone_view_and_control_scoped_to_run(graph_browser,monkeypatch):
     config["phases"]["enrich"]["settings"].update(briefing=True,respondent="human",depth="short",code_research=False)
     rid = app.engine.start(tid,config)
     page.reload()
+    page.get_by_role("button",name="Сведения о запуске",exact=True).click()
     page.get_by_role("button",name="Телефон",exact=True).click()
     dialog = page.get_by_role("dialog",name="Доступ с телефона")
     dialog.get_by_role("button",name="Открыть просмотр на час").click()

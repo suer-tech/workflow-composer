@@ -2,7 +2,7 @@ import {proposalView} from "./proposal.js";
 import {sessionJournal} from "./session-journal.js";
 import {runReports} from "./run-reports.js";
 import {mountGraph, reviewGuidance} from './graph.js';
-import {confirmAction, confirmDiscard, hasDraft, trackDraft, trackFields} from './shell.js';
+import {confirmAction, confirmDiscard, hasDraft, trackDraft, trackFields, icon} from './shell.js';
 const PHASE = {enrich:"Enrich", architect:"Architect", plan:"Plan", test_first:"Test-First", build:"Build", verify:"Verify", review:"Review", approve:"Approve"};
 const STATES = {running:"В работе", waiting:"Ожидает решения", done:"Завершён", failed:"Ошибка", stopped:"Остановлен"};
 const enc = encodeURIComponent;
@@ -170,18 +170,21 @@ function monitor(root, ctx, live) {
   const path = "/runs/" + enc(runId);
   const banner = status(), facts = group("mon-meta");
   facts.hidden = Boolean(ctx.onState);
-  const trace = node("ol", undefined, "mon-trace"), eventList = node("ol", undefined, "mon-list");
+  const eventList = node("ol", undefined, "mon-list");
   const graphHost = group("mon-graph"); let graph;
   graphHost.dataset.commandZone = "graph";
   graphHost.setAttribute("aria-label","Карта запуска");
   graphHost.tabIndex = 0;
   const decisions = group("mon-decisions"), feed = node("ol", undefined, "mon-feed");
-  const toggleSteps = button("Свернуть шаги", () => {
-    const expanded = !graphHost.classList.toggle("mon-collapsed-steps");
+  function showSteps(expanded) {
+    const label=expanded ? "Свернуть шаги" : "Развернуть шаги";
     toggleSteps.setAttribute("aria-expanded", String(expanded));
-    toggleSteps.textContent = expanded ? "Свернуть шаги" : "Развернуть шаги";
-  });
-  toggleSteps.setAttribute("aria-expanded","true");
+    toggleSteps.title=label;
+    toggleSteps.setAttribute("aria-label",label);
+    toggleSteps.replaceChildren(ctx.toolsHost ? icon(expanded?"chevron-up":"chevron-down") : label);
+  }
+  const toggleSteps = button("",()=>showSteps(!graphHost.classList.toggle("mon-collapsed-steps")));
+  showSteps(true);
   const jumpToDecision = button("К решению", () => {
     if(ctx.jump)ctx.jump(decisions);else decisions.scrollIntoView({block:"start"});
     const control = decisions.querySelector("textarea,input:not([type=checkbox]),select") ||
@@ -213,20 +216,26 @@ function monitor(root, ctx, live) {
   const logs = group("mon-live-log",eventList), diff = group("mon-command-diff");
   const journal = sessionJournal(logs,eventList,{...ctx,live,updateUrl},path,logRow);
   const browser = group("mon-browser",browserError,feed);
+  let selectedPanel, ready=false, diffLoaded=false;
   const inspector = commandInspector({log:logs,diff,browser},{
     initial: params.get("panel"),
     onSelect(id) {
+      selectedPanel=id;
       updateUrl("panel",id === "log" ? "" : id);
-      if (id === "diff") explorer(diff,ctx,{...ctx.task,run_id:runId});
+      if(ready) ctx.showSection?.("log");
     }
   });
-  ctx.onInspector?.(inspector);
+  ready=true;
   inspector.caption.textContent = storyFilter.value || "Весь запуск";
-  inspector.element.append(decisions);
-  root.append(facts, banner, graphHost, group("mon-command-workspace",storyPanel,inspector.element),
-    summary("Фактические переходы", [trace]),reports.section);
-  const events = new Map(), storyEvents = new Map(), frames = new Map(), runningFrames = new Set();
-  let lastGraphRevision, graphEventCount, decisionKey, historyKey, feedKey, storySignature, busy = false;
+  const workspace=group("mon-command-workspace",storyPanel,inspector.element);
+  root.append(facts,banner,graphHost,decisions,workspace,reports.section);
+  const events=[], storyEvents = new Map(), frames = new Map(), runningFrames = new Set();
+  const section=()=>ctx.section?.() || "graph";
+  let lastGraphRevision, graphEventCount, decisionKey, historyKey=0, feedKey=0, storySignature, busy=false;
+  let latest, logLoaded=false, browserLoaded=false;
+  const terminal=()=>["done","failed","stopped"].includes(latest?.status);
+  const logStatus=status();
+  logs.prepend(logStatus);
   function selectStory(id) {
     storyFilter.value = id;
     sessionStorage.setItem(filterKey, id);
@@ -234,8 +243,8 @@ function monitor(root, ctx, live) {
     graph?.selectContextStory(id);
     inspector.caption.textContent = id || "Весь запуск";
     for (const item of stories.children) item.setAttribute("aria-pressed", String(item.dataset.story === id));
-    showFeed();
-    showHistory();
+    if(browserLoaded) showFeed();
+    if(logLoaded) showHistory();
   }
   function showStories(state) {
     const entries = state.stories ?? [];
@@ -303,37 +312,19 @@ function monitor(root, ctx, live) {
 
   function showHistory(incoming) {
     const atEnd = logs.scrollHeight - logs.scrollTop - logs.clientHeight < 24;
-    if (!incoming) trace.replaceChildren();
-    else trace.querySelector(".mon-muted")?.remove();
-    for (const e of incoming ?? events.values()) {
-      if (!e.phase || !["phase_started","phase.enter"].includes(e.kind)) continue;
-      const name = PHASE[e.phase] ?? (e.phase==="complete"?"Завершение":e.phase);
-      const entry = node("li");
-      const link = button([name,e.story_id].filter(Boolean).join(" · "),()=>{
-        inspector.show("log");
-        selectStory(e.story_id || "");
-        ctx.jump?.(inspector.element);
-        journal.focusPhase(e.phase,e.id);
-      });
-      link.title = "Открыть начало этапа в Live Log";
-      link.setAttribute("aria-label","Журнал · "+link.textContent);
-      entry.append(link);
-      trace.append(entry);
-    }
-    if (!trace.children.length) trace.append(node("li","Переходов пока нет.","mon-muted"));
     journal.append(incoming,storyFilter.value);
     if (incoming && atEnd && facts.dataset.status==="running" && !logs.hidden && !logs.querySelector("details[open]")) logs.scrollTop = logs.scrollHeight;
   }
-  async function poll() {
+  async function poll(snapshot) {
     if (busy || !live()) return;
     busy = true;
     try {
-      const state = await ctx.api(path);
+      const state = snapshot?.run_id ? snapshot : await ctx.api(path);
       if (!live()) return;
+      latest=state;
       facts.dataset.status = state.status;
       ctx.onState?.(state);
       facts.replaceChildren(...[["Запуск",runId],["Состояние",STATES[state.status] || state.status],["Фаза", PHASE[state.phase] ?? state.phase],["Story",state.story_id]].filter(([,v])=>v).map(([k,v])=>group("mon-fact",node("small",k),node("strong",v))));
-      reports.update(state);
       if (state.brief_progress?.total) {
         const b=state.brief_progress;
         facts.append(group("mon-fact",node("small","Брифинг · сводки"),node("strong",b.done+" / "+b.total)));
@@ -358,75 +349,128 @@ function monitor(root, ctx, live) {
       const key = d && JSON.stringify([d.decision_id,d.revision]);
       if (key !== decisionKey) {
         decisionKey = key; decisions.replaceChildren();
-        if (d?.kind==="hierarchy") graphHost.after(decisions);
-        else if(decisions.parentNode!==inspector.element)inspector.element.append(decisions);
         if (d) decisions.append(decisionForm(ctx,path,d,poll,state));
       }
       banner.textContent = state.error ? pretty(state.error) : "";
-      const pendingCursors = Array.from(runningFrames);
-      const [history, actions, ...updates] = await Promise.allSettled([
-        ctx.api(path + "/events?after=" + (historyKey || 0)),
-        ctx.api(path + "/browser?after=" + (feedKey || 0)),
-        ...pendingCursors.map(cursor => ctx.api(path + "/browser?after=" + (cursor - 1) + "&limit=1"))
-      ]);
-      if (!live()) return;
-      if (history.status === "fulfilled") {
-        let received = rowsOf(history.value,"events");
-        while(received.length && received.length%1000===0 && live()) {
-          banner.textContent="Загружаем историю · "+received.length+" событий";
-          const more=rowsOf(await ctx.api(path+"/events?after="+received.at(-1).id),"events");
-          if(!more.length)break;
-          received=received.concat(more);
-        }
-        if(!live())return;
-        if(received.length>=1000)banner.textContent="";
-        for (const e of received) {
-          events.set(e.id,e); historyKey=e.id;
-          if (e.story_id && e.phase) storyEvents.set(e.story_id,e);
-        }
-        if (!historyKey || received.length) showHistory(received);
-      } else problem(banner,history.reason);
-      showStories(state);
       const config = state.config ?? state.snapshot?.config;
       if (!graph && config?.phases) {
         graph = mountGraph(graphHost,{...ctx,config,run:state,
           onSelectPhase:id=>updateUrl("phase",id)});
         if (Object.hasOwn(PHASE,params.get("phase"))) graph.selectPhase(params.get("phase"),false);
-        graphHost.querySelector(".graph-heading").append(mapTools);
-        graphHost.querySelector(".graph-toolbar").hidden = true;
+        (ctx.toolsHost || graphHost.querySelector(".graph-heading")).append(mapTools);
+        (ctx.toolsHost || graphHost).querySelector(".graph-toolbar").hidden = true;
         const completion = graphHost.querySelector(".graph-extra");
         reports.completion.append(completion);
         ctx.onGraph?.(graph);
       }
-      if (graph && (state.revision !== lastGraphRevision || events.size !== graphEventCount)) {
-        const history=Array.from(events.values());
-        // Streamed text and token updates do not move markers or dismiss a hovered tooltip.
-        if (state.revision!==lastGraphRevision || graphEventCount==null ||
-            history.slice(graphEventCount).some(e=>["transition","phase_completed","call_started","call_completed","decision"].includes(e.kind))) {
-          graph.updateRun(state,history);
-        }
-        lastGraphRevision=state.revision;
-        graphEventCount=events.size;
-      }
-      if (actions.status === "fulfilled") {
-        const items = rowsOf(actions.value,"actions");
-        if (items.length) feedKey = items[items.length - 1].cursor;
-        updates.forEach((result, index) => {
-          if (result.status !== "fulfilled") return;
-          const [row] = rowsOf(result.value,"actions");
-          if (row?.cursor === pendingCursors[index]) items.push(row);
-        });
-        for (const a of items) {
-          const key = a.cursor ?? a.id; frames.set(key,a);
-          if (a.status === "running") runningFrames.add(key); else runningFrames.delete(key);
-          if (a.story_id && !Array.from(storyFilter.options).some(o=>o.value===a.story_id)) storyFilter.add(new Option(a.story_id,a.story_id));
-        }
-        if (!feed.children.length || items.length) showFeed();
-        browserError.textContent = "";
-      } else problem(browserError,actions.reason);
-    } catch(e) {if (live()) problem(banner,e,poll);}
+      showStories(state);
+      refreshView();
+    } catch(e) {if (live()) problem(banner,e,()=>poll());}
     finally {busy=false;}
   }
+
+  // Each pane advances its own cursor. Switching tabs never resets the editor or inspector.
+  const loading=new Set(), loaded=new Set();
+  async function load(key,job,errorBox) {
+    if (loading.has(key) || terminal() && loaded.has(key)) return;
+    loading.add(key);
+    const state=latest;
+    try {
+      if(await job(state) !== false && terminal() && latest===state) loaded.add(key);
+    } catch(error) {
+      if(live()) problem(errorBox,error,refreshView);
+    } finally {
+      loading.delete(key);
+      if(live() && state!==latest) refreshView();
+    }
+  }
+  async function loadMap(state) {
+    let rows;
+    do {
+      rows=rowsOf(await ctx.api(path+"/events?scope=map&after="+(events.at(-1)?.id || 0)),"events");
+      if(!live()) return false;
+      events.push(...rows);
+      rememberStories(rows);
+    } while(rows.length===1000);
+    if(section()!=="graph" || latest!==state) return false;
+    showStories(state);
+    banner.textContent=state.error ? pretty(state.error) : "";
+    if (!graph || state.revision===lastGraphRevision && events.length===graphEventCount) return;
+    graph.updateRun(state,events);
+    lastGraphRevision=state.revision;
+    if (graphEventCount==null) {
+      const focus=new URLSearchParams(location.hash.slice(1)).get("focus");
+      if(focus==="phase" && Object.hasOwn(PHASE,params.get("phase"))) graph.selectPhase(params.get("phase"));
+      if(focus==="decision" && state.decision) ctx.jump?.(decisions);
+    }
+    graphEventCount=events.length;
+  }
+  function rememberStories(rows) {
+    for(const event of rows) {
+      if(event.story_id && event.phase && (storyEvents.get(event.story_id)?.id ?? -1)<event.id)
+        storyEvents.set(event.story_id,event);
+    }
+  }
+  async function loadLog() {
+    if(!logLoaded) logStatus.textContent="Загружаем журнал…";
+    let rows;
+    do {
+      rows=rowsOf(await ctx.api(path+"/events?after="+historyKey),"events");
+      if(!live()) return false;
+      if(rows.length || !logLoaded) {
+        rememberStories(rows);
+        showHistory(rows);
+        historyKey=rows.at(-1)?.id ?? historyKey;
+        logLoaded=true;
+        showStories(latest);
+      }
+      logStatus.textContent=rows.length===1000 ? "Загружаем остальные события…" : "";
+      if(section()!=="log" || selectedPanel!=="log") return false;
+    } while(rows.length===1000);
+  }
+  async function loadBrowser() {
+    const pendingCursors=Array.from(runningFrames);
+    const [actions,...updates]=await Promise.allSettled([
+      ctx.api(path+"/browser?after="+feedKey),
+      ...pendingCursors.map(cursor=>ctx.api(path+"/browser?after="+(cursor-1)+"&limit=1"))
+    ]);
+    if(!live()) return false;
+    browserLoaded=true;
+    if (actions.status === "fulfilled") {
+      const items = rowsOf(actions.value,"actions");
+      const hasMore=items.length===100;
+      if (items.length) feedKey = items[items.length - 1].cursor;
+      updates.forEach((result, index) => {
+        if (result.status !== "fulfilled") return;
+        const [row] = rowsOf(result.value,"actions");
+        if (row?.cursor === pendingCursors[index]) items.push(row);
+      });
+      for (const a of items) {
+        const key = a.cursor ?? a.id; frames.set(key,a);
+        if (a.status === "running") runningFrames.add(key); else runningFrames.delete(key);
+        if (a.story_id && !Array.from(storyFilter.options).some(o=>o.value===a.story_id)) storyFilter.add(new Option(a.story_id,a.story_id));
+      }
+      if (!feed.children.length || items.length) showFeed();
+      browserError.textContent = "";
+      if (hasMore) {
+        if(section()==="log" && selectedPanel==="browser") return loadBrowser();
+        return false;
+      }
+      if(runningFrames.size) return false;
+    } else throw actions.reason;
+  }
+  function refreshView() {
+    if(!latest || !live()) return;
+    if(section()==="reports") reports.update(latest);
+    else if(section()==="graph") load("map",loadMap,banner);
+    else if(selectedPanel==="log") load("log",loadLog,logStatus);
+    else if(selectedPanel==="browser") load("browser",loadBrowser,browserError);
+    else if(selectedPanel==="diff" && !diffLoaded) {
+      diffLoaded=true;
+      explorer(diff,ctx,{...ctx.task,run_id:runId});
+    }
+  }
+  ctx.onView?.(refreshView);
   function submitOnKey(e) {
     if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.repeat || e.isComposing || e.defaultPrevented ||
         !live() || document.querySelector("dialog[open]")) return;
@@ -436,8 +480,8 @@ function monitor(root, ctx, live) {
     form.requestSubmit(submit);
   }
   window.addEventListener("keydown",submitOnKey);
-  poll();
-  const timer = setInterval(poll,2300);
+  poll(ctx.run?.status ? ctx.run : null);
+  const timer=setInterval(()=>{if(!terminal()) poll();else if(runningFrames.size) refreshView();},2300);
   return () => {clearInterval(timer);window.removeEventListener("keydown",submitOnKey);graph?.destroy?.();};
 }
 

@@ -145,6 +145,33 @@ def test_mixed_columns_follow_rework_without_resetting_editor(workspace):
     assert page.request.get(server.origin + "/api/runs/run").json()["stories"][1] == stories[1]
 
 
+def test_compact_map_counts_distinct_passes_and_final_review(workspace):
+    server, project, task, page, url = workspace
+    stories = [{"id": "S1", "title": "Вход"}, {"id": "S2", "title": "Выход"}]
+    state = {"task": task, "stories": stories, "artifacts": {}, "status": "running", "queue": []}
+    stamp = now()
+    with server.app.store.transaction() as con:
+        con.execute("""INSERT INTO runs(run_id,task_id,project_id,workspace,status,revision,
+            config_json,state_json,created_at,updated_at) VALUES('run',?,?,?,'running',0,?,?,?,?)""",
+            (task["id"], project["id"], project["path"], dump(factory_preset("standard")), dump(state), stamp, stamp))
+        record(con, "run", state, "started", {"phases": ["build", "verify", "review"]})
+        for phase, kind in [
+            ("build", "phase_completed"), ("verify", "phase_completed"),
+            ("build", "transition"), ("build", "phase_completed"), ("verify", "transition"),
+            ("verify", "phase_completed"), ("review", "transition"), ("review", "phase_completed"),
+            ("review", "transition"), ("review", "phase_started"),
+        ]:
+            state["queue"] = [{"phase": phase, "story_id": "S1"}]
+            record(con, "run", state, kind)
+    page.goto(url)
+    for phase in ["build", "verify"]:
+        expect(page.locator(f'.station[data-phase-id="{phase}"]')).to_contain_text("1/2")
+    expect(page.locator('.station[data-phase-id="review"]')).to_contain_text("0/2")
+    with server.app.store.transaction() as con:
+        record(con, "run", state, "phase_completed")
+    expect(page.locator('.station[data-phase-id="review"]')).to_contain_text("1/2", timeout=9000)
+
+
 def test_task_epic_story_draft_crud_and_delete_confirmation(workspace):
     server, _, task, page, url = workspace
     hierarchy = server.app.engine.hierarchy

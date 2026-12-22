@@ -199,7 +199,7 @@ export function discussionView(ctx,path,label,jump) {
   }
 
   function render(entries) {
-    const rows=entries.filter(({node,event})=>!node.hidden && ["call_started","waiting","decision"].includes(event.kind));
+    const rows=entries.filter(({event})=> ["call_started","waiting","decision"].includes(event.kind));
     const next=JSON.stringify(rows.map(({event,call})=>[event.id,call?.status,call?.excerpt?.length]));
     if(signature===next) return;
     signature=next;

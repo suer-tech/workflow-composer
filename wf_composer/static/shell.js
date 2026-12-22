@@ -107,7 +107,7 @@ export function setupCommands(onError) {
     if(document.querySelector("dialog[open]")) return;
     search.value=""; draw(); panel.showModal(); search.focus();
   }
-  $("open-commands").onclick=$("footer-commands").onclick=open;
+  $("open-commands").onclick=open;
   $("close-commands").onclick=()=>panel.close();
   search.oninput=draw;
   panel.addEventListener("keydown",event=>{
@@ -132,7 +132,7 @@ export function setupCommands(onError) {
 }
 
 export function setupShortcuts() {
-  const help=$("help-dialog"), mode=$("input-mode");
+  const help=$("help-dialog");
   const editable="input:not([type=checkbox]):not([type=radio]),textarea,select,[contenteditable=true]";
   const entries=[
     ["Ctrl / ⌘ + K","Поиск команд, Story, фаз и пресетов"],
@@ -153,13 +153,6 @@ export function setupShortcuts() {
   }
   $("open-help").onclick=()=>help.showModal();
   $("close-help").onclick=()=>help.close();
-  function reflectMode(){
-    const insert=document.activeElement?.matches(editable);
-    mode.textContent=insert?"[ INSERT ]":"[ NORMAL ]";
-    mode.classList.toggle("insert-mode",insert);
-  }
-  document.addEventListener("focusin",reflectMode);
-  document.addEventListener("focusout",()=>queueMicrotask(reflectMode));
   document.addEventListener("keydown",event=>{
     if(event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
     const target=event.target;

@@ -2,6 +2,7 @@ import {mountGraph} from "./graph.js";
 import {mountMonitor,commandInspector,explorer,PANEL_NAMES} from "./monitor.js";
 import {runReports} from "./run-reports.js";
 import {icon} from "./shell.js";
+import {reflectRun} from "./desktop.js";
 
 const esc=encodeURIComponent;
 const statuses={running:"В работе",waiting:"Ожидает решения",done:"Завершён",failed:"Ошибка",stopped:"Остановлен"};
@@ -9,7 +10,8 @@ const count=new Intl.NumberFormat("ru-RU");
 
 function telemetry(ctx,runId,hasActiveRun) {
   const {el,btn,api,task}=ctx;
-  const bar=el("section",undefined,"telemetry command-telemetry");
+  const bar=el("section",undefined,"command-telemetry");
+  bar.popover="auto";
   bar.setAttribute("aria-label",runId?"Телеметрия запуска":"Телеметрия задачи");
   function metric(label) {
     const box=el("div",undefined,"metric"), value=el("strong","…");
@@ -23,9 +25,8 @@ function telemetry(ctx,runId,hasActiveRun) {
   tokens.after(tokenShare);
   const trees=metric("АКТИВНЫЕ WORKTREE"), elapsed=metric("ВРЕМЯ");
   trees.textContent="0"; elapsed.textContent="—";
-  const right=el("div",undefined,"metric-actions"), presets=el("div",undefined,"command-preset");
+  const presets=el("div",undefined,"command-preset");
   const actions=el("div",undefined,"run-actions");
-  right.append(presets,actions); bar.append(right);
   let state=null,loading=false,metricsRevision,requesting=false;
   async function refresh() {
     if(loading) return;
@@ -70,9 +71,11 @@ function telemetry(ctx,runId,hasActiveRun) {
   const cancelRead=interrupt.onclick;
   interrupt.onclick=()=>{if(confirm("Прервать текущий вызов Pi? Для продолжения потребуется повторить этот вызов."))cancelRead();};
   const indicator=el("span",undefined,"run-indicator");
-  const prepare=btn("Настроить следующий запуск",()=>ctx.selectRun("draft"));
+  const edit=btn("Этапы",()=>ctx.selectRun("draft"));
+  edit.prepend(icon("settings-2"));
+  edit.title="Открыть настройки фаз задачи";
   let launch;
-  if(runId) actions.append(indicator,pause,interrupt,stop,prepare);
+  if(runId) actions.append(indicator,pause,interrupt,stop);
   else {
     launch=btn("Запустить задачу",ctx.launch,"primary"); launch.prepend(icon("play"));
     launch.disabled=true; actions.append(launch);
@@ -88,7 +91,7 @@ function telemetry(ctx,runId,hasActiveRun) {
     const delivering=state.phase==="complete" && state.status==="running";
     pause.disabled=requesting || Boolean(state.pending_control) || delivering;
     stop.disabled=requesting || state.pending_control==="stop" || delivering;
-    prepare.hidden=active;
+    edit.hidden=active;
     indicator.dataset.state=state.status;
     indicator.textContent=state.pending_control==="stop"?"Остановка запрошена":state.pending_control==="pause"?"Пауза запрошена":statuses[state.status] || state.status;
     trees.textContent=String(state.worktree_count ?? Number(active && Boolean(state.base_sha)));
@@ -96,10 +99,25 @@ function telemetry(ctx,runId,hasActiveRun) {
     const end=active?Date.now():Date.parse(state.updated_at);
     const secs=Math.max(0,Math.floor((end-Date.parse(state.created_at))/1000));
     elapsed.textContent=Number.isFinite(secs)?[Math.floor(secs/3600),Math.floor(secs/60)%60,secs%60].map(n=>String(n).padStart(2,"0")).join(":"):"—";
-    if(!loading && (metricsRevision!==state.revision || state.status==="running")) { metricsRevision=state.revision; refresh(); }
+    if(bar.matches(":popover-open") && !loading && (metricsRevision!==state.revision || state.status==="running")) {
+      metricsRevision=state.revision; refresh();
+    }
   }
-  if(!runId) refresh();
-  return {bar,presets,update,editorReady(){launch.disabled=hasActiveRun;}};
+  const more=el("button",undefined,"run-more");
+  more.type="button";
+  more.title=runId?"Сведения о запуске":"Сведения о задаче";
+  more.setAttribute("aria-label",more.title);
+  more.append(icon("ellipsis"));
+  more.popoverTargetElement=bar;
+  actions.append(more);
+  bar.addEventListener("beforetoggle",e=>{
+    if(e.newState!=="open") return;
+    const rect=more.getBoundingClientRect();
+    bar.style.top=Math.max(8,rect.bottom+6)+"px";
+    bar.style.right=Math.max(8,innerWidth-rect.right)+"px";
+    refresh();
+  });
+  return {bar,presets,actions,edit,update,editorReady(choosing=false){launch.disabled=hasActiveRun || choosing;}};
 }
 
 function draftHierarchy(ctx,initialEdit,initialTree,onStory) {
@@ -172,79 +190,80 @@ function saveSelection(key,value){
 
 export async function mountCommandCenter(root,ctx) {
   const {el,api,project,task}=ctx, base="/tasks/"+esc(task.id);
-  const runs=await api(base+"/runs");
+  // Only the direct continuation of a successful task creation has no history yet.
+  // Reloads and deep links always read persisted state, even in the picker.
+  const runs=ctx.fresh ? [] : await api(base+"/runs");
   if(!ctx.live()) return;
   const useDraft=ctx.runId==="draft" || ctx.view==="hierarchy";
   const run=useDraft?null:runs.find(item=>item.run_id===ctx.runId) ?? runs[0];
   const bar=telemetry(ctx,run?.run_id,runs.some(r=>["running","waiting"].includes(r.status)));
   const context=el("div",undefined,"run-context");
   if(runs.length){
-    const options=[["draft","Настройка следующего запуска"],...runs.map(r=>[r.run_id,
+    const options=[["draft","Настройки фаз"],...runs.map(r=>[r.run_id,
       [new Date(r.created_at).toLocaleString("ru-RU"),statuses[r.status] || r.status,r.run_id.slice(0,8)].join(" · ")])];
-    const picker=ctx.field("История запусков","select",{items:options,value:run?.run_id || "draft"});
-    picker.input.onchange=()=>ctx.selectRun(picker.input.value).catch(e=>{picker.input.value=run?.run_id || "draft";ctx.notice(e.message);});
+    const picker=ctx.field("Запуск","select",{items:options,value:run?.run_id || "draft"});
+    picker.input.onchange=()=>ctx.selectRun(picker.input.value,root.dataset.section).catch(e=>{picker.input.value=run?.run_id || "draft";ctx.notice(e.message);});
     context.append(picker.wrap);
   }
   root.classList.add("command-center");
   const canvas=el("div"), library=el("div",undefined,"command-library");
-  let activeInspector;
-  const nav=el("nav",undefined,"command-sections");
-  nav.setAttribute("aria-label","Разделы командного центра");
+  const {showSection}=ctx;
+  const tools=el("div",undefined,"phase-actions");
+  ctx.tabs.append(tools);
+  root.querySelector(".page-head").append(bar.actions);
   function jump(target) {
     if (!target) return;
-    const offset=getComputedStyle(bar.bar).position==="sticky" ? bar.bar.offsetHeight+12 : 12;
-    window.scrollBy({top:target.getBoundingClientRect().top-offset});
+    window.scrollBy({top:target.getBoundingClientRect().top-12});
     target.focus({preventScroll:true});
   }
-  function section(name,symbol,action) {
-    const link=ctx.btn(name,action);
-    link.prepend(icon(symbol));nav.append(link);return link;
-  }
-  section("К фазам","columns-3",()=>jump(root.querySelector('[data-command-zone="graph"]')));
+  let toggle;
   if(!run) {
-    const toggle=section("Пресеты и шаблоны","layers",()=>{
-      const tools=library.querySelector("details");
-      if(!tools) return;
-      tools.open=!tools.open;
-      if(tools.open) jump(library);
+    toggle=ctx.btn("Пресеты и шаблоны",()=>{
+      editor.togglePresets();
     });
+    toggle.prepend(icon("layers"));
+    toggle.disabled=true;
+    tools.append(toggle);
     toggle.setAttribute("aria-expanded","false");
-    library.addEventListener("toggle",e=>{
-      if(e.target.parentNode===library) toggle.setAttribute("aria-expanded",String(e.target.open));
-    },true);
+  } else {
+    tools.append(bar.edit);
+    bar.bar.append(bar.presets);
   }
-  const reviewLink=section("Согласование","check",()=>jump(root.querySelector(".mon-decisions")));
-  reviewLink.hidden=true;
-  section("Story","layout-grid",()=>jump(root.querySelector('[data-command-zone="stories"]')));
-  section("Live Log","terminal",()=>{activeInspector?.show("log");jump(activeInspector?.element);});
-  section("Отчёты","folder-open",()=>jump(root.querySelector(".run-reports"))).dataset.reports="";
+  if(runs.length) bar.bar.append(context);
   if(run && !ctx.demo) {
-    const phone=section("Телефон","smartphone",async()=>{
+    const phone=ctx.btn("Телефон",async()=>{
+      bar.bar.hidePopover();
       const {showPhoneAccess}=await import("./phone-access.js");
       await showPhoneAccess(ctx,run.run_id,phone);
     });
+    phone.prepend(icon("smartphone"));
+    bar.bar.append(phone);
   }
-  if(runs.length) nav.append(context);
-  bar.bar.append(nav);
   library.tabIndex=-1;
   root.append(bar.bar,library,canvas);
-  const hint=document.querySelector(".key-hint"); hint.hidden=false;
   let editor,storyCommands=[],dispose;
-  ctx.setCommands(()=>[...(editor?.phaseCommands?.() || []),...(editor?.presetCommands?.() || []),...storyCommands]);
+  function inSection(section,commands) {
+    return commands.map(cmd=>({...cmd,action:()=>{showSection(section);return cmd.action();}}));
+  }
+  ctx.setCommands(()=>[...inSection("graph",editor?.phaseCommands?.() || []),...inSection("log",storyCommands)]);
   if(run){
     const snapshot=await api("/runs/"+esc(run.run_id));
     if(!ctx.live()) return;
     bar.update(snapshot);
     const name=snapshot.config?.preset_name;
     if(name) bar.presets.textContent=({fast:"Fast Track",standard:"Standard SDD",deep:"Deep Engineering",review:"Только Review"})[name] || name;
-    dispose=mountMonitor(canvas,{...ctx,jump,view:"command",projectId:project.id,run:snapshot,
+    dispose=mountMonitor(canvas,{...ctx,jump,view:"command",projectId:project.id,run:snapshot,toolsHost:tools,deliveryHost:bar.bar,
       onGraph:value=>{editor=value;ctx.setGraph(value);},
-      onInspector:value=>{activeInspector=value;},
       onCommands:items=>{storyCommands=items;},
-      onState:state=>{if(ctx.live()) {bar.update(state);reviewLink.hidden=!state.decision;}},
+      onState:state=>{
+        if(!ctx.live()) return;
+        bar.update(state);
+        if(run.run_id===runs[0]?.run_id) reflectRun(state);
+      },
     });
   } else {
-    const [config,models,tree]=await Promise.all([api(base+"/config"),api("/models"),api(base+"/hierarchy")]);
+    const [config,tree]=await Promise.all([api(base+"/config"),
+      ctx.fresh ? {accepted:[],draft:null} : api(base+"/hierarchy")]);
     if(!ctx.live()) return;
     const stories=draftHierarchy(ctx,ctx.view==="hierarchy",tree,(id,value)=>editor?.selectContextStory(id,value));
     const panes={log:el("div"),diff:el("div"),browser:el("div")};
@@ -256,13 +275,21 @@ export async function mountCommandCenter(root,ctx) {
       }[id] : text,"muted"));
     }
     const params=new URLSearchParams(location.hash.slice(1)), initial=params.get("panel");
+    let ready=false, diffLoaded=false;
     const inspector=commandInspector(panes,{initial,onSelect(id){
       saveSelection("panel",id);
-      if(id==="diff" && !runs.length && task.worktree) explorer(panes.diff,ctx,task);
+      if(ready) showSection("log");
     }});
-    canvas.tabIndex=0; canvas.dataset.commandZone="graph"; canvas.setAttribute("aria-label","Диаграмма фаз");
+    canvas.className="draft-map"; canvas.tabIndex=0; canvas.dataset.commandZone="graph"; canvas.setAttribute("aria-label","Диаграмма фаз");
     const split=el("section",undefined,"mon-command-workspace preflight-workspace");
-    activeInspector=inspector;
+    ready=true;
+    function openDiff() {
+      if(ctx.section()==="log" && !panes.diff.hidden && !diffLoaded && !runs.length && task.worktree) {
+        diffLoaded=true;
+        explorer(panes.diff,ctx,task);
+      }
+    }
+    ctx.onView(openDiff);
     const reports=runReports(ctx);
     if(runs.length) {
       const previous=el("div",undefined,"report-links");
@@ -270,23 +297,38 @@ export async function mountCommandCenter(root,ctx) {
       for(const row of runs.slice(0,5)) {
         const date=new Date(row.created_at).toLocaleString("ru-RU");
         previous.append(ctx.btn(date+" · "+(statuses[row.status] || row.status),async()=>{
-          await ctx.selectRun(row.run_id);
-          if (new URLSearchParams(location.hash.slice(1)).get("r")===row.run_id) document.querySelector(".command-sections [data-reports]")?.click();
+          await ctx.selectRun(row.run_id,"reports");
         }));
       }
       reports.section.append(previous);
     }
     split.append(stories.element,inspector.element); root.append(split,reports.section);
-    editor=mountGraph(canvas,{task,config,api,runs,projectId:project.id,models,demo:ctx.demo,onEditHierarchy:stories.openEditor,
+    openDiff();
+    const setup=params.get("setup")==="1" && !runs.length;
+    editor=mountGraph(canvas,{task,config,api,runs,projectId:project.id,demo:ctx.demo,onEditHierarchy:()=>{showSection("log");stories.openEditor();},
       onSelectStory:stories.select,
-      presetHost:bar.presets,libraryHost:library,completionHost:reports.completion,
+      libraryHost:library,completionHost:reports.completion,toolsHost:tools,
+      onChoosing:open=>{
+        toggle.setAttribute("aria-expanded",String(open));
+        bar.editorReady(open);
+        if(!open && setup && ctx.live()) {
+          const query=new URLSearchParams(location.hash.slice(1));
+          query.delete("setup");
+          history.replaceState(history.state,"","#"+query);
+        }
+      },
       onSelectPhase:id=>saveSelection("phase",id)});
     if(params.has("phase")) editor.selectPhase(params.get("phase"),false);
     ctx.setGraph(editor);
-    bar.editorReady();
-    ctx.setCommands(()=>[...editor.phaseCommands(),...editor.presetCommands(),...stories.commands(),
+    toggle.disabled=false;
+    if(setup) editor.togglePresets(true);
+    else bar.editorReady();
+    // Catalog discovery can involve a provider process. The diagram needs only the task config.
+    api("/models").then(models=>{if(ctx.live()) editor.updateModels(models);})
+      .catch(e=>{if(ctx.live()) ctx.notice("Не удалось загрузить список моделей. "+e.message);});
+    ctx.setCommands(()=>[...inSection("graph",editor.phaseCommands()),...inSection("graph",editor.presetCommands()),...inSection("log",stories.commands()),
       ...Object.entries(PANEL_NAMES).map(([id,label])=>({label:"Панель · "+label,action:()=>inspector.show(id)}))]);
     dispose=()=>{editor.destroy();stories.dispose();};
   }
-  return ()=>{dispose?.();hint.hidden=true;};
+  return dispose;
 }

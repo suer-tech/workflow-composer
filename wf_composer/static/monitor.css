@@ -53,7 +53,7 @@
 }
 .mon-meta { padding: 12px 0; border-block: 1px solid var(--border); }
 .mon-fact strong { font: 500 13px/1.5 var(--font-mono); }
-.mon-fact strong, .mon-status, .mon-file, .mon-trace li, .mon-stories button { overflow-wrap: anywhere; }
+.mon-fact strong, .mon-status, .mon-file, .mon-stories button { overflow-wrap: anywhere; }
 .mon-meta[data-status=running] .mon-fact:nth-child(2) strong { color: var(--info); }
 .mon-meta[data-status=waiting] .mon-fact:nth-child(2) strong { color: var(--primary); }
 .mon-meta[data-status=done] .mon-fact:nth-child(2) strong { color: var(--success); }
@@ -115,7 +115,7 @@
   font: 12px/1.6 var(--font-mono);
 }
 .wf-monitor summary { cursor: pointer; overflow-wrap: anywhere; }
-.mon-list, .mon-feed, .mon-trace { list-style: none; padding: 0; margin: 0; }
+.mon-list, .mon-feed { list-style: none; padding: 0; margin: 0; }
 .mon-list, .mon-feed { max-height: 30rem; overflow: auto; }
 .mon-command-workspace, .mon-documents {
   display: grid;
@@ -127,7 +127,7 @@
 .mon-map-tools button { padding: 4px 9px; }
 .mon-map-tools button:first-child { border-color: var(--primary); color: var(--primary); }
 .mon-graph .graph-heading { flex-wrap: wrap; justify-content: flex-start; }
-.mon-graph.mon-collapsed-steps :is(.workflow-steps, .workflow-returns) { display: none; }
+.mon-graph.mon-collapsed-steps :is(.lane-content, .timeline-editor, .phase-markers, .workflow-returns) { display: none; }
 .mon-documents { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 .mon-command-stories, .mon-command-inspector {
   min-width: 0;
@@ -259,9 +259,6 @@
 }
 .mon-feed li strong { color: var(--info); }
 .mon-feed img { max-width: 100%; max-height: 20rem; object-fit: contain; justify-self: start; }
-.mon-trace { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.mon-trace li { font: 11px/1.5 var(--font-mono); }
-.mon-trace li + li::before { content: '→'; margin-inline-end: 5px; color: var(--success); }
 
 .mon-tag { justify-self: start; color: var(--info); font: 10px/1.45 var(--font-mono); }
 .mon-tag::before { content: '●'; margin-inline-end: 5px; }

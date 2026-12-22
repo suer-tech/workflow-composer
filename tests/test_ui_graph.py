@@ -1,4 +1,5 @@
 import json
+import re
 from threading import Thread
 from urllib.parse import urlencode
 
@@ -39,16 +40,18 @@ def graph_browser(tmp_path, monkeypatch):
 
 
 def edit_phase(page, phase):
-    page.locator(f'[data-edit-phase="{phase}"][aria-expanded=false]').click()
+    active = page.locator(".phase-form[data-editing]")
+    if active.count():
+        close_phase(page, active.get_attribute("data-lane"))
+    page.locator(f'[data-phase="{phase}"] .phase-title').click()
     lane = page.locator(f'[data-lane="{phase}"][data-editing]')
-    lane.locator(":scope > h4").wait_for()
+    lane.locator(".phase-dialog-heading").wait_for()
     return lane
 
 
 def close_phase(page, phase):
-    control = page.locator(f'[data-edit-phase="{phase}"]')
-    control.click()
-    page.locator(f'[data-edit-phase="{phase}"][aria-expanded=false]').wait_for()
+    page.locator(f'[data-lane="{phase}"][data-editing] .phase-close').click()
+    page.locator(".phase-dialog").wait_for(state="detached")
 
 
 def set_phase_enabled(page, phase, enabled):
@@ -86,6 +89,7 @@ def test_explicit_cli_and_reasoning_round_trip(graph_browser):
     level = general.get_by_label("Уровень рассуждений")
     expect(level.locator("option")).to_have_text(["Auto", "Low", "High"])
     level.select_option("high")
+    page.locator(".phase-context-toggle").click()
     panel = page.get_by_role("complementary", name="Контекст перехода")
     expect(panel.locator(".context-meta")).to_contain_text("Codex CLI")
     expect(panel.locator(".context-meta")).to_contain_text("Рассуждения · high")
@@ -109,6 +113,8 @@ def test_unified_phase_context_and_saved_assembly(graph_browser):
     panel = page.get_by_role("complementary", name="Контекст перехода")
     output = panel.get_by_role("region", name="Результат фазы")
     enrich = edit_phase(page,"enrich")
+    expect(panel).to_be_hidden()
+    enrich.locator(".phase-context-toggle").click()
     expect(panel).to_be_visible()
     expect(output).to_contain_text("context_pack.md")
     expect(output).to_contain_text("Project glossary")
@@ -116,10 +122,11 @@ def test_unified_phase_context_and_saved_assembly(graph_browser):
     expect(output).not_to_contain_text("Project glossary")
     assert app.workflow(tid)["phases"]["enrich"]["settings"]["use_glossary"]
     plan = edit_phase(page,"plan")
+    page.locator(".phase-context-toggle").click()
     expect(output).to_contain_text("plan.md")
     expect(panel.locator(".context-repeat").first).to_contain_text("Задача")
     expect(panel).to_contain_text("Полные дубли исключены")
-    heading = plan.locator("h4").bounding_box()
+    heading = plan.locator(".timeline-editor").bounding_box()
     assert panel.bounding_box()["x"] >= heading["x"] + heading["width"]
     assert abs(panel.bounding_box()["y"] - plan.locator(".timeline-editor").bounding_box()["y"]) < 1
     assert panel.evaluate("""panel => panel.querySelector('.phase-output').getBoundingClientRect().top >=
@@ -133,16 +140,18 @@ def test_unified_phase_context_and_saved_assembly(graph_browser):
     assert app.workflow(tid)["phases"]["plan"]["input_exclusions"] == {"executor":["task"]}
     page.reload()
     edit_phase(page,"plan")
+    page.locator(".phase-context-toggle").click()
     expect(panel.get_by_label("Включить · Задача")).not_to_be_checked()
     panel.get_by_text("Восстановить стандартный состав").click()
     expect(panel.get_by_label("Включить · Задача")).to_be_checked()
     panel.get_by_label("Свернуть контекст").click()
     expect(panel).to_have_count(0)
-    page.get_by_label("Открыть контекст фазы").click()
+    page.locator(".phase-context-toggle").click()
     expect(panel).to_be_visible()
     panel.get_by_label("Свернуть контекст").click()
     expect(panel).to_have_count(0)
     verify = edit_phase(page,"verify")
+    page.locator(".phase-context-toggle").click()
     assert "input_exclusions" not in app.workflow(tid)["phases"]["plan"]
     expect(output).to_contain_text("test, lint")
     verify.get_by_label("Мутационные тесты",exact=True).check()
@@ -161,6 +170,7 @@ def test_input_choices_are_scoped_to_reviewer_and_gate(graph_browser):
     lane = edit_phase(page,"review")
     lane.locator('[data-step="role:security"]').get_by_role("checkbox").check()
     lane.locator('[data-step="reviewer:security"]').get_by_role("checkbox").check()
+    page.locator(".phase-context-toggle").click()
     panel = page.get_by_role("complementary", name="Контекст перехода")
     agent = panel.get_by_label("Получатель запроса")
     agent.select_option("security")
@@ -178,6 +188,7 @@ def test_input_choices_are_scoped_to_reviewer_and_gate(graph_browser):
     assert app.workflow(tid)["phases"]["review"]["input_exclusions"] == {
         "reviewer:security":["task"],"gate:security":["plan.md"]}
     edit_phase(page,"build")
+    page.locator(".phase-context-toggle").click()
     panel.get_by_label("Сценарий перехода").select_option("defect")
     expect(panel).to_contain_text("Замечания Verify")
     panel.get_by_label("Включить · Замечания").uncheck()
@@ -207,7 +218,7 @@ def test_historical_context_in_monitor_and_editor_matches_sent_prompt(graph_brow
     page.get_by_role("button",name="Запустить",exact=True).click()
     expect(page.locator(".mon-meta")).to_contain_text("Завершён",timeout=12000)
     page.locator('[data-phase=enrich] .phase-title').click()
-    page.get_by_role("button",name="Контекст перехода").click()
+    page.locator(".phase-context-toggle").click()
     panel = page.locator(".transition-context")
     expect(panel.locator(".context-route")).to_have_text("Enrich → Plan")
     expect(panel.locator(".context-meta")).to_contain_text("Вход модели · 27")
@@ -215,9 +226,11 @@ def test_historical_context_in_monitor_and_editor_matches_sent_prompt(graph_brow
     panel.get_by_role("button",name="Текст запроса").click()
     assert panel.locator(".request-content pre").text_content() == calls[0]
     expect(panel.locator("pre button")).to_have_count(0)
-    page.get_by_role("button",name="Настроить следующий запуск").click()
+    close_phase(page,"enrich")
+    page.get_by_role("button",name="Этапы",exact=True).click()
     app.settings.save_prompt(pid,"plan","executor","Edited later")
     edit_phase(page,"plan")
+    page.locator(".phase-context-toggle").click()
     panel = page.get_by_role("complementary", name="Контекст перехода")
     panel.get_by_role("button",name="Текст запроса").click()
     expect(panel.locator(".request-content pre")).to_contain_text("Edited later")
@@ -247,16 +260,21 @@ def test_workflow_diagram_tracks_effective_phases_and_commit(graph_browser):
     for width in (390, 1280):
         page.set_viewport_size({"width": width, "height": 900})
         bars = diagram.locator(".workflow-steps > li")
-        assert bars.evaluate_all("""nodes => {
-          const bounds = nodes.map(node => node.getBoundingClientRect());
-          return bounds.every((box, i) => box.width > 0 && box.right <= innerWidth &&
-            (!i || box.top >= bounds[i - 1].bottom));
-        }""")
-        enrich = diagram.locator("[data-lane=enrich] li")
-        assert enrich.first.bounding_box()["x"] < enrich.last.bounding_box()["x"]
+        assert bars.evaluate_all("""nodes => nodes.every((node, i) => {
+          const box = node.getBoundingClientRect();
+          const prev = node.previousElementSibling?.getBoundingClientRect();
+          return box.width > 0 && box.right <= innerWidth &&
+            (!i || box.top > nodes[i-1].getBoundingClientRect().bottom) &&
+            (!prev || (box.left > prev.left && Math.abs(box.top - prev.bottom - 6) < 1));
+        })""")
+        expect(page.locator(".command-bar, #input-mode, #footer-commands")).to_have_count(0)
         if width == 1280:
             headings = route.all()
             assert headings[0].bounding_box()["y"] == headings[-1].bounding_box()["y"]
+            first_steps = diagram.locator(".lane-content li:first-child")
+            assert first_steps.evaluate_all("""nodes => nodes.every((node, i) => !i ||
+                Math.abs(node.getBoundingClientRect().top -
+                  nodes[i-1].parentElement.lastElementChild.getBoundingClientRect().bottom - 12) < 1)""")
     set_phase_enabled(page, "plan", True)
     commit.click()
     expect(route.last).to_have_text("Approve")
@@ -278,17 +296,17 @@ def test_timeline_follows_selected_steps_in_engine_order(graph_browser):
     editor = edit_phase(page, "enrich")
     editor.get_by_label("Исследование кода", exact=True).uncheck()
     close_phase(page, "enrich")
-    expect(enrich.filter(has_text="Исследование кода")).to_have_count(0)
+    expect(enrich.filter(has_text="Исследование")).to_have_count(0)
     editor = edit_phase(page, "enrich")
     editor.get_by_label("Исследование кода", exact=True).check()
     editor.get_by_text("Настройки брифинга", exact=True).click()
     editor.get_by_label("Кто отвечает").select_option("ai_panel")
     editor.get_by_label("Глубина брифинга").select_option("medium")
     close_phase(page, "enrich")
-    expect(enrich).to_have_text([
-        "Глоссарий", "Брифинг · AI-консилиум Средний · 5–7 вопросов", "База знаний", "Исследование кода",
-        "Обогащение контекста Автоматически",
-    ], use_inner_text=True)
+    expect(enrich).to_have_text(["Глоссарий", "Брифинг", "База знаний", "Исследование", "Контекст"], use_inner_text=True)
+    enrich.nth(1).hover()
+    expect(page.get_by_role("tooltip")).to_contain_text("AI-консилиум · Средний · 5–7 вопросов")
+    expect(enrich.last).to_have_attribute("data-help", re.compile("Автоматически"))
     verify = edit_phase(page, "verify")
     checks = timeline.locator("[data-lane=verify] li")
     tests = verify.get_by_label("Тесты", exact=True)
@@ -302,12 +320,12 @@ def test_enrich_editor_changes_components_and_saves_on_close(graph_browser):
     from playwright.sync_api import expect
     page, app, pid, tid = graph_browser
     diagram = page.get_by_role("region", name="Схема воркфлоу")
-    open_editor = diagram.get_by_role("button", name="Настроить Enrich на карте")
-    lane = diagram.locator("[data-lane=enrich]")
+    open_editor = diagram.get_by_role("button", name="Открыть настройки Enrich")
+    lane = diagram.locator("[data-lane=enrich][data-editing]")
     steps = lane.locator(".workflow-steps > li")
     headings = diagram.locator(".workflow-lane > h4")
     original_width = headings.first.bounding_box()["width"]
-    expect(diagram.locator("[data-edit-phase]")).to_have_count(8)
+    expect(diagram.locator("[data-edit-phase]")).to_have_count(0)
     open_editor.click()
     general = lane.locator(".timeline-general")
     model = general.get_by_role("combobox", name="Модель исполнителя")
@@ -319,16 +337,16 @@ def test_enrich_editor_changes_components_and_saves_on_close(graph_browser):
     expect(general.get_by_label("Промпт исполнителя")).to_be_visible()
     prompt.click()
     assert general.bounding_box()["y"] < steps.first.bounding_box()["y"]
-    assert headings.first.bounding_box()["width"] > original_width
+    assert headings.first.bounding_box()["width"] == original_width
     assert steps.evaluate_all("""steps => steps.every(step =>
-        step.getBoundingClientRect().right <= step.closest('li[data-lane]').querySelector('h4').getBoundingClientRect().right)""")
-    heading = lane.locator(":scope > h4")
+        step.getBoundingClientRect().right <= step.closest('.phase-form').getBoundingClientRect().right)""")
+    heading = lane.locator(".phase-dialog-heading")
     phase_toggle = heading.get_by_role("switch", name="Фаза Enrich")
     close_editor = heading.get_by_role("button", name="Сохранить и закрыть настройки Enrich")
     expect(lane.get_by_role("button", name="Сохранить и закрыть", exact=True)).to_have_count(0)
     expect(phase_toggle).to_have_text("Включена")
-    assert close_editor.bounding_box()["x"] - (phase_toggle.bounding_box()["x"] + phase_toggle.bounding_box()["width"]) >= 20
-    assert model.bounding_box()["x"] + model.bounding_box()["width"] <= headings.nth(1).bounding_box()["x"]
+    assert close_editor.bounding_box()["x"] - (phase_toggle.bounding_box()["x"] + phase_toggle.bounding_box()["width"]) >= 10
+    assert model.bounding_box()["x"] + model.bounding_box()["width"] <= heading.bounding_box()["x"] + heading.bounding_box()["width"]
     expect(phase_toggle).to_be_checked()
     phase_toggle.click()
     expect(phase_toggle).not_to_be_checked()
@@ -394,9 +412,9 @@ def test_enrich_editor_changes_components_and_saves_on_close(graph_browser):
     expect(limit).to_have_value("4")
     assert app.workflow(tid)["phases"]["enrich"]["model"] != "fixture-executor"
     close_editor.click()
-    expect(open_editor).to_have_attribute("aria-expanded", "false")
+    expect(page.locator(".phase-dialog")).to_have_count(0)
     expect(lane.locator("input,select,textarea")).to_have_count(0)
-    expect(lane).to_contain_text("Черновик с правкой человеком")
+    expect(diagram.locator("[data-step=enrichment]")).to_have_attribute("data-help", re.compile("Черновик с правкой человеком"))
     saved = app.settings.get_workflow(tid)["phases"]["enrich"]
     assert saved["settings"]["code_research"] and saved["gate"]["max_retries"] == 4
     assert saved["gate"]["reviewers"] == ["security"]
@@ -430,10 +448,10 @@ def test_enrich_editor_changes_components_and_saves_on_close(graph_browser):
     expect(lane.locator(".timeline-save-error")).not_to_be_empty()
     page.unroute("**/config")
     close_editor.click()
-    expect(open_editor).to_be_visible()
+    expect(page.locator(".phase-dialog")).to_have_count(0)
     assert app.workflow(tid)["phases"]["enrich"]["settings"]["depth"] == "short"
     assert app.workflow(tid)["phases"]["enrich"]["settings"]["briefing"] is False
-    expect(lane.locator(".workflow-steps > li").filter(has_text="Брифинг")).to_have_count(0)
+    expect(diagram.locator(".workflow-steps > li").filter(has_text="Брифинг")).to_have_count(0)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
@@ -441,7 +459,7 @@ def test_enrich_gate_checkboxes_save_all_modes(graph_browser):
     from playwright.sync_api import expect
     page, app, _, tid = graph_browser
     diagram = page.get_by_role("region", name="Схема воркфлоу")
-    open_editor = diagram.get_by_role("button", name="Настроить Enrich на карте")
+    open_editor = diagram.get_by_role("button", name="Открыть настройки Enrich")
     close_editor = diagram.get_by_role("button", name="Сохранить и закрыть настройки Enrich")
     human = diagram.get_by_role("checkbox", name="Решение человека", exact=True)
     security = diagram.get_by_role("checkbox", name="Security", exact=True)
@@ -457,7 +475,7 @@ def test_enrich_gate_checkboxes_save_all_modes(graph_browser):
         checkbox.set_checked(checked)
         expect(checkbox).to_be_checked(checked=checked)
         close_editor.click()
-        expect(open_editor).to_be_visible()
+        expect(page.locator(".phase-dialog")).to_have_count(0)
         saved = app.settings.get_workflow(tid)["phases"]["enrich"]["gate"]
         assert (saved["mode"], saved["reviewers"]) == (expected_mode, reviewers)
 
@@ -468,8 +486,7 @@ def test_timeline_editors_save_phase_specific_settings(graph_browser):
     diagram = page.get_by_role("region", name="Схема воркфлоу")
 
     def open_editor(phase, title):
-        diagram.get_by_role("button", name=f"Настроить {title} на карте").click()
-        lane = diagram.locator(f'[data-lane="{phase}"][data-editing]')
+        lane = edit_phase(page,phase)
         expect(lane.get_by_role("switch", name=f"Фаза {title}")).to_be_visible()
         expect(diagram.locator("[data-editing]")).to_have_count(1)
         expect(lane.get_by_label("Режим проверки", exact=True)).to_have_count(0)
@@ -548,8 +565,8 @@ def test_timeline_review_return_paths_follow_limits(graph_browser):
     page, _, _, _ = graph_browser
     diagram = page.get_by_role("region", name="Схема воркфлоу")
     review = diagram.locator("[data-lane=review]")
-    note = page.locator(".graph-map .review-guidance")
-    expect(note).to_contain_text("Дефект → Build → Verify → Review")
+    note = page.locator(".graph-map [data-phase=review] .phase-title")
+    expect(note).to_have_attribute("title", re.compile("Дефект → Build → Verify → Review"))
     defect = review.locator("[data-return-kind=defect]")
     expect(defect).to_have_attribute("data-return-to", "build")
     expect(review.locator("[data-return-kind=clean]")).to_have_attribute("data-return-to", "review")
@@ -570,17 +587,17 @@ def test_timeline_review_return_paths_follow_limits(graph_browser):
         assert_map_geometry(page)
     editor = edit_phase(page, "review")
     editor.get_by_label("Лимит повторов при отклонении").fill("0")
-    expect(retry).to_have_count(0)
-    expect(note).to_contain_text("Отказ на выходе → решение человека")
     expand_step(editor, "clean_runs_required").get_by_label("Чистых раундов подряд").fill("1")
     close_phase(page, "review")
-    expect(review).to_contain_text("Отклонено → решение человека")
+    expect(retry).to_have_count(0)
+    expect(note).to_have_attribute("title", re.compile("Отказ на выходе → решение человека"))
+    expect(review.locator('[data-step="reviewer:judge"]')).to_have_attribute("data-help", re.compile("Отклонено → решение человека"))
     expect(review.locator("[data-return-kind=clean]")).to_have_count(0)
     build = edit_phase(page, "build")
     expand_step(build, "implementation").get_by_label("Лимит исправлений Build").fill("0")
     close_phase(page, "build")
     expect(defect).to_have_count(0)
-    expect(review).to_contain_text("Дефект → решение человека")
+    expect(review.locator("[data-step=verdict]")).to_have_attribute("data-help", re.compile("Дефект → решение человека"))
     set_phase_enabled(page, "review", False)
     expect(review).to_have_count(0)
     expect(diagram.locator(".workflow-returns > path")).to_have_count(0)
@@ -595,11 +612,12 @@ def test_graph_build_dependencies_and_gate_role_settings(graph_browser):
     page.locator('[data-phase=build]').locator(".phase-title").click()
     enabled = page.get_by_role("switch", name="Фаза Build")
     enabled.click()
+    close_phase(page,"build")
     for phase in ("verify", "approve"):
         expect(page.locator(f'[data-phase={phase}]')).to_contain_text("Пропуск · Build выключен")
     expect(page.locator("[data-phase=review]")).to_have_attribute("data-state", "on")
     expect(page.locator("[data-lane=review] [data-return-kind=defect]")).to_have_count(0)
-    enabled.click()
+    set_phase_enabled(page,"build",True)
     expect(page.locator('[data-phase=verify]')).to_have_attribute("data-state", "on")
     page.locator('[data-phase=plan]').locator(".phase-title").click()
     plan = page.locator("[data-lane=plan][data-editing]")
@@ -614,7 +632,7 @@ def test_graph_build_dependencies_and_gate_role_settings(graph_browser):
     gate = expand_step(plan, "gate")
     gate.get_by_label("Промпт ревьюера",exact=True).fill("Проверь критерии приёмки.")
     gate.get_by_label("Лимит повторов при отклонении").fill("5")
-    # Leave during the debounce window. The navigation must await the latest edit.
+    close_phase(page,"plan")
     page.get_by_role("button", name="Задачи", exact=True).click()
     expect(page.get_by_role("heading", name="Карта фаз")).to_have_count(0)
     page.get_by_role("button", name="Командный центр", exact=True).click()
@@ -622,8 +640,8 @@ def test_graph_build_dependencies_and_gate_role_settings(graph_browser):
     page.locator('[data-phase=plan]').locator(".phase-title").click()
     expect(plan.get_by_label("Движок SDD")).to_have_value("openspec")
     close_phase(page,"plan")
-    expect(page.locator('[data-lane=plan]')).to_contain_text("Отклонено → повтор · лимит 5")
-    expect(page.locator('[data-lane=plan]')).to_contain_text("План · OpenSpec")
+    expect(page.locator('[data-lane=plan] [data-step^="reviewer:"]').first).to_have_attribute("data-help", re.compile("Отклонено → повтор · лимит 5"))
+    expect(page.locator("[data-lane=plan] [data-step=engine]")).to_have_attribute("data-help", re.compile("OpenSpec"))
     plan = app.settings.get_workflow(tid)["phases"]["plan"]
     assert plan["gate"]["reviewer_models"]["judge"] == "fixture-judge"
     assert plan["model"] == "fixture-executor"
@@ -685,7 +703,7 @@ def test_journal_scopes_actual_requests_and_responses_to_gate_session(graph_brow
     app.engine.start(tid,cfg)
     page.reload()
     expect(page.locator(".mon-meta")).to_contain_text("Завершён",timeout=12000)
-    page.get_by_role("button",name="Live Log",exact=True).click()
+    page.get_by_role("button", name="Журнал", exact=True).click()
     log = page.locator(".mon-live-log")
     expect(log.locator(".journal-call")).to_have_count(3)
     log.get_by_label("Этап журнала").select_option("gate")
@@ -701,10 +719,11 @@ def test_journal_scopes_actual_requests_and_responses_to_gate_session(graph_brow
     expect(log.locator(".journal-body button")).to_have_count(0)
     log.get_by_role("button",name="Сбросить").click()
     expect(log.locator(".journal-call")).to_have_count(3)
-    expect(page.locator(".mon-trace li")).to_have_count(2)
-    page.get_by_role("button",name="Журнал · Plan",exact=True).click()
-    expect(log.get_by_label("Фаза журнала")).to_have_value("plan")
-    page.get_by_role("button",name="Отчёты",exact=True).click()
+    expect(page.locator(".mon-trace")).to_have_count(0)
+    expect(page.locator(".mon-graph")).to_be_hidden()
+    log.get_by_label("Фаза журнала").select_option("plan")
+    page.get_by_role("button", name="Отчёты", exact=True).click()
+    expect(log).to_be_hidden()
     expect(page.locator(".run-reports .report-reading")).to_contain_text("Plan result")
     page.get_by_role("button",name="Исходник").click()
     expect(page.locator(".mon-report pre")).to_contain_text("## Исполнение")
@@ -712,15 +731,24 @@ def test_journal_scopes_actual_requests_and_responses_to_gate_session(graph_brow
     expect(page.get_by_label("Область",exact=True)).to_have_value(tid)
 
 
+def choose_preset(page, source):
+    page.get_by_role("button", name="Пресеты и шаблоны").click()
+    page.locator(f'[data-source="{source}"]').click()
+    page.get_by_role("button", name="Применить к задаче").click()
+
+
 def test_graph_template_is_independent_and_survives_reload(graph_browser):
     from playwright.sync_api import expect
     page, app, pid, tid = graph_browser
-    page.get_by_text("Пресеты и шаблоны", exact=True).click()
-    page.get_by_label("Исходная конфигурация").select_option("p/deep")
-    page.get_by_role("button", name="Применить к задаче").click()
+    choose_preset(page, "p/deep")
+    picker = page.get_by_role("button", name="Пресеты и шаблоны")
+    picker.click()
+    page.locator(".preset-save summary").click()
     page.get_by_label("Название шаблона").fill("Проверка <UI>")
     page.get_by_role("button", name="Сохранить шаблон").click()
-    expect(page.get_by_label("Исходная конфигурация")).to_have_value("t/Проверка <UI>")
+    template = page.locator('[data-source="t/Проверка <UI>"]')
+    expect(template).to_have_attribute("aria-pressed", "true")
+    picker.click()
     page.locator('[data-phase=build]').locator(".phase-title").click()
     page.get_by_role("switch", name="Фаза Build").click()
     close_phase(page,"build")
@@ -729,6 +757,46 @@ def test_graph_template_is_independent_and_survives_reload(graph_browser):
     expect(page.locator('[data-phase=verify]')).to_contain_text("Пропуск · Build выключен")
     assert app.settings.get_template(pid, "Проверка <UI>")["phases"]["build"]["enabled"]
     assert not app.settings.get_workflow(tid)["phases"]["build"]["enabled"]
+    picker.click()
+    template.click()
+    expect(page.locator(".preset-preview [data-lane=build]")).to_be_visible()
+    page.get_by_role("button", name="Отмена", exact=True).click()
+    expect(page.locator("[data-lane=build]")).to_have_count(0)
+    assert not app.settings.get_workflow(tid)["phases"]["build"]["enabled"]
+    choose_preset(page, "t/Проверка <UI>")
+    expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
+    assert app.settings.get_workflow(tid)["preset_name"] == "Шаблон · Проверка <UI>"
+
+
+def test_new_task_previews_project_template_ignores_stale_response(graph_browser):
+    from playwright.sync_api import expect
+    from wf_composer.config import factory_preset
+
+    page, app, pid, _ = graph_browser
+    app.settings.save_template(pid, "Проект", factory_preset("deep"))
+    page.get_by_role("button", name="Новая задача", exact=True).click()
+    page.get_by_label("Название", exact=True).fill("Проверить шаблоны")
+    page.get_by_role("button", name="Создать задачу", exact=True).click()
+    template = page.locator('[data-source="t/Проект"]')
+    expect(template).to_be_visible()
+    delayed = []
+    page.route("**/api/templates?*&name=*", lambda route: delayed.append(route), times=1)
+    with page.expect_request("**/api/templates?*&name=*"):
+        template.click()
+    expect(page.get_by_role("button", name="Применить к задаче")).to_be_disabled()
+    page.locator('[data-source="p/review"]').click()
+    with page.expect_response("**/api/templates?*&name=*"):
+        delayed[0].continue_()
+    expect(page.locator(".workflow-lane")).to_have_count(1)
+    expect(page.locator(".preset-preview [data-lane=review]")).to_be_visible()
+    template.click()
+    expect(page.locator(".preset-preview [data-lane=test_first]")).to_be_visible()
+    page.get_by_role("button", name="Применить к задаче").click()
+    expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
+    page.reload()
+    expect(page.locator("[data-phase=test_first] .phase-title")).to_be_visible()
+    expect(page.locator(".preset-gallery")).to_be_hidden()
+    assert app.settings.get_workflow(page.locator(".task-id").text_content())["preset_name"] == "Шаблон · Проект"
 
 
 def test_latest_edit_while_previous_save_in_flight(graph_browser, monkeypatch):
@@ -751,7 +819,7 @@ def test_latest_edit_while_previous_save_in_flight(graph_browser, monkeypatch):
     page.locator('[data-phase=plan]').locator(".phase-title").click()
     engine = expand_step(page.locator("[data-lane=plan]"),"engine").get_by_label("Движок SDD")
     engine.select_option("openspec")
-    page.locator("[data-edit-phase=plan]").click()
+    page.locator(".phase-close").click()
     assert started.wait(5)
     try:
         engine.select_option("speckit")
@@ -761,22 +829,34 @@ def test_latest_edit_while_previous_save_in_flight(graph_browser, monkeypatch):
     assert received == ["openspec", "speckit"]
     assert app.settings.get_workflow(tid)["phases"]["plan"]["settings"]["engine"] == "speckit"
 
-def test_mobile_map_opens_one_inline_editor_without_moving_inspector(graph_browser):
+def test_mobile_map_opens_one_phase_dialog_without_moving_inspector(graph_browser):
     from playwright.sync_api import expect
     page, _, _, _ = graph_browser
     page.goto(page.url + "&panel=config")
     page.reload()
     expect(page.locator(".mon-inspector-tabs [role=tab]")).to_have_text(["Live Log", "Diff", "Browser"])
+    expect(page.locator(".mon-command-inspector")).to_be_hidden()
+    page.get_by_role("button", name="Журнал", exact=True).click()
     expect(page.get_by_role("tab", name="Live Log")).to_have_attribute("aria-selected", "true")
+    page.locator(".desktop-tab[data-view=graph]").click()
     page.set_viewport_size({"width": 390, "height": 844})
     verify = page.locator(".graph-node[data-phase=verify]")
-    verify.locator(".phase-title").click()
-    control = page.locator("[data-edit-phase=verify]")
-    expect(control).to_be_focused()
-    expect(control).to_be_in_viewport()
-    expect(page.locator("[data-editing]")).to_have_count(1)
-    expect(page.get_by_role("tab",name="Phase Config")).to_have_count(0)
-    close_phase(page,"verify")
+    control = page.locator("[data-lane=verify] .lane-content [data-step]").first
+    control.click()
+    dialog = page.get_by_role("dialog", name="Настройки Verify")
+    expect(dialog).to_be_in_viewport()
+    expect(dialog.locator("[data-editing]")).to_have_count(1)
+    expect(dialog.locator("[data-target]")).to_be_visible()
+    expect(dialog.locator(".phase-context-toggle")).to_have_attribute("aria-expanded", "false")
+    dialog.locator(".phase-context-toggle").click()
+    expect(dialog.locator(".phase-side")).to_be_in_viewport()
+    assert dialog.locator(".phase-dialog-scroll").evaluate("el => el.scrollWidth <= el.clientWidth && el.clientWidth < innerWidth")
+    assert dialog.evaluate("""modal => {
+        const tab = modal.querySelector('.phase-context-toggle').getBoundingClientRect();
+        return tab.right <= innerWidth && tab.height > tab.width && Math.abs(tab.left - modal.getBoundingClientRect().right) <= 1;
+    }""")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
     expect(control).to_be_focused()
     expect(verify).to_be_in_viewport()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -788,15 +868,27 @@ def assert_map_geometry(page):
       const route = document.querySelector('.workflow-route');
       const sources = [...route.querySelectorAll('[data-return-to]')];
       const paths = [...document.querySelectorAll('.workflow-returns > path')];
+      const steps = [...route.querySelectorAll('.lane-content [data-step]')];
+      if (steps.some((step, i) => i && step.getBoundingClientRect().top <= steps[i-1].getBoundingClientRect().bottom)) return false;
       return sources.length === paths.length && paths.every((path, i) => {
         const source = sources[i], from = source.getBoundingClientRect();
         const to = route.querySelector('[data-lane="'+source.dataset.returnTo+'"] li:not([data-active=false])').getBoundingClientRect();
         const transform = path.getScreenCTM();
         const start = path.getPointAtLength(0).matrixTransform(transform);
         const end = path.getPointAtLength(path.getTotalLength()).matrixTransform(transform);
-        return path.hasAttribute('marker-end') && Math.abs(start.x-from.left) < 1 &&
-          Math.abs(start.y-(from.top+from.height/2)) < 1 && Math.abs(end.x-to.left) < 1 &&
-          end.y >= to.top && end.y <= to.bottom && end.y < start.y;
+        if (!path.hasAttribute('marker-end') || Math.abs(end.x-to.left) >= 1 ||
+            end.y < to.top || end.y > to.bottom || end.y >= start.y) return false;
+        const exit = path.getPointAtLength(1).matrixTransform(transform);
+        if (Math.abs(start.x-from.left) >= 1 || Math.abs(start.y-(from.top+from.height/2)) >= 1 ||
+            exit.x >= start.x || Math.abs(exit.y-start.y) >= 1) return false;
+        if (source.dataset.returnKind === 'defect') {
+          const rail = path.getBoundingClientRect().left;
+          const corner = path.getPointAtLength(start.x-rail).matrixTransform(transform);
+          const rise = path.getPointAtLength(start.x-rail+2).matrixTransform(transform);
+          return Math.abs(corner.x-rail) < 1 && Math.abs(corner.y-start.y) < 1 &&
+            rise.y < corner.y && Math.abs(path.getBoundingClientRect().bottom-start.y) < 1;
+        }
+        return true;
       });
     }""")
 
@@ -823,7 +915,7 @@ def test_component_help_on_hover_keyboard_scroll_and_small_screen(graph_browser)
     reviewer = review.locator('[data-step="reviewer:security"]')
     reviewer.hover()
     expect(tooltip).to_contain_text("проверке результата фазы")
-    page.evaluate("window.scrollTo(0, 0)")
+    page.locator(".phase-dialog-scroll").evaluate("el => el.scrollTop += el.scrollTop ? -1 : 1")
     expect(tooltip).to_have_count(0)
     page.mouse.move(1, 1)
     review.get_by_label("Судья", exact=True).focus()
@@ -832,7 +924,7 @@ def test_component_help_on_hover_keyboard_scroll_and_small_screen(graph_browser)
     expect(field).to_be_focused()
     expect(tooltip).to_contain_text("риски для безопасности")
     expect(field).to_have_attribute("aria-describedby", tooltip.get_attribute("id"))
-    page.keyboard.press("Escape")
+    page.locator(".phase-close").focus()
     expect(tooltip).to_have_count(0)
     for width in (360, 1280):
         page.set_viewport_size({"width":width, "height":820})
@@ -854,15 +946,15 @@ def test_timeline_editor_preserves_step_offsets_order_and_stage_boundaries(graph
 
     def positions(width):
         page.set_viewport_size({"width": width, "height": 900})
-        # Both views must place all phases in one chronological sequence.
-        assert page.locator(".workflow-steps > li").evaluate_all("""steps => {
+        lane = editor if editor.count() else plan
+        assert lane.locator(".workflow-steps > li").evaluate_all("""steps => {
             const boxes = steps.map(step => step.getBoundingClientRect());
             return boxes.every((box, i) => box.width > 0 && (!i || box.top >= boxes[i - 1].bottom));
         }""")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert_map_geometry(page)
-        return plan.evaluate("""lane => {
-            const column = lane.querySelector('h4').getBoundingClientRect();
+        return lane.evaluate("""lane => {
+            const column = lane.querySelector('.workflow-steps > li').getBoundingClientRect();
             const steps = [...lane.querySelectorAll('.workflow-steps > li')];
             const origin = steps[0].getBoundingClientRect().left;
             return Object.fromEntries(steps.map(step => {
@@ -895,18 +987,19 @@ def test_timeline_editor_preserves_step_offsets_order_and_stage_boundaries(graph
                     && [...group.querySelectorAll('[data-step]')].every(step => {
                         const bounds = step.getBoundingClientRect();
                         return bounds.top >= (title || group.querySelector(".timeline-general")).getBoundingClientRect().bottom && bounds.bottom <= box.bottom
-                            && bounds.left > box.left && bounds.right < box.right;
+                            && bounds.left >= box.left && bounds.right <= box.right;
                     });
             });
         }""")
     close_phase(page, "plan")
     for width in (390, 1280):
         saved = positions(width)
-        for key in ("engine", "reviewer:judge", "human", "decomposition_mode", "decomposition_approval"):
-            assert saved[key] == pytest.approx(editing[width][key], abs=0.001)
+        assert saved["engine"] < saved["reviewer:judge"] < saved["human"] < saved["decomposition_mode"] < saved["decomposition_approval"]
+        assert list(saved.values()) == sorted(set(saved.values()))
 
     build = edit_phase(page, "build")
     expand_step(build, "implementation").get_by_label("Лимит исправлений Build").fill("0")
+    close_phase(page, 'build')
     expect(page.locator('.workflow-steps [data-return-kind="defect"]')).to_have_count(0)
     positions(1280)
 
@@ -918,37 +1011,43 @@ def test_single_full_width_map_without_phase_panel(graph_browser):
     timeline = chart.locator(".timeline-viewport")
     expect(page.locator(".phase-settings-panel, .pipeline-viewport")).to_have_count(0)
     expect(page.get_by_role("heading", name="Настройка фаз")).to_have_count(0)
-    expect(chart.locator("[data-edit-phase]")).to_have_count(8)
+    expect(chart.locator("[data-edit-phase]")).to_have_count(0)
     for width in (390, 1280):
         page.set_viewport_size({"width": width, "height": 900})
         assert abs(chart.bounding_box()["width"] - timeline.bounding_box()["width"]) <= 2
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    editor = edit_phase(page, "review")
+    collapsed_height = timeline.bounding_box()["height"]
+    step = chart.locator('.lane-content [data-step="role:correctness"]')
+    step.press("Enter")
+    dialog = page.get_by_role("dialog", name="Настройки Review")
+    editor = dialog.locator(".phase-form")
+    expect(editor.locator('[data-target]')).to_have_attribute("data-step","role:correctness")
+    expect(editor.locator('[data-target] details').first).to_have_attribute("open", "")
+    expect(editor.locator('[data-active=false][data-step]').first).to_be_visible()
+    expect(editor.locator(".phase-side")).to_be_hidden()
+    editor.locator(".phase-context-toggle").click()
     expect(editor.locator(".phase-output")).to_contain_text("review.json")
     expect(editor.locator(".assembly-row").first).to_be_visible()
-    collapsed_height = timeline.bounding_box()["height"]
     expand_step(editor, "gate")
     expect(editor.get_by_label("Промпт ревьюера", exact=True)).to_be_visible()
-    assert timeline.bounding_box()["height"] > collapsed_height
-    assert timeline.evaluate("el => el.scrollHeight === el.clientHeight && el.clientHeight > innerHeight")
-    page.evaluate("window.scrollBy(0, 180)")
-    page.wait_for_function("""() => {
-        const bounds = selector => document.querySelector(selector).getBoundingClientRect();
-        const top = bounds('.command-telemetry').bottom;
-        return Math.abs(bounds('[data-lane=review] h4').top - top) < 1 &&
-               Math.abs(bounds('.phase-side').top - bounds('.timeline-editor').top) < 1;
-    }""")
-    expect(chart.locator(".workflow-returns > path").first).to_be_visible()
-    assert_map_geometry(page)
-    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
-    assert chart.evaluate("""map => {
-        const bounds = selector => map.querySelector(selector).getBoundingClientRect();
-        return bounds('.phase-side').bottom <= bounds('.workflow-omitted').top + 1;
-    }""")
-    editor.locator('[data-step="gate"] summary').first.click()
     assert timeline.bounding_box()["height"] == pytest.approx(collapsed_height, abs=1)
+    scroller = dialog.locator(".phase-dialog-scroll")
+    assert scroller.evaluate("""modal => {
+        const bounds = selector => modal.querySelector(selector).getBoundingClientRect();
+        return modal.scrollHeight > modal.clientHeight &&
+            Math.abs(bounds('.phase-side').top - bounds('.timeline-editor').top) < 1;
+    }""")
+    scroller.evaluate("el => el.scrollTop = el.scrollHeight")
+    expect(dialog.locator(".phase-context-toggle")).to_be_in_viewport()
+    expect(dialog.locator(".phase-close")).to_be_in_viewport()
+    page.mouse.click(1,1)
+    expect(dialog).to_have_count(0)
+    expect(step).to_be_focused()
+    step.click()
+    expect(editor.locator(".phase-side")).to_be_hidden()
     close_phase(page, "review")
-    page.get_by_label("Пресет пайплайна").select_option("p/deep")
+    assert_map_geometry(page)
+    choose_preset(page, "p/deep")
     for width in (390, 1280):
         page.set_viewport_size({"width":width, "height":700})
         assert timeline.evaluate("el => el.scrollHeight === el.clientHeight && el.clientHeight > innerHeight")
@@ -977,6 +1076,7 @@ def test_plan_fields_commit_and_launch_options(graph_browser):
     expect(engine).to_have_value("speckit")
     plan.get_by_role("button", name="Открыть Epic и Story").click()
     expect(page.get_by_role("button", name="К списку Story")).to_be_focused()
+    page.locator(".desktop-tab[data-view=graph]").click()
     commit = page.get_by_role("button", name="Commit · автокоммит")
     expect(commit).to_have_attribute("aria-pressed", "false")
     commit.focus()
@@ -1002,7 +1102,13 @@ def test_plan_fields_commit_and_launch_options(graph_browser):
     saved = app.settings.get_workflow(tid)
     assert saved["completion"]["auto_commit"] and not saved["phases"]["plan"]["settings"]["auto_slice"]
     expect(commit).to_have_attribute("aria-pressed", "true")
+    close_phase(page,"plan")
+    expect(page.locator(".command-telemetry")).to_be_hidden()
+    page.get_by_role("button", name="Сведения о задаче").click()
+    expect(page.locator(".command-telemetry")).to_be_visible()
     expect(page.locator(".command-telemetry .metric")).to_have_count(3)
+    page.keyboard.press("Escape")
+    expect(page.locator(".command-telemetry")).to_be_hidden()
 
 
 def test_inline_switch_updates_saved_graph_and_build_dependants(graph_browser):
@@ -1033,20 +1139,21 @@ def test_review_only_preset_runs_read_only_and_displays_findings(graph_browser):
         return {"status":"ok", "text":json.dumps({"verdict":"reject", "feedback":"app.py:8 · пропущена проверка"})}
 
     app.engine.runner = runner
-    preset = page.get_by_label("Пресет пайплайна")
-    preset.select_option(label="Только Review")
+    choose_preset(page, "p/review")
     expect(page.locator(".workflow-lane")).to_have_count(1)
     expect(page.locator("[data-phase=review]")).to_have_attribute("data-selected","true")
     review = page.locator("[data-lane=review]")
-    expect(review).to_contain_text("Замечания → отчёт")
-    expect(page.locator(".graph-map .review-guidance")).to_contain_text("в режиме чтения")
+    expect(review.locator("[data-step=verdict]")).to_have_attribute("data-help", re.compile("Замечания → отчёт"))
+    expect(page.locator(".graph-map [data-phase=review] .phase-title")).to_have_attribute("title", re.compile("в режиме чтения"))
     expect(page.locator(".workflow-returns > path")).to_have_count(0)
     expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
     page.reload()
-    expect(preset).to_have_value("p/review")
+    expect(page.locator(".workflow-lane")).to_have_count(1)
+    assert app.settings.get_workflow(tid)["preset_name"] == "review"
     editor = edit_phase(page, "review")
     expect(editor.get_by_role("switch")).to_be_enabled()
     expect(editor.get_by_role("switch")).to_be_checked()
+    page.locator(".phase-context-toggle").click()
     panel = page.get_by_role("complementary", name="Контекст перехода")
     panel.get_by_role("button", name="Текст запроса").click()
     expect(panel.locator(".request-content pre")).to_contain_text("Review the existing project")
@@ -1069,6 +1176,7 @@ def test_review_only_preset_runs_read_only_and_displays_findings(graph_browser):
     rid = launch.value.json()["run_id"]
     expect(page.locator(".mon-meta")).to_contain_text("Завершён", timeout=15000)
     expect(page.locator("[data-phase=review]")).to_have_attribute("data-state","past")
+    page.get_by_role("button", name="Отчёты", exact=True).click()
     page.get_by_role("button", name="Открыть отчёт").click()
     expect(page.locator(".mon-report")).to_contain_text("app.py:8 · пропущена проверка")
     assert not branches
@@ -1170,6 +1278,8 @@ def test_map_keyboard_steps_model_gate_and_responsive_layout(graph_browser):
     step.press("Space")
     expect(step).to_be_checked(checked=not before)
     step.press("k")
+    expect(editor.locator(".phase-close")).to_be_focused()
+    page.keyboard.press("Escape")
     expect(enrich).to_be_focused()
     enrich.press("g")
     expect(editor.get_by_label("Судья", exact=True)).to_be_checked()
@@ -1191,7 +1301,8 @@ def test_map_keyboard_steps_model_gate_and_responsive_layout(graph_browser):
     assert viewport.evaluate("el => el.scrollWidth > el.clientWidth && el.scrollHeight === el.clientHeight")
     assert_map_geometry(page)
     reset.click()
-    expect(reset).to_have_text("100%")
+    expect(reset).to_be_hidden()
+    assert viewport.locator(".workflow-canvas").evaluate("el => el.style.zoom") == "1"
     assert_map_geometry(page)
 
 
@@ -1223,7 +1334,7 @@ def test_map_colors_passed_steps_for_current_story_only(graph_browser):
     green = color("implementation")
     assert green != color("reviewer:security")
     page.evaluate("""progress({phase:'verify',status:'waiting',map_progress:{check:'lint'}})""")
-    expect(build.locator(".phase-count")).to_have_text("1 из 2 Story")
+    expect(build.locator(".phase-count")).to_have_text("1/2")
     expect(build.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "1")
     expect(build.locator("h4")).not_to_have_attribute("data-progress","passed")
     assert color("reviewer:security") == green
@@ -1233,7 +1344,7 @@ def test_map_colors_passed_steps_for_current_story_only(graph_browser):
     page.evaluate("progress({phase:'verify',story_id:'S2',map_progress:{check:'test'}})")
     assert passed(build) == []
     assert color("implementation") != green
-    expect(build.locator(".phase-count")).to_have_text("1 из 2 Story")
+    expect(build.locator(".phase-count")).to_have_text("1/2")
     page.evaluate("progress({map_progress:{stage:'revision',return_from:'verify'}})")
     assert passed(build) == []
 
@@ -1278,7 +1389,7 @@ def test_phase_meter_retains_unique_story_visits_after_review_return(graph_brows
     expect(page.locator('[data-lane="build"] .phase-status')).to_have_text("Повтор · S1")
     expect(page.locator('[data-lane="verify"] [data-step][data-progress="passed"]')).to_have_count(0)
     assert abs(ratio("test_first")-2/16)<0.001
-    expect(page.locator('[data-lane="test_first"] .phase-count')).to_have_text("2 из 16 Story")
+    expect(page.locator('[data-lane="test_first"] .phase-count')).to_have_text("2/16")
 
 
 def test_run_map_marks_completed_stories_and_invalidates_on_rework(graph_browser):
@@ -1319,9 +1430,9 @@ def test_run_map_marks_completed_stories_and_invalidates_on_rework(graph_browser
     }""", factory_preset("fast"))
     assert result == ["on", "past", "running", "on", 0, "on", "past"]
     run_map = page.locator("#run-map")
-    note = run_map.locator(".graph-map .review-guidance")
-    expect(note).to_contain_text("Осталось исправлений · 1")
-    expect(note).to_contain_text("Отказ на выходе → решение человека. Осталось повторов · 0")
+    note = run_map.locator(".graph-map [data-phase=review] .phase-title")
+    expect(note).to_have_attribute("title", re.compile("Осталось исправлений · 1"))
+    expect(note).to_have_attribute("title", re.compile("Отказ на выходе → решение человека. Осталось повторов · 0"))
     expect(run_map.locator(".timeline-edit-button")).to_have_count(0)
     expect(run_map.locator(".graph-map :is(input, select, textarea, [data-toggle-phase])")).to_have_count(0)
 
@@ -1342,8 +1453,8 @@ def test_per_reviewer_prompts_survive_phase_switch_and_reload(graph_browser):
     lane.get_by_label("Судья",exact=True).check()
     lane.get_by_label("Промпт · Судья").fill("Проверить заключения")
     close_phase(page,"review")
-    expect(lane).to_contain_text("Adversarial при наличии заключений")
-    expect(lane).to_contain_text("Чистых раундов подряд · 2")
+    expect(lane.locator("[data-step=adversarial]")).to_have_attribute("data-help", re.compile("Adversarial при наличии заключений"))
+    expect(lane.locator("[data-step=clean_runs_required]")).to_have_attribute("data-help", re.compile("Чистых раундов подряд · 2"))
     expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
     page.reload()
     page.locator(".graph-node[data-phase=review]").locator(".phase-title").click()
@@ -1370,6 +1481,7 @@ def test_empty_prompt_restores_version_and_human_gate_always_waits(graph_browser
     plan.get_by_label("Решение человека",exact=True).check()
     expect(plan.get_by_label("Судья",exact=True)).not_to_be_checked()
     expect(plan.get_by_label("Когда запрашивать решение")).to_have_count(0)
+    close_phase(page,"plan")
     page.get_by_role("button", name="Задачи", exact=True).click()
     assert len(app.settings.prompt_history(pid, "plan", "executor")) == 1
 
@@ -1404,6 +1516,7 @@ def test_map_prompt_versions_sync_with_gate_and_snapshot(graph_browser):
     page.reload()
     expand_step(edit_phase(page, "review"), "role:correctness")
     expect(judge).to_have_value("Проверь контракт.")
+    close_phase(page,"review")
     page.evaluate("""async ({config,prompts}) => {
       const {mountGraph} = await import('/static/graph.js');
       const host = document.body.appendChild(document.createElement('section'));
@@ -1450,7 +1563,13 @@ def test_live_markers_follow_components_and_keep_epic_membership(graph_browser):
     page.emulate_media(reduced_motion="no-preference")
     def badges(phase, step):
         return route.locator(f'[data-lane="{phase}"] [data-for-step="{step}"] .run-marker')
-    expect(badges("plan","engine")).to_have_text(["E1","S1","S2","E2","S3"])
+    expect(badges("plan","engine")).to_have_text(["E1","S1","E1","S2","E2","S3"])
+    assert route.locator(".marker-pair").evaluate_all("""pairs => pairs.every((pair,i) => {
+        const [epic,story] = [...pair.children].map(c=>c.getBoundingClientRect());
+        const last = pair.closest("[data-lane]").querySelector(".workflow-steps > li:last-child");
+        return epic.right < story.left && epic.top === story.top && epic.top > last.getBoundingClientRect().bottom
+            && (!i || epic.top > pairs[i-1].getBoundingClientRect().bottom);
+    })""")
     story=route.locator('.run-marker[data-id="S1"]')
     story.hover()
     tip=page.get_by_role("tooltip")
@@ -1459,7 +1578,7 @@ def test_live_markers_follow_components_and_keep_epic_membership(graph_browser):
     expect(tip.locator("button")).to_have_count(0)
     page.evaluate("advance({phase:'build',story_id:'S1'},{stage:'classification'})")
     expect(badges("build","classification")).to_have_text(["E1","S1"])
-    expect(badges("build","implementation")).to_have_text(["S2","E2","S3"])
+    expect(badges("build","implementation")).to_have_text(["E1","S2","E2","S3"])
     assert glinting() == ["E1","S1"]
     page.emulate_media(reduced_motion="reduce")
     assert glinting() == []
@@ -1471,7 +1590,7 @@ def test_live_markers_follow_components_and_keep_epic_membership(graph_browser):
     expect(route.locator("[data-progress=passed][data-step]")).to_have_attribute("data-step","check:test")
     assert route.locator("[data-step]:not([data-progress=passed])").evaluate_all(
         "bars=>new Set(bars.map(b=>getComputedStyle(b).backgroundColor)).size") == 1
-    route.locator('.run-marker[data-id="E1"]').hover()
+    route.locator('.run-marker[data-id="E1"][data-for-story="S1"]').hover()
     expect(route.locator('.run-marker[data-related=true][data-kind=story]')).to_have_count(2)
     expect(route.locator('.run-marker[data-id="S2"]')).to_have_attribute("data-related","true")
     expect(route.locator('.run-marker[data-id="S3"]')).to_have_attribute("data-related","false")
@@ -1484,7 +1603,7 @@ def test_live_markers_follow_components_and_keep_epic_membership(graph_browser):
     page.evaluate("""advance({phase:'build',story_id:'S2',status:'waiting',decision:{kind:'manual_pause'}},
         {},[{kind:'phase_completed',phase:'review',story_id:'S1'}])""")
     expect(story).to_have_attribute("data-status","done")
-    epic=route.locator('.run-marker[data-id="E1"]')
+    epic=route.locator('.run-marker[data-id="E1"][data-for-story="S2"]')
     expect(epic).to_have_attribute("data-status","paused")
     assert glinting() == []
     epic.focus()
@@ -1493,7 +1612,7 @@ def test_live_markers_follow_components_and_keep_epic_membership(graph_browser):
     paused=epic.evaluate("el=>getComputedStyle(el).color")
     expect(tip).to_contain_text("Завершено Story · 1 из 2")
     page.evaluate("advance({phase:'approve',status:'waiting',decision:{kind:'approve'}})")
-    expect(badges("approve","human")).to_have_count(5)
+    expect(badges("approve","human")).to_have_count(6)
     expect(epic).to_have_attribute("data-status","waiting")
     assert glinting() == []
     assert paused != epic.evaluate("el=>getComputedStyle(el).color")
@@ -1506,7 +1625,7 @@ def test_live_markers_follow_components_and_keep_epic_membership(graph_browser):
     expect(route.locator('.run-marker[data-id="S2"]')).to_have_attribute("data-status","rework")
     expect(route.locator('[data-run-state=running]')).to_have_attribute("data-step","implementation")
     expect(story).to_have_attribute("data-status","done")
-    expect(route.locator(".run-marker")).to_have_count(5)
+    expect(route.locator(".run-marker")).to_have_count(6)
     page.evaluate("""advance({phase:'review',story_id:null,status:'waiting',decision:{kind:'offer_review'}},
         {pending:['S1','S3'],upcoming:{S1:'review',S3:'review'}},
         [{kind:'phase_completed',phase:'verify',story_id:'S2'}])""")
@@ -1536,7 +1655,7 @@ def test_live_markers_follow_components_and_keep_epic_membership(graph_browser):
     for action in ("resume", "retry"):
         page.evaluate("action=>replayRecovery(true,action)", action)
         expect(build).to_have_attribute("data-progress", "passed")
-        expect(route.locator('[data-lane="build"] .phase-count')).to_have_text("1 из 3 Story")
+        expect(route.locator('[data-lane="build"] .phase-count')).to_have_text("1/3")
     page.evaluate("replayRecovery(true,null)")
     expect(build).not_to_have_attribute("data-progress", "passed")
     page.evaluate("""() => {
@@ -1549,15 +1668,21 @@ def test_live_markers_follow_components_and_keep_epic_membership(graph_browser):
     }""")
     queue=route.locator(".story-queue")
     toggle=queue.get_by_role("button")
-    expect(queue.locator(".queue-group")).to_have_count(4)
+    page.set_viewport_size({"width":1440,"height":900})
+    def phase_positions():
+        return route.locator(".lane-content").evaluate_all("""columns =>
+            columns.map(c => c.getBoundingClientRect().top - c.closest('.workflow-route').getBoundingClientRect().top)""")
+    expanded_positions = phase_positions()
+    expect(queue.locator(".marker-pair")).to_have_count(15)
     expect(queue.locator('[data-kind="story"]:visible')).to_have_count(15)
-    expect(queue.locator('[data-reference]')).to_have_text("E0")
+    expect(queue.locator('[data-for-story="S1"]')).to_have_text("E0")
     expect(route.locator('[data-id="S0"][data-executing]')).to_be_visible()
     queue.locator('[data-id="S1"]').hover()
     expect(page.get_by_role("tooltip")).to_contain_text("В очереди · 1 из 15")
     toggle.click()
     page.evaluate("queueUpdate()")
     expect(toggle).to_have_attribute("aria-expanded","false")
+    assert phase_positions() == expanded_positions
     expect(queue.locator(".queue-count:visible")).to_have_text(["3","4","4","4"])
     expect(queue.locator('[data-kind="story"]:visible')).to_have_count(0)
     expect(route.locator('[data-id="S0"][data-executing]')).to_be_visible()
@@ -1598,14 +1723,14 @@ def test_live_log_discussion_groups_answers_without_tool_noise(graph_browser):
     app.engine.start(tid,cfg)
     page.reload()
     expect(page.locator(".mon-meta")).to_contain_text("Завершён",timeout=12000)
-    page.get_by_role("button",name="Live Log",exact=True).click()
+    page.get_by_role("button", name="Журнал", exact=True).click()
     log=page.locator(".mon-live-log")
     log.get_by_role("button",name="Обсуждение",exact=True).click()
     talk=log.locator(".journal-discussion")
     expect(talk).to_contain_text("Готово 2 из 2")
     assert "log=discussion" in page.url
     page.reload()
-    page.get_by_role("button",name="Live Log",exact=True).click()
+    page.get_by_role("button", name="Журнал", exact=True).click()
     expect(talk).to_be_visible()
     expect(talk.locator(".talk-question")).to_have_count(2)
     question=talk.locator(".talk-question").last
@@ -1645,7 +1770,7 @@ def test_live_log_discussion_shows_human_exchange(graph_browser):
     config["phases"]["enrich"]["settings"].update(briefing=True, respondent="human", depth="short", code_research=False)
     run = app.engine.start(tid, config)
     page.reload()
-    page.get_by_role("button", name="Live Log", exact=True).click()
+    page.get_by_role("button", name="Журнал", exact=True).click()
     log = page.locator(".mon-live-log")
     log.get_by_role("button", name="Обсуждение", exact=True).click()
     messages = log.locator(".talk-message[data-voice=human]")
@@ -1676,7 +1801,7 @@ def test_live_log_discussion_keeps_failed_synthesis_on_retry(graph_browser):
     config["phases"]["enrich"]["settings"].update(briefing=True, respondent="ai_panel", depth="short", code_research=False)
     run = app.engine.start(tid, config)
     page.reload()
-    page.get_by_role("button", name="Live Log", exact=True).click()
+    page.get_by_role("button", name="Журнал", exact=True).click()
     log = page.locator(".mon-live-log")
     log.get_by_role("button", name="Обсуждение", exact=True).click()
     expect(log.locator("[data-voice=error]")).to_contain_text("Проблема модели")

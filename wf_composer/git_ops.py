@@ -51,12 +51,19 @@ def _line(root, *args, **kwargs):
     return _git(root, *args, **kwargs).stdout.decode("utf-8", "replace").rstrip("\r\n")
 
 
-def repo_status(path):
+def repo_initialized(path):
     root = Path(path).resolve(strict=True)
     top = _line(root, "rev-parse", "--show-toplevel", codes=(0, 128))
     if not top or Path(top).resolve() != root:
         if os.path.lexists(root / ".git"):
             raise ValueError("Invalid local .git metadata.")
+        return False
+    return True
+
+
+def repo_status(path):
+    root = Path(path).resolve(strict=True)
+    if not repo_initialized(root):
         return dict(initialized=False, head=None, branch=None, branches=[])
     return dict(initialized=True,
                 head=_line(root, "rev-parse", "--verify", "HEAD", codes=(0, 128)) or None,

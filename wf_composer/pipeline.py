@@ -290,8 +290,46 @@ class Engine:
         if request and request[0] == 'stop':
             self._stop(db, run_id, state)
 
+    def map_events(self, run_id, after=0):
+        """Timeline markers use phase transitions and call metadata, never request bodies."""
+        with closing(self.store.connect()) as db:
+            if not db.execute("SELECT 1 FROM runs WHERE run_id=?", (run_id,)).fetchone():
+                raise KeyError(run_id)
+            rows = db.execute("""
+                SELECT e.id, e.phase, e.story_id, e.kind,
+                    CASE e.kind
+                        WHEN 'waiting' THEN json_object('kind',json_extract(e.payload,'$.kind'))
+                        WHEN 'decision' THEN json_object(
+                            'action',json_extract(e.payload,'$.action'),
+                            'args',json_object(
+                                'story_ids',json_extract(e.payload,'$.args.story_ids'),
+                                'return_phases',json_extract(e.payload,'$.args.return_phases'),
+                                'phase',json_extract(e.payload,'$.args.phase'),
+                                'retry_measurement',json_extract(e.payload,'$.args.retry_measurement')))
+                        WHEN 'call_started' THEN json_object(
+                            'stage',coalesce(json_extract(e.payload,'$.request.stage'),
+                                CASE WHEN json_extract(e.payload,'$.request.recipient') LIKE 'gate:%'
+                                    THEN 'gate' ELSE e.phase END),
+                            'agent',coalesce(json_extract(e.payload,'$.reviewer'),c.agent))
+                    END AS detail
+                FROM events e LEFT JOIN calls c ON e.kind='call_started'
+                    AND c.call_id=json_extract(e.payload,'$.call_id') AND c.run_id=e.run_id
+                WHERE e.run_id=? AND e.id>? AND e.kind IN
+                    ('phase_started','phase_completed','phase_rejected','transition','waiting',
+                     'decision','phase_output','call_started','call_completed','review_deferred')
+                ORDER BY e.id LIMIT 1000""", (run_id, int(after)))
+            events = []
+            for row in rows:
+                event = {k: row[k] for k in ('id', 'phase', 'story_id', 'kind')}
+                if row['detail']:
+                    event['call' if row['kind'] == 'call_started' else 'payload'] = json.loads(row['detail'])
+                events.append(event)
+            return events
+
     def events(self,run_id,after=0):
         with closing(self.store.connect()) as db:
+            if not db.execute("SELECT 1 FROM runs WHERE run_id=?", (run_id,)).fetchone():
+                raise KeyError(run_id)
             # The live feed never transports full requests or session paths. Join on
             # both keys so old runs can be traced without a schema migration.
             rows = db.execute("""

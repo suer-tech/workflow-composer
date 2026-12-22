@@ -2,10 +2,12 @@ import {icon} from "./shell.js";
 import {openWorkspaceDetails} from "./workspace-details.js";
 import {readableText} from "./workspace-description.js";
 
-const statuses = {
-  running: "В работе", waiting: "Ожидает решения", done: "Завершена", failed: "Ошибка", stopped: "Остановлена",
-};
+import {desktopTabs, indexTasks, closeDrawer, sideTask, taskStatus, phaseDock} from "./desktop.js";
 
+const statusStages = [["backlog","В очереди"],["build","В работе"],["review","На проверке"],["done","Готово"]];
+function statusStage(stage) {
+  return ({backlog:"backlog",verify:"review",review:"review",done:"done"})[stage] || "build";
+}
 const stages = [
   ["backlog", "Бэклог", 0], ["test_first", "Test-First", 20], ["build", "Build", 40],
   ["verify", "Verify", 60], ["review", "Review", 80], ["done", "Завершено", 100],
@@ -29,11 +31,14 @@ function taskGroups(hierarchy, run, phases) {
       ? group.stories.reduce((sum, story) => sum + story.stage[2], 0) / group.stories.length
       : 0;
     group.stage = stages[Math.floor(group.progress / 20)];
+    const states = new Set(group.stories.map(s => statusStage(s.stage[0])));
+    group.statusColumn = !states.size || (states.size === 1 && states.has("backlog")) ? "backlog"
+      : states.has("build") || states.has("backlog") ? "build" : states.has("review") ? "review" : "done";
   }
   return groups;
 }
 
-export async function mountProjectWorkspace(root, project, {el, btn, api, openTask, createTask, onSelect, field}) {
+export async function mountProjectWorkspace(root, project, {el, btn, api, openTask, createTask, onSelect, field, slot, demo}) {
   const loadTasks = () => api("/projects/" + encodeURIComponent(project.id) + "/workspace");
   let tasks = await loadTasks();
   const state = new URLSearchParams(location.hash.slice(1));
@@ -41,6 +46,10 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
   let detailKind = state.get("kind");
   let selected, refreshDetail, resizeDetail;
   let stageId = state.get("stage");
+  // Existing deep links refer to individual phase columns.
+  let byPhase = state.has("group") ? state.get("group")==="phase" : state.has("t") || state.get("v")==="board";
+  let filterId = state.get("filter") || "all";
+  let dockCollapsed = false;
   const phone = matchMedia("(max-width: 720px)");
   root.className = "project-workspace";
   const intro = el("header", undefined, "project-intro");
@@ -64,7 +73,10 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     metrics[2].textContent = (stories ? Math.round(progress / stories) : 0) + "%";
   }
   updateMetrics();
-  root.append(intro);
+  const stats = el("details",undefined,"project-metrics");
+  const caption = el("summary","Сводка проекта");
+  stats.append(caption,intro);
+  if (root.isConnected) document.querySelector(".topbar .top-right").before(stats);
   if (!project.available) {
     root.append(el("p", "Папка проекта недоступна. Восстановите её по указанному пути, чтобы запускать задачи.", "path-warning"));
   } else if (project.git_error) {
@@ -74,49 +86,25 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
   const layout = el("div", undefined, "project-layout");
   const list = el("section", undefined, "project-tasks"), detail = el("section", undefined, "project-detail");
   detail.setAttribute("aria-label", "Обзор задачи");
-  const listHeading = el("div", undefined, "project-section-title");
-  const add = btn("+", createTask, "project-add");
-  add.setAttribute("aria-label", "Новая задача");
-  add.title = "Новая задача";
-  listHeading.append(el("h2", "Задачи"), add);
+  list.setAttribute("aria-label","Задачи текущего проекта");
   const search = el("input", undefined, "search");
   search.type = "search";
   search.placeholder = "Поиск по задачам";
   search.setAttribute("aria-label", "Поиск по ID или постановке");
   search.value = state.get("q") || "";
   const items = el("div", undefined, "project-task-list");
-  list.append(listHeading, search, items);
-  const picker = el("div", undefined, "mobile-picker");
-  const toggle = btn("", () => {
-    showTasks(!list.classList.contains("expanded"));
-    if (list.classList.contains("expanded")) search.focus();
-  });
-  const position = el("span");
-  list.id = "task-list";
-  toggle.setAttribute("aria-controls", list.id);
-  toggle.setAttribute("aria-expanded", "false");
-  picker.append(toggle, position);
-  layout.append(picker, list, detail);
+  list.append(search, items);
+  slot.append(list);
+  layout.append(detail);
   root.append(layout);
-  function updatePicker(task) {
-    toggle.textContent = "☰　" + (task?.id || "Задачи") + "　⌄";
-    toggle.setAttribute("aria-label", "Список задач" + (task ? " · " + task.id : ""));
-    position.textContent = task ? "Задача " + (tasks.indexOf(task) + 1) + " из " + tasks.length : "Задачи · " + tasks.length;
-  }
-  function showTasks(open) {
-    list.classList.toggle("expanded", open);
-    toggle.setAttribute("aria-expanded", String(open));
-    if (!open && phone.matches) toggle.focus();
-  }
-  list.onkeydown = event => {
-    if (event.key === "Escape" && phone.matches) showTasks(false);
-  };
   const observer = new ResizeObserver(() => resizeDetail?.());
   observer.observe(detail);
 
   function updateAddress() {
     const params = new URLSearchParams({p: project.id, v: "tasks"});
     if (selected) params.set("t", selected.id);
+    params.set("group",byPhase?"phase":"status");
+    if (filterId!=="all") params.set("filter",filterId);
     if (stageId) params.set("stage", stageId);
     if (search.value) params.set("q", search.value);
     if (detailId) {
@@ -137,10 +125,13 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
   }
 
   function selection(task) {
-    if ((selected?.id ?? state.get("t")) !== task?.id) detailId = stageId = null;
+    if ((selected?.id ?? state.get("t")) !== task?.id) {
+      detailId = stageId = null;
+      filterId = "all";
+    }
     selected = task;
     refreshDetail = resizeDetail = null;
-    if (task && root.isConnected) onSelect(task);
+    if (root.isConnected) onSelect(task);
     for (const button of items.querySelectorAll(".project-task-select")) {
       button.setAttribute("aria-pressed", String(button.dataset.id === task?.id));
     }
@@ -160,7 +151,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     const section = el("div", undefined, "detail-heading");
     const label = el("div", undefined, "detail-heading-copy");
     const [first, ...rest] = task.prompt.split("\n");
-    label.append(el("div", task.id, "eyebrow"), el("h2", first || task.id));
+    label.append(el("h2", first || task.id));
     const raw = rest.join("\n").trim();
     const description = el("p", raw, "task-description");
     const expand = btn("Показать полностью", () => {
@@ -170,20 +161,63 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       expand.textContent = open ? "Свернуть" : "Показать полностью";
     }, "expand-description");
     expand.setAttribute("aria-expanded", "false");
-    if (description.textContent) label.append(description, expand);
-    const consoleButton = btn("Открыть пульт →", () => openTask(task, "graph"), "primary");
-    section.append(label, consoleButton);
-    detail.append(section);
+    if (description.textContent) {
+      const descriptionPanel = el("details",undefined,"board-prompt");
+      descriptionPanel.append(el("summary","Постановка задачи"),description,expand);
+      descriptionPanel.ontoggle = () => resizeDetail?.();
+      label.append(descriptionPanel);
+    }
     const toolbar = el("div", undefined, "workspace-toolbar");
     const details = btn("Детали задачи", () => openDetails({}));
-    details.disabled = true;
-    toolbar.append(details);
+    details.prepend(icon("panel-right"));
     const addEpic = btn("+ Epic", () => openDetails({add: "epic"}));
     const addStory = btn("+ Story", () => openDetails({add: "story", epicIndex: 0}));
-    addEpic.disabled = addStory.disabled = true;
-    toolbar.append(addEpic, addStory);
+    addEpic.disabled = addStory.disabled = details.disabled = true;
+    const quick=el("details",undefined,"board-add");
+    const trigger=el("summary");
+    trigger.title="Добавить Epic или Story";
+    trigger.setAttribute("aria-label",trigger.title);
+    trigger.append(icon("plus"));
+    const options=el("div");
+    options.append(addEpic,addStory);
+    quick.append(trigger,options);
+    quick.addEventListener("keydown",event=>{
+      if(event.key==="Escape") {quick.open=false;trigger.focus();}
+    });
+    quick.addEventListener("focusout",event=>{
+      if(!quick.contains(event.relatedTarget)) quick.open=false;
+    });
+    toolbar.append(details,quick);
+    section.append(label,toolbar);
+    const status = el("span",undefined,"board-state");
     const hint = el("small", undefined, "workspace-tree-summary");
-    toolbar.prepend(hint);
+    const statsRow = el("div",undefined,"board-stats");
+    const overall = el("div",undefined,"board-completion");
+    statsRow.append(status,hint,overall);
+    const nav = desktopTabs({el,btn,board:()=>tree.scrollIntoView({block:"nearest"}),
+      graph:()=>openTask(task,"graph"),
+      journal:()=>openTask(task,"graph",{section:"log",panel:"log"}),
+      reports:()=>openTask(task,"graph",{section:"reports"})},"board");
+    const grouping=el("select"), filterSelect=el("select");
+    grouping.setAttribute("aria-label","Группировка карточек");
+    grouping.add(new Option("По статусу","status"));
+    grouping.add(new Option("По фазам","phase"));
+    grouping.value=byPhase?"phase":"status";
+    grouping.onchange=()=>{
+      byPhase=grouping.value==="phase";
+      stageId=undefined;
+      draw();
+    };
+    filterSelect.setAttribute("aria-label","Фильтр карточек");
+    filterSelect.onchange=()=>{filterId=filterSelect.value;stageId=undefined;draw();};
+    for (const [select,glyph] of [[grouping,"list-filter"],[filterSelect,"sliders-horizontal"]]) {
+      const label=el("label",undefined,"board-select");
+      label.title=select.getAttribute("aria-label");
+      label.append(icon(glyph),select);
+      nav.append(label);
+    }
+    detail.append(section, statsRow, nav);
+    const dockHost = el("div",undefined,"board-dock");
     const feedback = el("div", undefined, "workspace-data-error");
     feedback.setAttribute("role", "status");
     const tree = el("div");
@@ -191,7 +225,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     const tabs = el("div", undefined, "phase-tabs");
     tabs.setAttribute("role", "group");
     tabs.setAttribute("aria-label", "Фазы задачи");
-    detail.append(toolbar, feedback, tabs, tree);
+    detail.append(feedback, tabs, tree, dockHost);
 
     function reveal(container, target) {
       if (!target || !container.clientWidth) return;
@@ -211,12 +245,7 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       alignBoard();
       updateAddress();
     }
-    let detailWidth = 0;
     resizeDetail = () => {
-      if (detail.clientWidth === detailWidth && phone.matches === (consoleButton.parentElement === toolbar)) return;
-      detailWidth = detail.clientWidth;
-      if (phone.matches && consoleButton.parentElement !== toolbar) toolbar.prepend(consoleButton);
-      if (!phone.matches && consoleButton.parentElement !== section) section.append(consoleButton);
       expand.hidden = !description.classList.contains("expanded") && description.scrollHeight <= description.clientHeight + 1;
       alignBoard();
     };
@@ -225,12 +254,52 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     const hierarchyPath = "/tasks/" + encodeURIComponent(task.id) + "/hierarchy";
     let hierarchy, groups = [], signature, requestNumber = 0, approvalView = "hierarchy";
     const live = () => tree.isConnected;
+    let summaryKey, config, lastSnapshot;
+    function drawSummary(run){
+      const key=JSON.stringify([selected.status,selected.phase,selected.story_id,selected.phase_passes,
+        run?.run_id,run?.pending_control,run?.decision?.kind,run?.stories?.length,signature]);
+      if (summaryKey===key) return;
+      summaryKey=key;
+      const active=selected.status==="running";
+      const waiting=selected.status==="waiting";
+      const hasControl=run && Object.hasOwn(run,"pending_control");
+      status.dataset.state=selected.status || "backlog";
+      status.replaceChildren(icon(active?"activity":waiting?"clock-3":selected.status==="done"?"circle-check":"circle"),taskStatus(selected));
+      const stories=groups.flatMap(g=>g.stories);
+      const done=stories.filter(s=>s.stage[0]==="done").length;
+      overall.replaceChildren();
+      if(stories.length) {
+        const meter=el("progress");
+        meter.max=stories.length;
+        meter.value=done;
+        meter.setAttribute("aria-label","Завершено Story");
+        overall.append("Готово "+done+" из "+stories.length,meter);
+      }
+      section.querySelector(".board-action")?.remove();
+      const pause=active && hasControl && !demo;
+      const action=btn(pause?"Пауза":waiting?"К решению":run?"К запуску":"Настроить запуск",async()=>{
+        if (!pause) return openTask(task,"graph",waiting?{focus:"decision"}:{});
+        await api("/runs/"+encodeURIComponent(run.run_id)+"/control",{action:"pause"});
+        lastSnapshot=null;
+        await refresh();
+      },"board-action");
+      action.prepend(icon(pause?"pause":waiting?"clock-3":"play"));
+      if(pause && (run.pending_control || run.phase==="complete")) {
+        action.disabled=true;
+        action.textContent=run.pending_control==="pause"?"Пауза запрошена":"Завершение";
+      }
+      section.append(action);
+      const dock=phaseDock({el,btn,collapsed:dockCollapsed,onToggle:value=>{dockCollapsed=value;},open:phase=>openTask(task,"graph",phase?{phase,focus:"phase"}:{})},
+        run?.config || config,run,selected,stories);
+      dockHost.replaceChildren(dock);
+    }
     function focusCard(key) {
       const card = Array.from(tree.querySelectorAll("[data-card-key]")).find(node => node.dataset.cardKey === key);
       if (card) chooseStage(card.parentElement.dataset.stage);
       (card || details).focus();
     }
     function openDetails(target, kind) {
+      quick.open=false;
       detailKind = kind;
       detailId = target.snapshot?.id ?? groups[target.epicIndex]?.stories[target.storyIndex]?.id
         ?? groups[target.epicIndex]?.id ?? "task";
@@ -268,7 +337,15 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       const target = group.ungrouped ? {snapshot: story} : {epicIndex, storyIndex};
       const card = cardButton(group.ungrouped ? "snapshot" : "story", story, "Story " + story.id + " · " + story.title, target);
       const meta = el("div", undefined, "workspace-card-meta");
-      meta.append(el("span", story.id || "Без ID"), el("span", group.id));
+      const key=el("span",story.id || "Без ID");
+      key.prepend(icon("bookmark"));
+      meta.append(key);
+      if(group.id) meta.append(el("span",group.id,"card-parent"));
+      if(!byPhase && !["done","backlog"].includes(story.stage[0])) {
+        const badge=el("span",story.stage[1],"card-phase");
+        if(selected.status==="running" && (selected.story_id===story.id || demo && story.stage[0]==="build")) badge.prepend(icon("activity"));
+        meta.append(badge);
+      }
       card.append(meta, el("strong", story.title || "Без названия"));
       card.append(progress(story.stage[2], story.id));
       return card;
@@ -279,30 +356,37 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       const key = el("span");
       key.append(icon("layers"), group.id || "Без ID");
       meta.append(key);
-      card.append(meta, el("strong", group.title || "Без названия"),
-        el("small", group.stories.length + " Story", "workspace-epic-count"),
-        progress(group.progress, group.id));
+      const count = el("small", group.stories.length + " Story", "workspace-epic-count");
+      card.append(meta, el("strong", group.title || "Без названия"));
+      if (byPhase) card.append(count); else meta.append(count);
+      card.append(progress(group.progress, group.id));
       return card;
     }
     function drawBoard(hadCards) {
       tree.className = "workspace-kanban";
+      tree.dataset.group=byPhase?"phase":"status";
       const cards = [];
       for (const [index, group] of groups.entries()) {
-        if (!group.ungrouped) cards.push({stage: group.stage[0], node: epicCard(group, index)});
+        if (!group.ungrouped) cards.push({epic:group.id,kind:"epic",stage: byPhase ? group.stage[0] : group.statusColumn, node: epicCard(group, index)});
       }
       for (const [index, group] of groups.entries()) {
         group.stories.forEach((story, storyIndex) => {
-          cards.push({stage: story.stage[0], node: storyCard(story, group, index, storyIndex)});
+          cards.push({epic:group.id,kind:"story",stage: story.stage[0], node: storyCard(story, group, index, storyIndex)});
         });
       }
-      for (const [id, name] of allStages) {
-        const entries = cards.filter(card => card.stage === id);
+      const columns=byPhase?allStages:statusStages;
+      const visible=cards.filter(c=>filterId==="all" || filterId===c.kind || filterId==="epic:"+c.epic);
+      if(!byPhase) for(const card of visible) card.stage=statusStage(card.stage);
+      for (const [id, name] of columns) {
+        const entries = visible.filter(card => card.stage === id);
         if (prepareStages.some(([stage]) => stage === id) && !entries.length) continue;
         const column = el("section", undefined, "workspace-kanban-column");
         column.dataset.stage = id;
         column.setAttribute("aria-label", "Колонка " + name);
         const header = el("header");
-        header.append(el("strong", name), el("span", entries.length));
+        const title=el("strong",name);
+        title.prepend(icon(({backlog:"circle-dashed",build:"circle-dot",review:"circle-ellipsis",done:"circle-check"})[statusStage(id)]));
+        header.append(title, el("span", entries.length));
         const tab = btn(name + " " + entries.length, () => chooseStage(id));
         tab.dataset.column = id;
         tabs.append(tab);
@@ -310,8 +394,8 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
         if (!entries.length) column.append(el("div", "Нет карточек", "workspace-column-empty"));
         tree.append(column);
       }
-      const populated = allStages.map(([id]) => id).filter(id => cards.some(card => card.stage === id));
-      const preferred = [selected.phase, "build", populated[0]].find(id => populated.includes(id));
+      const populated = columns.map(([id]) => id).filter(id => visible.some(card => card.stage === id));
+      const preferred = [byPhase?selected.phase:statusStage(selected.phase), "build", populated[0]].find(id => populated.includes(id)) || "backlog";
       const previous = [...tabs.children].some(tab => tab.dataset.column === stageId);
       chooseStage(previous && (!hadCards || populated.includes(stageId)) ? stageId : preferred);
     }
@@ -323,6 +407,12 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       tree.replaceChildren();
       tabs.replaceChildren();
       const realEpics = groups.filter(group => !group.ungrouped);
+      filterSelect.replaceChildren(new Option("Все карточки","all"),new Option("Только Epic","epic"),
+        new Option("Только Story","story"),...realEpics.map(g=>new Option(g.id+" · "+g.title,"epic:"+g.id)));
+      filterSelect.value=filterId;
+      if(!filterSelect.value) filterSelect.value=filterId="all";
+      filterSelect.parentElement.classList.toggle("filtered",filterId!=="all");
+      filterSelect.parentElement.title=filterSelect.selectedOptions[0].textContent;
       hint.textContent = (hierarchy.draft !== null ? "Черновик · " : "")
         + realEpics.length + " Epic · " + groups.reduce((count, group) => count + group.stories.length, 0) + " Story";
       details.disabled = addEpic.disabled = false;
@@ -345,13 +435,16 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
       const currentTask = selected;
       const runPath = currentTask.run_id && "/runs/" + encodeURIComponent(currentTask.run_id);
       try {
-        const [data, run] = await Promise.all([api(hierarchyPath), runPath ? api(runPath) : null]);
+        const reuse=lastSnapshot && lastSnapshot.run_id===currentTask.run_id &&
+          lastSnapshot.revision===currentTask.revision && currentTask.status!=="running";
+        const [data, run] = await Promise.all([api(hierarchyPath), runPath ? (reuse ? lastSnapshot : api(runPath)) : null]);
         if (!live() || request !== requestNumber) return;
+        lastSnapshot=run;
         feedback.replaceChildren();
         hierarchy = data;
         approvalView = ["manual_hierarchy", "hierarchy"].includes(run?.decision?.kind) ? "monitor" : "hierarchy";
         const next = taskGroups(data, run, currentTask.story_phases);
-        const key = JSON.stringify([data.revision, next]);
+        const key = JSON.stringify([data.revision, next, selected.story_id, selected.status]);
         if (signature !== key) {
           groups = next;
           signature = key;
@@ -370,6 +463,11 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
             }
           }
         }
+        if (!run && !config) {
+          config=await api("/tasks/"+encodeURIComponent(task.id)+"/config");
+          if(!live() || request!==requestNumber) return;
+        }
+        drawSummary(run);
       } catch (error) {
         if (live() && request === requestNumber) {
           if (!hierarchy) tree.replaceChildren();
@@ -385,31 +483,18 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     const query = search.value.trim().toLocaleLowerCase();
     const matches = tasks.filter(task => (task.id + " " + task.prompt).toLocaleLowerCase().includes(query));
     const next = matches.find(task => task.id === preferredId) || matches[0];
-    updatePicker(next);
+    indexTasks(project.id,tasks);
     items.replaceChildren();
     for (const task of matches) {
-      const card = el("div", undefined, "project-task-card");
-      const select = btn("", () => {
-        selection(task);
-        updatePicker(task);
-        showTasks(false);
+      const select = sideTask(task,task===next,()=>{
+        if(selected?.id!==task.id) selection(task);
+        closeDrawer();
         updateAddress();
-      }, "project-task-select");
-      select.dataset.id = task.id;
-      select.title = task.id;
-      select.setAttribute("aria-pressed", String(task === next));
-      const label = task.project_review && task.status === "done" ? "Ревью завершено" :
-        task.planning_only && task.status === "done" ? "Планирование завершено" : statuses[task.status];
-      const status = el("small", label || "Бэклог", "project-task-status");
-      status.dataset.state = task.status || "backlog";
-      select.append(el("small", task.id, "project-task-key"), el("strong", task.prompt.split("\n")[0]),
-        progress(task.story_count ? task.progress_sum / task.story_count : 0, task.id), status);
-      if (task.phase && task.phase !== "complete") {
-        status.append(" · " + (stageById.get(task.phase)?.[1] || (task.phase === "approve" ? "Approve" : task.phase)));
-      }
-      card.append(select);
-      items.append(card);
+        window.scrollTo(0,0);
+      },{el,btn},true);
+      items.append(select);
     }
+    if(!matches.length) items.append(el("small",tasks.length?"Ничего не найдено":"Пока нет задач","muted"));
     if (next?.id !== selected?.id || !detail.firstChild) selection(next);
     else selected = next;
   }
@@ -419,9 +504,10 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
   const refreshError = el("p", undefined, "muted");
   refreshError.setAttribute("role", "status");
   refreshError.hidden = true;
-  intro.after(refreshError);
+  root.prepend(refreshError);
   let timer, disposed = false;
   async function refresh() {
+    clearTimeout(timer);
     try {
       const next = await loadTasks();
       if (disposed) return;
@@ -444,5 +530,5 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     }
   }
   timer = setTimeout(refresh, 3500);
-  return () => { disposed = true; clearTimeout(timer); observer.disconnect(); };
+  return () => { disposed = true; clearTimeout(timer); observer.disconnect(); stats.remove(); };
 }

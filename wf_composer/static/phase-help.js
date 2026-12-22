@@ -11,6 +11,8 @@ const steps = {
   decomposition_mode: "Планировщик задаёт формат плана. Если у задачи уже есть утверждённые Story, используются они. Иначе здесь можно выбрать автоматическое предложение, ручное разбиение или выполнение задачи целиком.",
   decomposition_approval: "При автоматическом разбиении человек проверяет предложенные Epic и Story до начала реализации.",
   cfg: "Строит схему ветвлений сценария, чтобы при подготовке тестов учесть разные пути выполнения.",
+  scope_graph: "Проверяет, что карта ветвлений охватывает нужные сценарии до написания тестов.",
+  scope_hierarchy: "Проверяет объём и границы каждой Story перед согласованием разбиения.",
   tests: "Агент пишет тесты до реализации Story. Они фиксируют ожидаемое поведение кода.",
   implementation: "Агент реализует текущую Story в рабочем дереве задачи и исправляет найденные дефекты.",
   classification: "Определяет, какие части проекта затронули изменения. От этого может зависеть участие человека в приёмке.",
@@ -120,15 +122,19 @@ export function mountPhaseHelp(route) {
     if (!route.contains(target)) return;
     tooltip.classList.toggle("marker-tip",anchor.classList.contains("run-marker"));
     tooltip.dataset.status = anchor.dataset.status || "";
-    tooltip.textContent = anchor.dataset.help;
-    document.body.append(tooltip);
+    const {detail, help} = anchor.dataset;
+    if (detail) {
+      const heading = document.createElement("strong");
+      heading.textContent = detail;
+      tooltip.replaceChildren(heading, help.slice(detail.length).trimStart());
+    } else tooltip.textContent = help;
+    (anchor.closest("dialog") || document.body).append(tooltip);
     const box = (anchor.classList.contains("run-marker") ? anchor.parentElement : anchor).getBoundingClientRect();
     const {width, height} = tooltip.getBoundingClientRect();
     const gap = 10;
     const clamp = (value, size, limit) => Math.max(gap, Math.min(value, limit - size - gap));
     let x = box.right + gap, y = box.top + (box.height - height) / 2;
-    const left = anchor.closest(".phase-markers")?.dataset.side === "left";
-    if ((left && box.left >= width + 2 * gap) || x + width + gap > window.innerWidth) {
+    if (x + width + gap > window.innerWidth) {
       x = box.left - width - gap;
       if (x < gap) {
         x = box.left;
@@ -178,13 +184,13 @@ export function mountPhaseHelp(route) {
   route.addEventListener("focusout", leave, options);
   document.addEventListener("pointerdown", event => {
     if (tooltip.contains(event.target)) return;
-    const marker=event.target.closest(".run-marker");
-    const toggle=active!==marker;
+    const anchor=event.target.closest(".run-marker");
+    const toggle=active!==anchor;
     hide();
-    if (marker && route.contains(marker) && toggle && event.pointerType==="touch") {
-      active=marker;
-      highlightEpic(marker);
-      show(marker,marker);
+    if (anchor && route.contains(anchor) && toggle && event.pointerType==="touch") {
+      active=anchor;
+      highlightEpic(anchor);
+      show(anchor,anchor);
     }
   }, options);
   window.addEventListener("scroll", event => {
@@ -207,7 +213,12 @@ export function mountPhaseHelp(route) {
       }
       for (const bar of lane.querySelectorAll("[data-step]")) {
         const description = stepHelp(phase, bar.dataset.step, projectReview);
-        bar.dataset.help = [description, bar.dataset.limitHint].filter(Boolean).join(" ");
+        const explanation = [description, bar.dataset.limitHint].filter(Boolean).join(" ");
+        bar.dataset.help = [bar.dataset.detail, explanation].filter(Boolean).join("\n");
+        if (bar.closest(".lane-content")) {
+          bar.setAttribute("role","button");
+          bar.setAttribute("aria-haspopup","dialog");
+        }
         if (!bar.querySelector("input, button, summary, select, textarea")) bar.tabIndex = 0;
       }
       for (const field of lane.querySelectorAll(".graph-field")) {

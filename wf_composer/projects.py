@@ -9,7 +9,7 @@ import unicodedata
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .git_ops import initialize_repo, repo_status
+from .git_ops import initialize_repo, repo_initialized
 
 
 def _text(value, label):
@@ -30,7 +30,7 @@ def _project_result(row, initialized=None):
     error = None
     if initialized is None and available:
         try:
-            initialized = repo_status(root)["initialized"]
+            initialized = repo_initialized(root)
         except (OSError, ValueError) as exc:
             # One damaged checkout must not hide other registered projects.
             error = str(exc)
@@ -103,7 +103,7 @@ def open_project(store, path, *, key=None, name=None, timezone="", init_git=Fals
             conn.execute("INSERT INTO projects(id,path,key,name,timezone) VALUES(?,?,?,?,?)",
                          (project_id, canonical, key, name, timezone))
             row = _require_project(conn, project_id)
-        initialized = repo_status(root)["initialized"]
+        initialized = repo_initialized(root)
         if init_git and not initialized:
             initialized = initialize_repo(root)["initialized"]
         _scaffold(root, row)

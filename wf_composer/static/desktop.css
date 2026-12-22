@@ -1,0 +1,335 @@
+/* Shared desktop shell. The board and graph keep their own layout and scrolling. */
+:root {
+  --side-width:clamp(247px,19.5vw,314px); --gutter:clamp(20px,2.4vw,48px);
+  --desk-hover:color-mix(in srgb,var(--foreground) 6%,transparent);
+  --desk-select:color-mix(in srgb,var(--foreground) 10%,var(--sidebar));
+}
+:root:not(.paper-theme) {
+  --background:#18191a; --foreground:#f3f4f4; --sidebar:#202123; --card:#242527;
+  --popover:#242627; --secondary:#242527; --column-bg:#1e1f21; --surface-raised:#2b2c2f;
+  --surface-deep:#191a1b; --border:#343639; --input:#414347; --line-soft:#303235; --meter:#393b3e;
+  --muted-foreground:#a4a7ac; --success:#69e3b1; --accent:#223c32; --epic-fill:#202d29;
+  --epic-border:#344941; --subtle:#c0c2c6; --stage-finish:#c0a5f5; --info:#90baff;
+}
+:root.paper-theme { --sidebar:#ecefed; --subtle:#425754; --info:#356c9d; --stage-finish:#7854ab }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0 }
+.composer { grid-template-columns:var(--side-width) minmax(0,1fr); grid-template-rows:auto }
+.sidebar { background:var(--sidebar); align-items:stretch; padding:0 12px 12px; border-right:1px solid var(--line-soft); z-index:6; min-height:0; gap:0 }
+.desktop-brand,.projects-heading,.folder-heading,.desktop-tabs,.board-stats,.board-completion,.board-state,.phase-dock header,.dock-story,.workspace-card-meta,.desktop-tab { display:flex; align-items:center }
+.desktop-brand { flex:none; height:67px; padding:0 4px 0 11px; gap:10px; font-size:18px; font-weight:600; letter-spacing:-.55px }
+.composer-mark { width:25px; height:25px }
+.composer :is(.sidebar,.topbar,.phase-dock) .icon-button,.topbar #open-help {
+  display:inline-grid; place-content:center; width:30px; height:30px; min-height:0; flex:none;
+  color:var(--muted-foreground); padding:0; background:none; border:0; border-radius:8px;
+}
+.desktop-brand button,.projects-heading button,.side-link kbd,.phase-dock header button:first-of-type { margin-left:auto }
+.composer .sidebar button { border:none; background:none; border-radius:8px }
+#sidebar .side-link,#nav .rail-button {
+  display:flex; justify-content:flex-start; align-items:center; flex:none; gap:11px; height:37px; width:100%;
+  padding:0 12px; color:var(--foreground); font:450 14px/1.35 var(--font-sans); letter-spacing:-.1px;
+}
+#sidebar .side-link .ui-icon,#nav .rail-button .ui-icon { width:18px; height:18px; color:var(--subtle) }
+.side-link kbd { font:11.5px var(--font-sans); color:var(--muted-foreground); border:1px solid var(--input); border-radius:5px; padding:1px 5px }
+.projects-heading { margin:18px 3px 6px 12px; font-size:12px; font-weight:500; color:var(--muted-foreground) }
+#project-tree { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--scroll-thumb) transparent }
+.project-group { margin-bottom:13px }
+.folder-heading { gap:3px; margin-right:3px }
+.folder-toggle { display:flex; height:34px; min-width:0; flex:1; padding:0 0 0 12px; gap:10px; align-items:center; font:500 14px var(--font-sans) }
+.folder-toggle .ui-icon { color:var(--muted-foreground); width:17px; height:17px }
+.folder-toggle span,.project-task-select strong,.side-task strong,.dock-story { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#sidebar .project-tasks { display:block; padding:0; border:0 }
+#sidebar input.search[type=search] { margin:2px 0 4px 22px; background:transparent; color:var(--subtle); width:calc(100% - 25px); padding:5px 10px; border:1px solid var(--border); border-radius:7px; font-size:12px }
+#sidebar input.search:focus { background:var(--background); outline-offset:0 }
+.project-task-list { gap:0 }
+.sidebar :is(.project-task-select,.side-task,.empty-folder) {
+  display:flex; width:100%; align-items:center; gap:9px; height:36px; padding:0 11px 0 23px;
+  font:400 13.5px var(--font-sans); color:var(--subtle); text-align:left; justify-content:flex-start;
+}
+.sidebar :is(.project-task-select,.side-task) strong { font:inherit; letter-spacing:-.12px }
+#sidebar button[aria-pressed=true],#nav button.active { background:var(--desk-select); font-weight:500; color:var(--foreground) }
+.task-age { font-size:11.5px; margin-left:auto; color:var(--muted-foreground); white-space:nowrap }
+.side-dot { width:6px; height:6px; border-radius:50%; flex:none; background:var(--muted-foreground) }
+[data-state=running] .side-dot { background:var(--success); box-shadow:0 0 0 3px color-mix(in srgb,var(--success) 10%,transparent) }
+[data-state=waiting] .side-dot { background:var(--stage-finish) }
+[data-state=failed] .side-dot { background:var(--danger) }
+[data-state=done] .side-dot { background:transparent }
+.side-bottom { padding-top:9px; border-top:1px solid var(--border); margin:7px 0 0 }
+#nav { margin:0; display:grid; grid-template-columns:1fr 36px 36px; gap:0 }
+#nav .rail-button:nth-child(-n+2) { width:36px; padding:0; justify-content:center; grid-row:1 }
+#nav .rail-button:nth-child(3) { grid-area:1/1; min-width:0 }
+#nav .rail-button:last-child { grid-column:1/-1 }
+#sidebar button:hover:enabled,#sidebar #open-connections:hover,.topbar .icon-button:hover,.topbar #open-help:hover,.phase-dock .icon-button:hover { background:var(--desk-hover); color:var(--foreground) }
+.drawer-shade,.composer #expand-sidebar,.composer #compact-settings { display:none }
+.topbar { min-height:59px; gap:12px; padding:0 var(--gutter); border:0; font:13px var(--font-sans) }
+.top-right { gap:9px; flex:none }
+.local i { border-radius:50%; background:var(--success) }
+.topbar #open-help { font:500 15px var(--font-sans) }
+main,main:has(.project-workspace) { padding:0 var(--gutter) 22px }
+@media(min-width:981px){
+  .composer.side-closed { grid-template-columns:minmax(0,1fr) }
+  .side-closed .sidebar { display:none }
+  .composer.side-closed #expand-sidebar { display:grid }
+}
+
+/* The project summary remains available from the board header. */
+.project-workspace { position:relative }
+.project-metrics { color:var(--muted-foreground); font-size:12px; flex:none }
+.project-metrics .project-intro { position:absolute; z-index:8; top:51px; left:calc(var(--side-width) + var(--gutter)); right:var(--gutter); background:var(--popover); box-shadow:0 10px 24px #0003; border:1px solid var(--border); border-radius:12px; padding:16px; overflow-wrap:anywhere }
+.side-closed .project-intro { left:var(--gutter) }
+.project-intro h1 { font-size:17px }
+.project-intro h1 span { display:none }
+.project-metrics summary,.board-prompt summary { cursor:pointer; width:fit-content; color:var(--muted-foreground) }
+.project-metrics summary:hover,.board-prompt summary:hover { color:var(--foreground) }
+.project-layout { display:block; min-height:0 }
+.project-detail { display:flex; flex-direction:column; padding:0; min-height:calc(100dvh - 81px) }
+.detail-heading { display:flex; flex-wrap:wrap; gap:9px; align-items:flex-start; justify-content:flex-start; margin:4px 0 12px }
+.detail-heading-copy { flex:1 1 32%; min-width:min(280px,100%); overflow-wrap:anywhere }
+.detail-heading h2,.command-center .page-head h1 { font:550 clamp(22px,1.9vw,31px)/1.25 var(--font-sans); letter-spacing:-.7px; margin:0 }
+.board-prompt { font-size:13px; margin-top:7px }
+.board-prompt[open] { margin-bottom:8px }
+.board-prompt p { margin-top:9px }
+.workspace-toolbar { display:flex; gap:5px; margin:0; align-items:center; justify-content:flex-start }
+.detail-heading :is(.workspace-toolbar button,.board-action) {
+  height:34px; min-height:0; display:inline-flex; gap:6px; align-items:center; white-space:nowrap; border-radius:9px; padding:0 11px;
+  border:1px solid var(--input); background:var(--secondary); color:var(--foreground); font:500 13px var(--font-sans);
+}
+.board-add { position:relative }
+.board-add summary { display:grid; place-content:center; width:30px; height:32px; border-radius:8px; color:var(--subtle); cursor:pointer }
+.board-add summary:is(:hover,:focus-visible),.board-add[open] summary { background:var(--desk-hover) }
+.board-add > div { position:absolute; top:calc(100% + 6px); right:0; width:128px; display:grid; padding:5px; background:var(--popover); border:1px solid var(--input); border-radius:10px; box-shadow:0 10px 24px #0004; z-index:4 }
+.detail-heading .workspace-toolbar .board-add button { background:none; border:none; justify-content:flex-start; color:var(--foreground) }
+.detail-heading .board-action { background:var(--foreground); border-color:var(--foreground); color:var(--background); font-weight:600 }
+.detail-heading .workspace-toolbar button:hover:enabled { color:var(--foreground); background:var(--surface-raised); border-color:var(--muted-foreground) }
+.detail-heading .board-action:hover:enabled { background:color-mix(in srgb,var(--foreground) 85%,var(--background)); color:var(--background) }
+.board-stats { gap:12px; font-size:13px; color:var(--muted-foreground); margin:0 0 12px; flex-wrap:wrap }
+.board-state,.board-completion { gap:7px }
+.board-state[data-state=running],.board-state[data-state=done] { color:var(--success) }
+.board-state[data-state=waiting] { color:var(--stage-finish) }
+.board-state[data-state=failed] { color:var(--danger) }
+.workspace-tree-summary { margin:0; flex-basis:auto; font:400 13px var(--font-sans) }
+.board-completion progress { width:75px; height:5px; border:0; appearance:none; border-radius:5px; overflow:hidden; background:var(--meter) }
+.board-completion progress::-webkit-progress-bar { background:var(--meter) }
+.board-completion progress::-webkit-progress-value { background:var(--success) }
+.desktop-tabs { gap:22px; border-bottom:1px solid var(--border); min-width:0; flex:none }
+.desktop-tabs button.desktop-tab {
+  padding:0; height:46px; gap:8px; position:relative; font:500 13.5px var(--font-sans); color:var(--muted-foreground); background:none; border:0; white-space:nowrap;
+}
+.desktop-tabs button.desktop-tab:is([aria-current],:hover:enabled) { color:var(--foreground); background:none }
+.desktop-tab[aria-current]::after { content:""; position:absolute; bottom:-1px; height:2px; left:0; right:0; border-radius:2px; background:var(--foreground) }
+.board-select { display:flex; align-items:center; position:relative; gap:6px; font-size:12.5px; color:var(--subtle) }
+.board-select:first-of-type { margin-left:auto }
+.board-select select { margin:0; padding:5px 1px; background:transparent; color:inherit; border:0; width:auto; font:inherit; cursor:pointer }
+.board-select option { color:var(--foreground); background:var(--card) }
+.board-select:last-child { padding:6px; border-radius:7px }
+.board-select:last-child select { opacity:0; position:absolute; inset:0; width:100%; height:100% }
+.board-select:focus-within,.board-select.filtered { color:var(--success); background:var(--accent); outline:1px solid var(--success); border-radius:6px }
+
+/* Both groupings use the same accessible cards, progress and draft editor. */
+.workspace-kanban { padding:18px 0 24px; gap:clamp(10px,1vw,18px); align-items:start; flex-shrink:0 }
+.workspace-kanban[data-group=status] { grid-auto-columns:minmax(185px,1fr) }
+.workspace-kanban-column { background:transparent; min-height:0; border:0 }
+.workspace-kanban-column > header { padding:4px 1px 15px; gap:8px; justify-content:flex-start; font:500 14px var(--font-sans) }
+.workspace-kanban-column > header strong::before { display:none }
+.workspace-kanban-column > header .ui-icon { color:var(--muted-foreground) }
+.workspace-kanban-column[data-stage=done] header .ui-icon { color:var(--success) }
+.workspace-kanban-column:is([data-stage=build],[data-stage=test_first]) header .ui-icon { color:var(--info) }
+.workspace-kanban-column:is([data-stage=verify],[data-stage=review]) header .ui-icon { color:var(--stage-finish) }
+.workspace-kanban-column > header span { font:450 12px/20px var(--font-sans); min-width:20px; text-align:center; border-radius:6px; background:var(--surface-raised) }
+.workspace-kanban .workspace-story-card { width:100%; margin:0 0 10px; padding:14px; border-radius:12px; box-shadow:0 2px 4px #0001; transition:background .15s,border-color .15s }
+.workspace-kanban[data-group=status] .workspace-story-card { min-height:112px }
+.workspace-kanban .workspace-epic-card { padding-left:12px }
+.workspace-story-card .workspace-progress { gap:7px; color:var(--muted-foreground) }
+.workspace-story-card .workspace-progress progress { height:3px; border-radius:3px; mask:none; opacity:.85 }
+.workspace-story-card .workspace-progress b { font-size:10px }
+.workspace-story-card strong { font:460 15px/1.35 var(--font-sans); letter-spacing:-.15px; margin:9px 0 12px; overflow-wrap:anywhere; text-wrap:pretty }
+.workspace-epic-card strong { font-weight:550 }
+.workspace-epic-count { margin:-5px 0 9px }
+.workspace-card-meta { gap:6px; font:12px var(--font-mono) }
+.workspace-card-meta .ui-icon { width:15px; height:15px }
+.card-parent { font-size:10.5px; opacity:.85 }
+.card-phase { color:var(--info); font:12px var(--font-sans); margin-left:auto }
+[data-stage=review] .card-phase { color:var(--stage-finish) }
+.phase-tabs { margin:2px 0 0 }
+.workspace-empty { border-radius:14px; margin:16px 0 }
+.workspace-data-error:not(:empty) { flex-wrap:wrap }
+.board-dock { margin-top:auto; padding-top:12px; min-width:0 }
+.phase-dock { background:var(--column-bg); border:1px solid var(--border); border-radius:15px; overflow:hidden }
+.phase-dock header { padding:12px 18px 6px; gap:10px }
+.phase-dock h3 { margin:0; font:550 15px/1.3 var(--font-sans); white-space:nowrap; letter-spacing:-.2px }
+.dock-story { display:block; font-size:12px; max-width:54%; color:var(--subtle); border-left:1px solid var(--input); padding-left:12px }
+.dock-story b { color:var(--success); margin-right:8px; font:12px var(--font-mono) }
+.phase-flow { display:grid; overflow-x:auto; grid-auto-flow:column; grid-auto-columns:minmax(110px,1fr); scrollbar-width:thin; scrollbar-color:var(--scroll-thumb) transparent; padding:15px 16px 22px; background:radial-gradient(var(--desk-hover) .8px,transparent 1px) 0 0/14px 14px }
+.phase-flow .station { display:flex; flex-direction:column; gap:6px; position:relative; isolation:isolate; align-items:center; background:none; padding:0; border:none; font:400 13px var(--font-sans); white-space:nowrap }
+.station strong { font-weight:500; margin-top:3px }
+.station-caption { display:flex; gap:7px; align-items:baseline; margin-top:3px }
+.station small { font-size:11.5px; color:var(--muted-foreground); font-variant-numeric:tabular-nums }
+.station .phase-tile { width:39px; height:39px; border-radius:12px; display:grid; place-items:center; background:var(--surface-raised); border:1px solid var(--input); color:var(--subtle); position:relative }
+.station .phase-tile .ui-icon { width:19px; height:19px }
+.station:not(:last-child)::after { content:""; position:absolute; left:calc(50% + 28px); width:calc(100% - 56px); top:19px; border-top:1px dashed color-mix(in srgb,var(--muted-foreground) 45%,transparent); z-index:-1 }
+.station.passed::after { border-color:color-mix(in srgb,var(--success) 60%,transparent); border-top-style:solid }
+:is(.station.passed,.station.current) .phase-tile { color:var(--success); background:var(--accent); border-color:color-mix(in srgb,var(--success) 35%,transparent) }
+.station .phase-tile .ui-icon + .ui-icon { position:absolute; right:-5px; bottom:-4px; background:var(--success); color:var(--primary-foreground); border:2px solid var(--column-bg); border-radius:50%; width:16px; height:16px; padding:1px; stroke-width:3 }
+.station.current .phase-tile { border-color:var(--success); box-shadow:0 0 0 4px color-mix(in srgb,var(--success) 9%,transparent),0 0 22px color-mix(in srgb,var(--success) 11%,transparent) }
+.station.current strong,.station.current small { color:var(--success) }
+.station-track { width:53px; height:3px; background:var(--meter); border-radius:4px; overflow:hidden; margin-top:3px }
+.station-track i { height:100%; display:block; background:var(--success) }
+.phase-flow .station:hover:enabled { background:none }
+.station:hover .phase-tile { border-color:var(--subtle) }
+
+/* Keep the timeline grid, return paths, context panels and sticky controls intact. */
+.command-center .page-head { padding-top:6px }
+.command-center .page-head > div:first-child { flex:1 1 420px; min-width:0 }
+.command-center .desktop-tabs { flex-wrap:wrap; row-gap:0; margin-bottom:14px }
+.phase-actions,.phase-actions button,.run-actions button,.command-telemetry button { display:flex; align-items:center; gap:6px }
+.phase-actions { flex-wrap:wrap; margin-left:auto; justify-content:flex-end; padding:5px 0; min-width:0 }
+.phase-actions :is(.mon-map-tools,.graph-map-tools) { gap:3px; margin:0 }
+.phase-actions .mon-map-tools { order:1 }
+.phase-actions .graph-map-tools button[data-unscaled] { display:none }
+.phase-actions button,.run-actions .run-more {
+  background:none; color:var(--subtle); border:0; font:500 12.5px/1.35 var(--font-sans); padding:7px; border-radius:7px
+}
+.phase-actions button:hover:enabled,.run-actions .run-more:hover { color:var(--foreground); background:var(--desk-hover) }
+.phase-actions button[aria-expanded=true]:not(.mon-map-tools button),.phase-actions .mon-map-tools button:first-child { color:var(--success) }
+.run-actions .run-indicator { font:500 13px var(--font-sans) }
+.run-indicator[data-state=stopped] { color:var(--muted-foreground) }
+.run-actions button,.command-telemetry button { font:500 13px var(--font-sans) }
+.run-actions .run-more .ui-icon { width:19px; height:19px }
+.command-center .command-telemetry {
+  position:fixed; inset:auto; margin:0; padding:14px; width:min(360px,calc(100vw - 16px));
+  max-height:72dvh; overflow:auto; background:var(--card); color:var(--foreground);
+  border:1px solid var(--border); box-shadow:0 12px 40px rgb(0 0 0 / .24)
+}
+.command-telemetry:popover-open { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+.command-telemetry > :not(.metric),.command-telemetry > .metric:first-child { grid-column:1/-1 }
+.command-telemetry .metric { padding:4px; border:0 }
+.command-telemetry .metric strong { font-size:15px }
+.command-telemetry .run-context { margin:0; min-width:0 }
+.command-telemetry .run-context .field { width:100%; align-items:start; flex-direction:column }
+.command-telemetry .run-context select { width:100%; max-width:100%; min-width:0; font-size:12px }
+.command-telemetry .command-preset:not(:empty)::before { content:"Пресет · " }
+.command-telemetry .graph-delivery { margin:0 }
+.command-center .graph-map { border-color:transparent; overflow:clip }
+.command-center .workflow-canvas { padding:8px 6px 18px }
+.command-center .workflow-lane h4 { padding:6px 4px; border-bottom-width:3px; align-items:center; align-content:center }
+.command-center .workflow-lane h4:not(.graph-node) { display:flex; font:550 14px var(--font-sans) }
+.command-center .workflow-lane h4::after { display:none }
+.command-center .graph-node .phase-meter { bottom:-3px }
+.command-center .graph-node[data-story-count] { background-image:none }
+.command-center .graph-node > :is(.phase-count,.phase-check) { margin-right:4px; font-size:11.5px }
+.command-center .graph-node .graph-actual-return { left:auto; right:6px; bottom:-10px; border-radius:4px }
+.command-center .workflow-route:not([hidden]) { row-gap:6px }
+.command-center .workflow-steps > li[data-progress=passed] {
+  border:1px solid color-mix(in srgb,var(--success) 26%,var(--border));
+  background:color-mix(in srgb,var(--success) 9%,var(--surface-deep));
+  color:color-mix(in srgb,var(--success) 77%,var(--foreground))
+}
+.command-center .command-telemetry,.command-center .graph-map,.command-center .mon-panel,.command-center .task-stories,.command-center .mon-command-inspector,.command-center .run-reports,dialog { border-radius:12px }
+.command-center .graph-map { background:var(--background) }
+.command-center .graph-heading { border-radius:12px 12px 0 0 }
+.command-center .workflow-route { background-image:radial-gradient(var(--desk-hover) .8px,transparent 1px); background-size:15px 15px }
+.command-center .workflow-steps > li { border-radius:8px; padding:7px 8px }
+.command-center .graph-node .phase-title { font:550 14px var(--font-sans) }
+.command-center .graph-node[data-story-count] .phase-title { max-width:none; white-space:nowrap }
+.graph-node .phase-title .ui-icon { margin-right:6px; vertical-align:-3px; width:15px; height:15px }
+@container (min-width:791px) {
+  .command-center .workflow-canvas { min-width:calc(var(--lane-count) * 119px + 12px) }
+}
+@container (min-width:791px) and (max-width:1130px) {
+  .command-center .graph-node .phase-title { font-size:13px }
+  .graph-node .phase-title .ui-icon { width:14px; height:14px; margin-right:4px }
+}
+@media(min-width:981px) and (min-height:690px) {
+  /* Long queues scroll as a single board, without covering the last card. */
+  .project-detail:has(.workspace-kanban):not(:has(.board-prompt[open])) { height:calc(100dvh - 81px) }
+  .workspace-kanban { min-height:230px; flex:1 1 auto; overflow:auto; padding-block:0; margin-top:12px; align-items:stretch; align-content:start }
+  .workspace-kanban-column > header { position:sticky; top:0; padding-block:8px 13px; z-index:1; background:var(--background) }
+  .workspace-story-card { scroll-margin-block-start:45px }
+  .project-detail > :not(.workspace-kanban) { flex-shrink:0 }
+  .board-dock { padding-top:16px }
+}
+@media(max-width:1220px) {
+  .desktop-tabs { gap:15px }
+  .workspace-kanban .workspace-story-card { padding:12px 10px }
+  .workspace-story-card strong { font-size:14px }
+  .detail-heading :is(.workspace-toolbar button,.board-action) { padding-inline:8px }
+}
+@media(max-width:980px) {
+  .composer { grid-template-columns:minmax(0,1fr) }
+  .sidebar { display:none; position:fixed; inset:0 auto 0 0; width:min(315px,86vw); flex-direction:column; border:0; z-index:20 }
+  .composer.drawer-open .sidebar { display:flex }
+  .drawer-open .drawer-shade { display:block; position:fixed; inset:0; z-index:19; background:var(--backdrop); border:none; border-radius:0 }
+  .composer #expand-sidebar,.composer #compact-settings { display:grid }
+  body:has(.drawer-open) { overflow:hidden }
+  .desktop-brand { height:52px }
+  .project-metrics .project-intro { left:var(--gutter) }
+  .topbar { gap:7px }
+  .topbar #switch-session { position:static; font-size:11px }
+  .top-right { gap:4px }
+  .workspace-kanban[data-group=status] { grid-auto-columns:minmax(161px,1fr) }
+}
+@media(max-width:720px) {
+  .phase-actions { gap:3px; margin-left:0; justify-content:start }
+  .phase-actions button { font-size:12px; padding:6px 4px }
+  :root { --gutter:14px }
+  .project-metrics { display:none }
+  .topbar { min-height:52px }
+  .topbar #open-help { display:none }
+  .project-detail { min-height:0 }
+  .detail-heading { gap:8px }
+  .detail-heading-copy { flex-basis:100% }
+  .detail-heading h2 { font-size:22px; margin-bottom:4px }
+  .detail-heading .workspace-toolbar { gap:2px }
+  .detail-heading .workspace-toolbar button:not(:first-child) { padding-inline:5px }
+  .detail-heading .board-action { font-size:12px }
+  .board-stats { gap:8px; font-size:12px; margin-bottom:0 }
+  .desktop-tab .ui-icon,.board-completion progress,.dock-story { display:none }
+  .board-select:first-of-type { width:27px; padding:6px; border-radius:6px }
+  .board-select:first-of-type select { position:absolute; inset:0; width:100%; opacity:0 }
+  .phase-tabs:not(:empty) { margin:0; padding:0; gap:16px }
+  .phase-tabs button { font-size:13px }
+  .workspace-kanban { padding-top:15px }
+  .workspace-kanban .workspace-story-card { min-height:108px; padding:14px }
+  .workspace-story-card strong { font-size:16px }
+  .phase-dock header { padding:8px 12px 3px }
+  .phase-flow { padding:10px 6px 16px }
+}
+@media(min-width:981px) {
+  .workspace-kanban[data-group=status]:has(.workspace-story-card:nth-of-type(4)) .workspace-story-card {
+    min-height:clamp(94px,calc((100dvh - 525px) / 4),112px); padding-block:10px; margin-bottom:8px;
+  }
+  .workspace-kanban[data-group=status] .workspace-epic-count { margin:0 0 0 auto; align-self:center }
+  .workspace-kanban[data-group=status] .workspace-story-card strong { margin:8px 0 }
+}
+@media(max-height:820px) and (min-width:721px) {
+  .board-stats { margin-bottom:6px }
+  .phase-flow { padding-block:9px 14px }
+  .phase-dock header { padding-block:7px 2px }
+  .workspace-kanban { padding-block:0 }
+  .workspace-kanban[data-group=phase] .workspace-story-card { min-height:119px; padding-block:10px }
+  .workspace-kanban[data-group=status] .workspace-story-card { min-height:98px; padding-block:11px }
+}
+
+
+/* Preserve the live editor and reading position while switching task views. */
+.command-center:not([data-section=graph]) :is(.mon-graph,.draft-map,.phase-actions,.command-library),
+.command-center:not([data-section=log]) .mon-command-workspace,
+.command-center:not([data-section=reports]) .run-reports { display:none }
+.command-center .mon-command-workspace,.command-center .run-reports { margin-top:0 }
+.command-center .mon-command-workspace { gap:16px }
+.command-center .mon-command-stories,.command-center .task-stories { max-height:72vh; overflow:auto }
+.command-center .mon-command-inspector,.command-center .run-reports { overflow:clip }
+.command-center :is(.mon-command-stories,.mon-command-inspector,.task-stories,.run-reports) h3 {
+  font:550 15px/1.35 var(--font-sans); text-transform:none; letter-spacing:-.2px
+}
+.command-center .journal-stats { font:12px var(--font-sans); font-variant-numeric:tabular-nums }
+.command-center .journal-pages { display:flex; align-items:center; gap:5px; margin-left:auto }
+.command-center .mon-command-inspector .mon-live-log { scrollbar-width:thin; scrollbar-color:var(--scroll-thumb) transparent }
+.command-center .mon-command-inspector .journal-call { border-radius:8px }
+.command-center .mon-command-inspector .journal-call summary { cursor:pointer }
+@media (max-width:720px) {
+  .desktop-tabs { gap:10px }
+  .desktop-tabs button.desktop-tab { font-size:12px }
+  .project-workspace .desktop-tabs { flex-wrap:wrap; row-gap:2px }
+  .command-center .mon-command-stories,.command-center .task-stories { max-height:33vh }
+  .command-center .task-stories:has(.wf-monitor) { max-height:none }
+}

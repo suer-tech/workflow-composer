@@ -1,4 +1,5 @@
 import json
+import re
 from contextlib import closing
 from pathlib import Path
 from threading import Thread
@@ -45,7 +46,9 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
             page = browser.new_page()
             page.goto(server.origin + "/#" + urlencode(
                 {"p": project["id"], "v": "graph", "t": task["id"]}))
-            page.get_by_text("Пресеты и шаблоны", exact=True).click()
+            expect(page.get_by_role("heading", name="Карта фаз")).to_be_visible()
+            page.keyboard.press("Control+k")
+            page.get_by_role("button", name="Auto · подобрать граф").click()
             page.get_by_label("Затрагиваемые модули через запятую").fill("ui/button")
             page.get_by_role("button", name="Предложить граф").click()
             expect(page.get_by_text("Plan the UI change first.", exact=True)).to_be_visible()
@@ -71,15 +74,15 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
                 plan_lane.get_by_label(name, exact=True).check()
                 plan_lane.get_by_label("Промпт · " + name, exact=True).fill("Instructions for " + name)
             plan_lane.get_by_label("Лимит повторов при отклонении").fill("4")
-            page.locator("[data-edit-phase=plan]").click()
+            page.locator(".phase-close").click()
             expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")
             page.reload()
             for phase in ("verify", "approve"):
                 expect(page.locator(f'[data-phase={phase}]')).to_contain_text("Пропуск · Build выключен")
-            expect(page.locator("[data-lane=review]")).to_contain_text("Замечания → отчёт")
-            page.locator("[data-edit-phase=review]").click()
+            expect(page.locator("[data-lane=review] [data-step=verdict]")).to_have_attribute("data-help", re.compile("Замечания → отчёт"))
+            page.locator("[data-phase=review] .phase-title").click()
             page.get_by_role("switch", name="Фаза Review").click()
-            page.locator("[data-edit-phase=review]").click()
+            page.locator(".phase-close").click()
             expect(page.locator("[data-lane=review]")).to_have_count(0)
             page.get_by_role("button", name="Открыть настройки Plan", exact=True).click()
             expect(plan_lane.get_by_label("Движок SDD")).to_have_value("openspec")
@@ -91,6 +94,7 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
                 assert server.app.settings.prompt_history(project["id"], "plan", "reviewer:" + name) == [
                     {"version": 1, "text": "Instructions for " + name}]
             expect(plan_lane.get_by_label("Лимит повторов при отклонении")).to_have_value("4")
+            page.locator(".phase-close").click()
             page.get_by_role("button", name="Запустить задачу").click()
             with page.expect_response(lambda r: r.request.method == "POST"
                                       and r.url.endswith("/runs")) as launch:
@@ -107,6 +111,7 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
             assert len(calls) == 9
             submit.click()
             expect(page.locator(".mon-meta")).to_contain_text("Завершён", timeout=15000)
+            page.get_by_role("button", name="Отчёты", exact=True).click()
             page.get_by_role("button", name="Открыть отчёт").click()
             expect(page.locator(".mon-report")).to_contain_text("Save changes")
             browser.close()

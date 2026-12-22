@@ -306,6 +306,9 @@ class Application:
                     return projects.open_project(self.store, required(body, "path"),
                         **subset(body, "name key timezone init_git"))
                 return projects.list_projects(self.store)
+            case ["projects", pid, "workspace"] if not write:
+                from .project_workspace import project_workspace
+                return project_workspace(self.store, pid)
             case ["projects", pid, endpoint]:
                 project = projects.get_project(self.store, pid)
                 return self.project_route(project, endpoint, query, body, write)
@@ -343,9 +346,6 @@ class Application:
         from . import git_ops, projects
         pid = project["id"]
         match endpoint, write:
-            case "workspace", False:
-                from .project_workspace import project_workspace
-                return project_workspace(self.store, pid)
             case "branches", False:
                 return git_ops.repo_status(project["path"])
             case "git", True:
@@ -413,6 +413,11 @@ class Application:
         raise HttpError(404, "Маршрут задачи не найден")
 
     def run_route(self, rid, endpoint, query, body, write):
+        if endpoint == "events" and not write:
+            after = num(query, "after")
+            if query.get("scope") == "map":
+                return self.engine.map_events(rid, after)
+            return self.engine.events(rid, after=after)
         state = self.engine.state(rid)
         match endpoint, write:
             case "", False:
@@ -424,8 +429,6 @@ class Application:
                         ).fetchone()
                     state["prompts"] = json.loads(row[0]) if row and row[0] else None
                 return state
-            case "events", False:
-                return self.engine.events(rid, after=num(query, "after"))
             case "phone", True:
                 from .phone import PhoneAccess
                 with self.phone_lock:

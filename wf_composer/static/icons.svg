@@ -78,4 +78,181 @@
   <symbol id="smartphone" viewBox="0 0 24 24">
     <rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M11 18h2"/>
   </symbol>
+  <symbol id="panel-left" viewBox="0 0 24 24">
+    <rect width="18" height="18" x="3" y="3" rx="2"/>
+    <path d="M9 3v18"/>
+  </symbol>
+  <symbol id="square-pen" viewBox="0 0 24 24">
+    <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+    <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>
+  </symbol>
+  <symbol id="folder-plus" viewBox="0 0 24 24">
+    <path d="M12 10v6"/>
+    <path d="M9 13h6"/>
+    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+  </symbol>
+  <symbol id="boxes" viewBox="0 0 24 24">
+    <path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z"/>
+    <path d="m7 16.5-4.74-2.85"/>
+    <path d="m7 16.5 5-3"/>
+    <path d="M7 16.5v5.17"/>
+    <path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z"/>
+    <path d="m17 16.5-5-3"/>
+    <path d="m17 16.5 4.74-2.85"/>
+    <path d="M17 16.5v5.17"/>
+    <path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z"/>
+    <path d="M12 8 7.26 5.15"/>
+    <path d="m12 8 4.74-2.85"/>
+    <path d="M12 13.5V8"/>
+  </symbol>
+  <symbol id="git-branch" viewBox="0 0 24 24">
+    <path d="M15 6a9 9 0 0 0-9 9V3"/>
+    <circle cx="18" cy="6" r="3"/>
+    <circle cx="6" cy="18" r="3"/>
+  </symbol>
+  <symbol id="ellipsis" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="1"/>
+    <circle cx="19" cy="12" r="1"/>
+    <circle cx="5" cy="12" r="1"/>
+  </symbol>
+  <symbol id="panel-right" viewBox="0 0 24 24">
+    <rect width="18" height="18" x="3" y="3" rx="2"/>
+    <path d="M15 3v18"/>
+  </symbol>
+  <symbol id="pause" viewBox="0 0 24 24">
+    <rect x="14" y="3" width="5" height="18" rx="1"/>
+    <rect x="5" y="3" width="5" height="18" rx="1"/>
+  </symbol>
+  <symbol id="bookmark" viewBox="0 0 24 24">
+    <path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"/>
+  </symbol>
+  <symbol id="scan-text" viewBox="0 0 24 24">
+    <path d="M3 7V5a2 2 0 0 1 2-2h2"/>
+    <path d="M17 3h2a2 2 0 0 1 2 2v2"/>
+    <path d="M21 17v2a2 2 0 0 1-2 2h-2"/>
+    <path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
+    <path d="M7 8h8"/>
+    <path d="M7 12h10"/>
+    <path d="M7 16h6"/>
+  </symbol>
+  <symbol id="list-tree" viewBox="0 0 24 24">
+    <path d="M8 5h13"/>
+    <path d="M13 12h8"/>
+    <path d="M13 19h8"/>
+    <path d="M3 10a2 2 0 0 0 2 2h3"/>
+    <path d="M3 5v12a2 2 0 0 0 2 2h3"/>
+  </symbol>
+  <symbol id="flask-conical" viewBox="0 0 24 24">
+    <path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/>
+    <path d="M6.453 15h11.094"/>
+    <path d="M8.5 2h7"/>
+  </symbol>
+  <symbol id="code-xml" viewBox="0 0 24 24">
+    <path d="m18 16 4-4-4-4"/>
+    <path d="m6 8-4 4 4 4"/>
+    <path d="m14.5 4-5 16"/>
+  </symbol>
+  <symbol id="shield-check" viewBox="0 0 24 24">
+    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>
+    <path d="m9 12 2 2 4-4"/>
+  </symbol>
+  <symbol id="scan-eye" viewBox="0 0 24 24">
+    <path d="M3 7V5a2 2 0 0 1 2-2h2"/>
+    <path d="M17 3h2a2 2 0 0 1 2 2v2"/>
+    <path d="M21 17v2a2 2 0 0 1-2 2h-2"/>
+    <path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
+    <circle cx="12" cy="12" r="1"/>
+    <path d="M18.944 12.33a1 1 0 0 0 0-.66 7.5 7.5 0 0 0-13.888 0 1 1 0 0 0 0 .66 7.5 7.5 0 0 0 13.888 0"/>
+  </symbol>
+  <symbol id="circle-check-big" viewBox="0 0 24 24">
+    <path d="M21.801 10A10 10 0 1 1 17 3.335"/>
+    <path d="m9 11 3 3L22 4"/>
+  </symbol>
+  <symbol id="circle-check" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10"/>
+    <path d="m9 12 2 2 4-4"/>
+  </symbol>
+  <symbol id="clock-3" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10"/>
+    <path d="M12 6v6h4"/>
+  </symbol>
+  <symbol id="workflow" viewBox="0 0 24 24">
+    <rect width="8" height="8" x="3" y="3" rx="2"/>
+    <path d="M7 11v4a2 2 0 0 0 2 2h4"/>
+    <rect width="8" height="8" x="13" y="13" rx="2"/>
+  </symbol>
+  <symbol id="scroll-text" viewBox="0 0 24 24">
+    <path d="M15 12h-5"/>
+    <path d="M15 8h-5"/>
+    <path d="M19 17V5a2 2 0 0 0-2-2H4"/>
+    <path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>
+  </symbol>
+  <symbol id="list-filter" viewBox="0 0 24 24">
+    <path d="M2 5h20"/>
+    <path d="M6 12h12"/>
+    <path d="M9 19h6"/>
+  </symbol>
+  <symbol id="chevron-down" viewBox="0 0 24 24">
+    <path d="m6 9 6 6 6-6"/>
+  </symbol>
+  <symbol id="sliders-horizontal" viewBox="0 0 24 24">
+    <path d="M10 5H3"/>
+    <path d="M12 19H3"/>
+    <path d="M14 3v4"/>
+    <path d="M16 17v4"/>
+    <path d="M21 12h-9"/>
+    <path d="M21 19h-5"/>
+    <path d="M21 5h-7"/>
+    <path d="M8 10v4"/>
+    <path d="M8 12H3"/>
+  </symbol>
+  <symbol id="circle-dashed" viewBox="0 0 24 24">
+    <path d="M10.1 2.182a10 10 0 0 1 3.8 0"/>
+    <path d="M13.9 21.818a10 10 0 0 1-3.8 0"/>
+    <path d="M17.609 3.721a10 10 0 0 1 2.69 2.7"/>
+    <path d="M2.182 13.9a10 10 0 0 1 0-3.8"/>
+    <path d="M20.279 17.609a10 10 0 0 1-2.7 2.69"/>
+    <path d="M21.818 10.1a10 10 0 0 1 0 3.8"/>
+    <path d="M3.721 6.391a10 10 0 0 1 2.7-2.69"/>
+    <path d="M6.391 20.279a10 10 0 0 1-2.69-2.7"/>
+  </symbol>
+  <symbol id="circle-dot" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10"/>
+    <circle cx="12" cy="12" r="1"/>
+  </symbol>
+  <symbol id="circle-ellipsis" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10"/>
+    <path d="M17 12h.01"/>
+    <path d="M12 12h.01"/>
+    <path d="M7 12h.01"/>
+  </symbol>
+  <symbol id="maximize-2" viewBox="0 0 24 24">
+    <path d="M15 3h6v6"/>
+    <path d="m21 3-7 7"/>
+    <path d="m3 21 7-7"/>
+    <path d="M9 21H3v-6"/>
+  </symbol>
+  <symbol id="chevron-up" viewBox="0 0 24 24">
+    <path d="m18 15-6-6-6 6"/>
+  </symbol>
+  <symbol id="check" viewBox="0 0 24 24">
+    <path d="M20 6 9 17l-5-5"/>
+  </symbol>
+  <symbol id="circle" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="10"/>
+  </symbol>
+  <symbol id="network" viewBox="0 0 24 24">
+    <rect x="16" y="16" width="6" height="6" rx="1"/>
+    <rect x="2" y="16" width="6" height="6" rx="1"/>
+    <rect x="9" y="2" width="6" height="6" rx="1"/>
+    <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/>
+    <path d="M12 12V8"/>
+  </symbol>
+  <symbol id="activity" viewBox="0 0 24 24">
+    <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>
+  </symbol>
+  <symbol id="chevrons-up-down" viewBox="0 0 24 24">
+    <path d="m7 15 5 5 5-5"/>
+    <path d="m7 9 5-5 5 5"/>
+  </symbol>
 </svg>

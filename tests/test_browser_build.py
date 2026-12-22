@@ -80,7 +80,7 @@ def test_build_browser_feed_past_one_page_and_restart(tmp_path, monkeypatch):
                 assert row["status"] == "ok", row
 
             page = chrome.new_page()
-            fragment = "/#" + urlencode({"p": pid, "v": "monitor", "t": tid})
+            fragment = "/#" + urlencode({"p": pid, "v": "monitor", "t": tid, "section": "log", "panel": "browser"})
             page.goto(client.server.origin + fragment)
             feed = page.locator(".mon-feed")
             expect(feed.locator("li")).to_have_count(105, timeout=16000)

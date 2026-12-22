@@ -127,6 +127,7 @@ class BoardFileBrowserTests(unittest.TestCase):
                 page.goto(server.origin + "/#" + urlencode({"p": project["id"], "v": "board", "t": task}))
                 expect(page.locator(".project-task-select[aria-pressed=true]")).to_contain_text(task)
                 page.get_by_role("button", name="Открыть пульт").click()
+                page.get_by_role("button", name="Журнал", exact=True).click()
                 page.get_by_role("tab", name="Diff", exact=True).click()
                 if task == first:
                     expect(output).to_contain_text("deleted file mode")

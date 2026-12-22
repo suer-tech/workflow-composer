@@ -1,5 +1,6 @@
 """Exercise the map with real Verify failures, transitions, and an approval pause."""
 import json
+import re
 import sys
 from threading import Event
 from urllib.parse import quote, urlencode
@@ -75,19 +76,21 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                 page.goto(client.server.origin + "/#" + urlencode({"p": pid, "v": "graph", "t": task["id"]}))
                 page.get_by_role("button", name="Запустить задачу").click()
                 page.get_by_role("dialog").get_by_role("button", name="Запустить", exact=True).click()
-                trace = page.locator(".graph-map")
-                expect(trace).to_contain_text(f"Последний возврат · {return_phase} → Build · S2", timeout=35000)
+                trace = page.locator(".graph-actual-return")
+                expect(page.locator(".command-telemetry")).to_be_hidden()
+                expect(page.locator(".graph-map .marker-legend, .graph-map .review-guidance, .command-sections")).to_have_count(0)
+                expect(trace).to_have_attribute("title", f"{return_phase} → Build · S2", timeout=35000)
                 expect(page.locator(".graph-node[data-phase=build]")).to_have_attribute("data-state", "running")
                 if return_phase == "Review":
                     left = config["phases"]["build"]["settings"]["max_corrections"] - 2
-                    note = page.locator(".graph-map .review-guidance")
-                    expect(note).to_contain_text("S2 · Дефект → Build → Verify → Review")
-                    expect(note).to_contain_text(f"Осталось исправлений · {left}")
+                    note = page.locator(".graph-map [data-phase=review] .phase-title")
+                    expect(note).to_have_attribute("title", re.compile("S2 · Дефект → Build → Verify → Review"))
+                    expect(note).to_have_attribute("title", re.compile(f"Осталось исправлений · {left}"))
                 runner.release_build.set()
                 waiting = page.locator('.graph-node[data-phase="approve"]')
                 expect(waiting).to_have_attribute("data-state", "waiting", timeout=45000)
-                expect(page.locator(".graph-map")).to_contain_text(f"Последний возврат · {return_phase} → Build · S2")
-                expect(page.locator(f".graph-node[data-phase={return_phase.lower()}]")).to_contain_text("↩ Возврат в Build")
+                expect(trace).to_have_attribute("title", f"{return_phase} → Build · S2")
+                expect(page.locator(f".graph-node[data-phase={return_phase.lower()}] .graph-actual-return")).to_be_visible()
                 expect(waiting).to_contain_text("Ожидает решения")
                 assert_map_geometry(page)
                 expect(page.locator(".command-telemetry .metric span")).to_have_text([
@@ -101,7 +104,7 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                 recommendation = f"judge · acceptance-judge · {verdict} · Общий результат проверен"
                 expect(page.get_by_text(recommendation, exact=True)).to_have_count(1)
                 assert runner.advisory_models == ["acceptance-judge"]
-                expect(page.locator(".graph-map")).to_contain_text(f"Последний возврат · {return_phase} → Build · S2")
+                expect(trace).to_have_attribute("title", f"{return_phase} → Build · S2")
                 page.get_by_role("button", name="Свернуть шаги").click()
                 page.get_by_role("button", name="Развернуть шаги").click()
                 assert_map_geometry(page)
@@ -110,21 +113,25 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                 expect(historical_plan.get_by_label("Движок SDD")).to_have_value(prior_engine)
                 expect(historical_plan.get_by_label("Декомпозиция")).to_have_value("existing")
                 expect(historical_plan.get_by_label("Движок SDD")).to_be_disabled()
-                expect(page.get_by_role("button", name="Commit · автокоммит")).to_be_disabled()
                 historical = page.get_by_label("Промпт исполнителя")
                 expect(historical).to_be_disabled()
                 expect(historical).to_have_value(first_instruction["text"])
-                expect(page.locator(".graph-actual-return")).to_have_text("↩ Возврат в Build")
+                page.locator(".phase-close").click()
+                page.get_by_role("button", name="Сведения о запуске").click()
+                expect(page.get_by_role("button", name="Commit · автокоммит")).to_be_disabled()
+                page.keyboard.press("Escape")
+                expect(trace).to_have_attribute("title", f"{return_phase} → Build · S2")
                 if return_phase == "Verify":
                     page.get_by_label("Действие", exact=True).select_option("rework")
                     page.get_by_label("Фаза доработки").select_option("build")
                     page.get_by_label("S1", exact=True).uncheck()
                     page.get_by_role("button", name="Подтвердить решение").click()
-                    expect(trace).to_contain_text("Последний возврат · Approve → Build · S2", timeout=20000)
+                    expect(trace).to_have_attribute("title", "Approve → Build · S2", timeout=20000)
                     expect(waiting).to_have_attribute("data-state", "waiting", timeout=15000)
                 page.get_by_label("Действие", exact=True).select_option("accept")
                 page.get_by_role("button", name="Подтвердить решение").click()
                 expect(waiting).to_have_attribute("data-state", "past", timeout=15000)
+                expect(waiting.locator(".phase-check")).to_have_accessible_name("Фаза пройдена")
                 assert runner.builds == ["first", "second", "second", "second"]
                 assert runner.advisory_models == ["acceptance-judge"] * (2 if return_phase == "Verify" else 1)
                 page.get_by_role("button", name="Аналитика", exact=True).click()

@@ -136,15 +136,42 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
   const phase=select("Фаза журнала"), stage=select("Этап журнала"), session=select("Сессия агента");
   const reset=button("Сбросить",()=>{phase.value=stage.value=session.value="";filter();});
   const totals=node("small"), empty=node("p",null,"mon-muted");
+  // Keep the entire run searchable, but only attach one page of event rows.
+  const pageSize=150;
+  let visible=[],page=null;
+  const pages=node("div",null,"journal-pages"), range=node("span");
+  const previous=button("←",()=>turn(-1)), next=button("→",()=>turn(1));
+  previous.setAttribute("aria-label","Предыдущие события");
+  next.setAttribute("aria-label","Следующие события");
+  pages.append(previous,range,next);
+  function turn(delta) {
+    page=Math.floor(Number(range.dataset.start)/pageSize)+delta;
+    renderPage();
+    logs.scrollTop=0;
+  }
+  function renderPage() {
+    const last=Math.max(0,Math.ceil(visible.length/pageSize)-1);
+    const index=Math.max(0,Math.min(last,page ?? last));
+    const start=index*pageSize;
+    pages.hidden=last===0 || list.hidden;
+    range.dataset.start=start;
+    range.textContent=(start+1)+"–"+Math.min(start+pageSize,visible.length);
+    previous.disabled=!index;
+    next.disabled=index===last;
+    const rows=list.hidden ? [] : visible.slice(start,start+pageSize).map(entry=>
+      entry.node ??= logRow(entry.event,entry.call));
+    if(list.childElementCount!==rows.length || rows.some((row,i)=>list.children[i]!==row))
+      list.replaceChildren(...rows);
+  }
   const activeReply=()=>!discussion.box.hidden && discussion.box.querySelector("details[data-status=running]");
   const down=button("К последним ↓",()=>{
     const active=activeReply();
     if(active) {
       logs.scrollTop+=active.getBoundingClientRect().top-filters.getBoundingClientRect().bottom-8;
       active.querySelector("summary").focus({preventScroll:true});
-    } else logs.scrollTop=logs.scrollHeight;
+    } else { page=null;renderPage();logs.scrollTop=logs.scrollHeight; }
   });
-  const foot=node("div",null,"journal-stats"); foot.append(totals,down);
+  const foot=node("div",null,"journal-stats"); foot.append(totals,pages,down);
   const tabs=node("div",null,"log-views");
   const eventsMode=button("События",()=>setDiscussion(false));
   const talkMode=button("Обсуждение",()=>setDiscussion(true));
@@ -153,7 +180,10 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
   tabs.append(eventsMode,talkMode);
   const discussion=discussionView(ctx,path,label,call=>{
     setDiscussion(false);
-    const row=entries.find(item=>item.event===call.event)?.node;
+    const index=visible.findIndex(item=>item.event===call.event);
+    if(index<0) return;
+    page=Math.floor(index/pageSize);renderPage();
+    const row=visible[index].node;
     if(!row) return;
     row.querySelector("details").open=true;
     row.querySelector("summary").focus({preventScroll:true});
@@ -248,7 +278,7 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
        !(call.runtime==="pi" && /^Pi · [a-z_]+$/.test(event.payload.text))) {
       call.excerpt=event.payload.text;
     }
-    return logRow(event,call);
+    return null;
   }
   function options(input,title,values) {
     const old=input.value;
@@ -273,7 +303,8 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
     renderUsage(budget,{usage:call.latest,limit:call.latest?.context_window,
       session:summary,title:name+" · последний запрос"});
   }
-  function filter() {
+  function filter(keepPage=false) {
+    if(keepPage!==true) page=null;
     const inStory=entries.filter(item=>!story || item.event.story_id===story);
     const phases=new Map(),stages=new Map(),available=new Map();
     for(const {event} of inStory) if(event.phase) phases.set(event.phase,phaseNames[event.phase] || event.phase);
@@ -285,18 +316,14 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
       available.set(call.session,"Сессия "+sessions.get(call.session)+" · "+(roleNames[call.agent] || call.agent)+" · "+runtime(call));
     }
     options(session,"Все сессии",available);
-    let shown=0,count=0,latest;
-    const visible=[];
-    for(const {node,event,call} of entries) {
-      node.hidden=!!((story && story!==event.story_id) || (phase.value && event.phase!==phase.value) ||
-        (stage.value && call?.stage!==stage.value) || (session.value && call?.session!==session.value));
-      if(!node.hidden) {visible.push(node); shown++; if(event.kind==="call_started") {count++;latest=call;}}
-    }
-    if(list.childElementCount!==visible.length || visible.some((node,i)=>list.children[i]!==node)) {
-      list.replaceChildren(...visible);
-    }
+    let count=0,latest;
+    visible=inStory.filter(({event,call})=>!(phase.value && event.phase!==phase.value ||
+      stage.value && call?.stage!==stage.value || session.value && call?.session!==session.value));
+    const shown=visible.length;
+    for(const entry of visible) if(entry.event.kind==="call_started") {count++;latest=entry.call;}
+    renderPage();
     if(discussion.box.hidden) showLatest(latest);
-    else {budget.hidden=true;discussion.render(entries);}
+    else {budget.hidden=true;discussion.render(visible);}
     totals.textContent="События · "+shown+"    Вызовы · "+count+"    Сессии · "+(session.value?1:available.size);
     empty.hidden=shown>0 || !discussion.box.hidden; empty.textContent=entries.length?"Нет событий для этого выбора.":"Журнал пуст.";
     reset.disabled=!(phase.value || stage.value || session.value);
@@ -308,6 +335,7 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
   stage.onchange=()=>{session.value="";filter();};
   session.onchange=filter;
   function append(incoming,storyId) {
+    const keepPage=story===storyId;
     story=storyId;
     for(const event of incoming || []) {
       if(event.kind==="context_usage") {
@@ -321,17 +349,9 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
       }
       const item=collect(event);
       entries.push({event,node:item,call:calls.get(event.payload?.call_id)});
-      list.append(item);
     }
-    filter();
-  }
-  function focusPhase(id,eventId) {
-    phase.value=id;
-    stage.value=session.value="";
-    setDiscussion(false);
-    const row=entries.find(item=>item.event.id===eventId)?.node;
-    logs.scrollTop=row ? logs.scrollTop+row.getBoundingClientRect().top-filters.getBoundingClientRect().bottom : 0;
+    filter(keepPage);
   }
   if(new URLSearchParams(location.hash.slice(1)).get("log")==="discussion") setDiscussion(true);
-  return {append,focusPhase};
+  return {append};
 }

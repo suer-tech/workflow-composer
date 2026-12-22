@@ -1,3 +1,4 @@
+import {setupDesktop,projectTree,taskSearch,closeDrawer,desktopTabs} from "./desktop.js";
 import {phaseNames,roleNames} from "./transition-plan.js";
 import {factoryPrompt} from "./default-prompts.js";
 import {icon, setupCommands, setupTheme, setupShortcuts, trackDraft, trackFields, hasDraft, confirmDiscard} from "./shell.js";
@@ -155,34 +156,40 @@ function taskDialog(p){
     if(!name) throw new Error("Введите название задачи.");
     const prompt=[name,description.input.value.trim()].filter(Boolean).join("\n\n");
     const task=await api("/projects/"+esc(p.id)+"/tasks",{prompt});
-    return ()=>go(p.id,"graph",task.id);
+    return ()=>go(p.id,"graph",task.id,"",{setup:"1"},task);
   });
 }
 function hashFor(p,view,t="",r="") {
   return new URLSearchParams(Object.entries({p,v:view,t,r}).filter(([,v])=>v)).toString();
 }
-async function go(p,view,t="",r="") {
+async function go(p,view,t="",r="",options={},createdTask=null) {
   if (hasDraft() && !await confirmDiscard(document.body)) return;
   if(graph) await graph.flush();
   const before=new URLSearchParams(location.hash.slice(1));
   if(before.get("v")==="tasks" && before.get("p")) overviewHashes.set(before.get("p"),before.toString());
-  const hash=view==="tasks" && !t && overviewHashes.has(p) ? overviewHashes.get(p) : hashFor(p,view,t,r);
+  closeDrawer();
+  const target=new URLSearchParams(hashFor(p,view,t,r));
+  if(view==="tasks" && t) {
+    const previous=new URLSearchParams(overviewHashes.get(p));
+    target.set("group",previous.get("group") || before.get("group") || "status");
+  }
+  for(const [key,value] of Object.entries(options)) target.set(key,value);
+  const hash=view==="tasks" && !t && overviewHashes.has(p) ? overviewHashes.get(p) : target.toString();
   if(location.hash.slice(1)!==hash) {
     const state=taskViews.has(view) && overviewHashes.has(p) ? {overview:overviewHashes.get(p)} : null;
     history.pushState(state,"","#"+hash);
   }
-  await render();
+  window.scrollTo(0,0);
+  await render(createdTask);
 }
 function sidebar(p, view, tid) {
-  const picker=$("project-picker");
-  picker.replaceChildren(...projects.map(proj=>new Option(proj.name,proj.id)));
-  if(p) picker.value=p.id;
-  picker.parentElement.hidden=!p;
-  picker.onchange=()=>{
-    const next = picker.value;
-    picker.value = p.id;
-    go(next,"tasks").catch(e=>notice(e.message));
-  };
+  const slot=projectTree(projects,p,view==="tasks" || (!tid && taskViews.has(view)),tid,{
+    el,btn,api,go,create:taskDialog,
+  });
+  const settingsShortcut=$("compact-settings");
+  settingsShortcut.hidden=!p;
+  settingsShortcut.replaceChildren(icon("settings-2"));
+  settingsShortcut.onclick=()=>document.querySelector('#nav [aria-label="Настройки проекта"]')?.click();
   const rail=$("nav");
   rail.replaceChildren();
   const commands=[{label:"Открыть или создать проект",action:projectDialog}];
@@ -190,7 +197,9 @@ function sidebar(p, view, tid) {
     const button=btn("",action,"rail-button"+(active?" active":""));
     button.title=label; button.setAttribute("aria-label",label);
     if(active) button.setAttribute("aria-current","page");
-    button.append(icon(glyph)); rail.append(button);
+    button.append(icon(glyph));
+    if(label===nav.settings || label===nav.analytics) button.append(label===nav.settings?"Настройки":label);
+    rail.append(button);
     commands.push({label,action});
   }
   if(p){
@@ -206,9 +215,10 @@ function sidebar(p, view, tid) {
   }
   commands.push({label:"Горячие клавиши",action:()=>$("open-help").click()});
   commands.push({label:"Сменить тему",action:()=>$("theme").click()});
-  updateCommands(()=>[...commands,...taskCommands()]);
-  $("route-status").textContent=p ? (taskViews.has(view)?"Пульт задачи":nav[view] || nav.tasks)+" / "+p.name : "Рабочее пространство";
+  updateCommands(()=>[...commands,...taskCommands(),...taskSearch(projects,go)]);
+  return slot;
 }
+setupDesktop();
 const updateCommands=setupCommands(notice);
 setupTheme();
 setupShortcuts();
@@ -232,7 +242,7 @@ async function projectTool(project,view,taskId){
     }
   } catch(error){body.append(el("p",error.message));}
 }
-async function render() {
+async function render(createdTask=null) {
   const id=++generation;
   if(graph) {try{await graph.flush();}catch(e){if(current) history.replaceState(null,"","#"+current); notice(e.message); return;}}
   if(id!==generation) return;
@@ -245,8 +255,9 @@ async function render() {
   const rid=params.get("r");
   if(p && taskViews.has(view) && history.state?.overview) overviewHashes.set(p.id,history.state.overview);
   current=hashFor(p?.id,view,tid,rid);
-  sidebar(p,view,tid); const root=el("div");
+  const slot=sidebar(p,view,tid), root=el("div");
   $("content").replaceChildren(root);
+  let pending;
   try{
     if(!p) {
       const welcome=el("section",undefined,"welcome"),intro=el("div");
@@ -263,7 +274,7 @@ async function render() {
     }
     if(view==="settings"){ await settingsView(root,p); return; }
     if(view==="tasks" || (!tid && taskViews.has(view))) {
-      const release=await taskList(root,p);
+      const release=await taskList(root,p,slot);
       if(id===generation) cleanup=release; else release();
       return;
     }
@@ -275,37 +286,77 @@ async function render() {
       const release=mountMonitor(body,{api,projectId:p.id,view});
       if(id===generation) cleanup=release; else if(typeof release==="function") release(); return;
     }
-    const task=await api("/tasks/"+esc(tid));
+    const fresh=createdTask?.id===tid;
+    const task=fresh ? createdTask : await api("/tasks/"+esc(tid));
     if(id!==generation) return;
     if(task.project_id!==p.id) throw new Error("Задача относится к другому проекту.");
     recentTasks.set(p.id,task.id);
-    const crumb=el("nav",undefined,"breadcrumb"), back=btn("← Все задачи",()=>go(p.id,"tasks",overviewHashes.has(p.id)?"":tid));
-    crumb.setAttribute("aria-label","Путь к задаче");
-    crumb.append(back,el("span","/"),el("span",p.path)); root.append(crumb,el("div",task.id,"task-id"));
+    const taskKey=el("div",task.id,"task-id sr-only");
+    root.append(taskKey);
     const firstLine=task.prompt.split("\n")[0];
     head(root, firstLine.length>100?firstLine.slice(0,100)+"…":firstLine);
     if(task.prompt!==firstLine || firstLine.length>100){
       const details=el("details");details.append(el("summary","Постановка задачи"),el("p",task.prompt));root.append(details);
     }
+    const previousTask=new URLSearchParams(overviewHashes.get(p.id)).get("t");
+    const legacyLog=params.get("focus")==="log" || (!params.has("focus") && ["log","browser","diff"].includes(params.get("panel")));
+    const initial=params.get("section") || (view==="hierarchy" || legacyLog ? "log" : "graph");
+    let onView;
+    function selectSection(section) {
+      if(id!==generation || !root.isConnected) return;
+      const previous=root.dataset.section;
+      root.dataset.section=section;
+      for(const tab of tabs.querySelectorAll("[data-view]")) {
+        if(tab.dataset.view===section) tab.setAttribute("aria-current","page");
+        else tab.removeAttribute("aria-current");
+      }
+      const query=new URLSearchParams(location.hash.slice(1));
+      query.set("section",section);
+      if(previous && previous!==section) {
+        query.delete("focus");
+        window.scrollTo(0,0);
+      }
+      history.replaceState(history.state,"","#"+query);
+      onView?.();
+    }
+    const tabs=desktopTabs({el,btn,
+      board:()=>go(p.id,"tasks",previousTask===tid?"":tid),
+      graph:()=>selectSection("graph"),
+      journal:()=>selectSection("log"),
+      reports:()=>selectSection("reports"),
+    },initial);
+    root.append(tabs);
+    selectSection(["log","reports"].includes(initial) ? initial : "graph");
+    pending=el("p","Загружаем задачу…","muted");
+    pending.setAttribute("role","status");
+    root.append(pending);
     const {mountCommandCenter}=await import("./command-center.js");
     if(id!==generation) return;
     const release=await mountCommandCenter(root,{
-      project:p,task,view,runId:rid,api,el,btn,field,notice,demo,
+      project:p,task,view,runId:rid,api,el,btn,field,notice,demo,tabs,fresh,
+      showSection:selectSection,section:()=>root.dataset.section,onView:fn=>{onView=fn;},
       live:()=>id===generation && root.isConnected,
-      selectRun:run=>go(p.id,"graph",tid,run),
+      selectRun:(run,section="graph")=>go(p.id,"graph",tid,run,{section}),
       launch:()=>launchDialog(p,task),
       taskUsage:()=>projectTool(p,"analytics",task.id),
       setGraph:editor=>{if(id===generation) graph=editor;},
       setCommands:commands=>{if(id===generation) taskCommands=commands;},
     });
-    if(id===generation) cleanup=release; else release?.();
-  }catch(e){if(id===generation){notice(e.message); root.append(btn("Повторить загрузку",render));}}
+    pending.remove();
+    if(id===generation) {
+      cleanup=release;
+      if(root.dataset.section==="graph" && params.get("focus")==="phase" && graph && !root.querySelector(".mon-graph")) graph.selectPhase(params.get("phase"));
+    } else release?.();
+  }catch(e){if(id===generation){pending?.remove(); notice(e.message); root.append(btn("Повторить загрузку",render));}}
 }
-async function taskList(root,p){
+async function taskList(root,p,slot){
   const {mountProjectWorkspace}=await import("./project-workspace.js");
   if(!location.hash && root.isConnected) history.replaceState(null,"","#"+hashFor(p.id,"tasks"));
-  return mountProjectWorkspace(root,p,{el,btn,api,dialog,field,openTask:(task,view)=>go(p.id,view,task.id),
-    onSelect:task=>recentTasks.set(p.id,task.id),
+  return mountProjectWorkspace(root,p,{el,btn,api,dialog,field,slot,demo,
+    openTask:(task,view,options)=>go(p.id,view,task.id,"",options),
+    onSelect:task=>{
+      if(task) recentTasks.set(p.id,task.id);
+    },
     createTask:()=>taskDialog(p)});
 }
 async function launchDialog(p,t){
@@ -543,7 +594,7 @@ async function migratePreviewLink() {
 async function init(){
   try{
     const label = $("session-label");
-    label.lastElementChild.textContent = demo ? "ДЕМО · В ПАМЯТИ" : "LOCAL SESSION";
+    label.lastElementChild.textContent = demo ? "ДЕМО · В ПАМЯТИ" : "Локально";
     label.classList.toggle("demo-session", demo);
     label.title = demo ? "Демоданные хранятся до перезагрузки страницы" : "Локальный Python-сервер";
     const switcher = $("switch-session");

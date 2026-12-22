@@ -30,8 +30,10 @@ def project_workspace(store, project_id):
     with closing(store.connect()) as db:
         # Cards, counters and transitions must describe the same revision.
         db.execute("BEGIN")
+        if not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+            raise KeyError(project_id)
         rows = db.execute(LATEST + """
-            SELECT t.id,t.prompt,t.number,r.run_id,r.phase,r.status,r.story_id,r.revision,
+            SELECT t.id,t.prompt,t.number,r.run_id,r.phase,r.status,r.story_id,r.revision,r.updated_at,
                    l.project_review,l.progress_id,p.status AS progress_status,
                    CASE WHEN l.progress_id!=l.run_id THEN json_extract(p.state_json,'$.stories') END AS previous,
                    COALESCE(d.draft_json,h.hierarchy_json,'[]') AS tree,
@@ -47,7 +49,7 @@ def project_workspace(store, project_id):
                        WHEN 'decision' THEN json_extract(e.payload,'$.action')
                        WHEN 'waiting' THEN CASE json_extract(e.payload,'$.kind') WHEN 'offer_review'
                            THEN json_extract(e.payload,'$.details.stories') END END AS detail
-            FROM latest l JOIN events e ON e.run_id=l.progress_id
+            FROM latest l JOIN events e ON e.run_id IN (l.progress_id,l.run_id)
             WHERE e.kind IN ('started','transition','phase_started','phase_completed',
                              'review_deferred','waiting','decision')
             ORDER BY e.run_id,e.id""", (project_id,))
@@ -55,7 +57,21 @@ def project_workspace(store, project_id):
         last_phase = {}
         build_runs = set()
         deferred = {}
+        # The compact phase map describes the latest run. A project-only review
+        # can use the preceding run for board positions, but never for its map.
+        completed = defaultdict(lambda: defaultdict(set))
+        pending_review = None
         for run, story, phase, kind, detail in events:
+            if pending_review:
+                # A transition straight back to Review starts another clean round.
+                if kind != "transition" or pending_review != (run, story, phase):
+                    completed[pending_review[0]]["review"].add(pending_review[1])
+                pending_review = None
+            if kind == "phase_completed":
+                if phase == "review":
+                    pending_review = (run, story, phase)
+                else:
+                    completed[run][phase].add(story)
             if kind == "started":
                 enabled = json.loads(detail or "[]")
                 if "build" in enabled:
@@ -73,6 +89,8 @@ def project_workspace(store, project_id):
                 deferred[run] = json.loads(detail)
             if kind == "decision" and not story and phase == "review" and detail == "skip":
                 history[run].update(dict.fromkeys(deferred.pop(run, []), "done"))
+        if pending_review:
+            completed[pending_review[0]]["review"].add(pending_review[1])
     tasks = []
     for row in rows:
         item = dict(row)
@@ -80,6 +98,10 @@ def project_workspace(store, project_id):
         stories = [story["id"] for epic in epics for story in epic["stories"]]
         assigned = set(stories)
         run_stories = {story["id"] for story in json.loads(item.pop("stories") or "[]")}
+        item["phase_passes"] = {
+            phase: {"count": len(ids & run_stories), "whole": None in ids}
+            for phase, ids in completed[item["run_id"]].items()
+        }
         stories.extend(run_stories - assigned)
         run = item.pop("progress_id")
         status = item.pop("progress_status")

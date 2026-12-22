@@ -146,6 +146,14 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request("GET", path + "/artifact?path=../../../notes.md")[0], 404)
         events = self.request("GET", path + "/events")[1]
         self.assertEqual(self.request("GET", path + "/events?after=" + str(events[-1]["id"]))[1], [])
+        markers = self.request("GET", path + "/events?scope=map")[1]
+        self.assertIn("phase_completed", {item["kind"] for item in markers})
+        self.assertNotIn("agent_message", {item["kind"] for item in markers})
+        self.assertTrue(all(set(item) <= {"id", "kind", "phase", "story_id", "payload", "call"}
+                            for item in markers))
+        self.assertNotIn("request", json.dumps(markers))
+        self.assertEqual(self.request("GET", path + "/events?scope=map&after=" +
+                                      str(markers[0]["id"]))[1], markers[1:])
         usage = self.request("GET", "/api/analytics?run_id=" + run["run_id"])[1]
         self.assertEqual(usage["total"]["input_tokens"], 12)
         self.assertEqual(next(c for c in self.request("GET", "/api/board")[1]["columns"] if c["name"] == "Done")["tasks"][0]["id"], task["id"])

@@ -30,7 +30,9 @@ def demo_page(tmp_path):
 def test_input_preview_follows_story_and_shows_current_phase(demo_page):
     page = demo_page
     page.get_by_role("button", name="Открыть пульт").click()
-    page.locator('[data-edit-phase="build"]').click()
+    build = page.locator('[data-phase="build"] .phase-title')
+    build.click()
+    page.locator(".phase-context-toggle").click()
     panel = page.get_by_role("complementary", name="Контекст перехода")
     expect(panel.locator(".context-phase")).to_have_text("Build")
     expect(panel.locator(".context-role > span")).to_have_text(["SYSTEM","USER","TOOLS"])
@@ -54,7 +56,13 @@ def test_input_preview_follows_story_and_shows_current_phase(demo_page):
     expect(panel.locator("pre")).to_contain_text("You are a coding assistant running inside pi")
     expect(panel.locator("pre")).to_contain_text("[USER]")
     expect(panel.locator("pre")).to_contain_text("read_artifact")
+    page.locator(".phase-close").click()
+    page.get_by_role("button", name="Журнал", exact=True).click()
     page.locator(".story-list summary").filter(has_text="STR-02").click()
+    page.locator(".desktop-tab[data-view=graph]").click()
+    build.click()
+    page.locator(".phase-context-toggle").click()
+    panel.get_by_role("button", name="Текст запроса").click()
     expect(panel.get_by_label("Story для запроса")).to_have_value("STR-02")
     expect(panel.locator("pre")).to_contain_text("API авторизации и сессии")
     expect(panel.locator("pre")).not_to_contain_text("STR-01")
@@ -71,6 +79,61 @@ def test_shared_board_shows_epics_and_stories_together(demo_page):
     expect(page.locator(".workspace-story-card:not(.workspace-epic-card)")).to_have_count(6)
     expect(page.locator(".workspace-tree-summary")).to_have_text("2 Epic · 6 Story")
     expect(page.locator(".workspace-card-meta").first).not_to_contain_text("EPIC ·")
+
+
+def test_desktop_tree_filters_and_phase_shortcut(demo_page):
+    page = demo_page
+    page.goto(page.url.split("#")[0])
+    tree = page.locator("#project-tree")
+    expect(tree.locator(".folder-toggle")).to_have_count(2)
+    tree.get_by_role("button", name="Мониторинг сервисов").click()
+    expect(page.locator(".workspace-kanban")).to_contain_text("Панель состояния сервисов")
+    tree.locator('[data-id="TSK-024"]').click()
+    page.get_by_label("Группировка карточек").select_option("status")
+    expect(page.locator(".workspace-kanban-column")).to_have_count(4)
+    expect(page.locator('[data-stage="review"]')).to_contain_text("API авторизации")
+    page.get_by_label("Фильтр карточек").select_option("epic:EPIC-01")
+    expect(page.locator(".workspace-story-card")).to_have_count(5)
+    page.reload()
+    expect(page.locator(".workspace-story-card")).to_have_count(5)
+    page.get_by_label("Группировка карточек").select_option("phase")
+    expect(page.locator(".workspace-kanban-column")).to_have_count(6)
+    page.get_by_role("button", name="Свернуть панель").click()
+    expect(tree).to_be_hidden()
+    page.locator("#expand-sidebar").click()
+    expect(tree).to_be_visible()
+    page.get_by_role("button", name="Свернуть карту", exact=True).click()
+    expect(page.locator(".phase-flow")).to_be_hidden()
+    page.get_by_role("button", name="Показать карту", exact=True).click()
+    page.locator('.station[data-phase-id="build"]').click()
+    expect(page.locator('[data-lane="build"][data-editing]')).to_be_visible()
+    expect(page.get_by_role("complementary", name="Контекст перехода")).to_be_hidden()
+    page.locator(".phase-close").click()
+    page.get_by_role("button", name="Все задачи").click()
+    expect(page.get_by_label("Фильтр карточек")).to_have_value("epic:EPIC-01")
+    expect(page.get_by_label("Группировка карточек")).to_have_value("phase")
+
+
+def test_board_quick_create_and_journal(demo_page):
+    page = demo_page
+    for kind in ("Epic", "Story"):
+        page.locator(".board-add summary").click()
+        page.get_by_role("button", name="+ " + kind, exact=True).click()
+        expect(page.get_by_role("dialog").get_by_label("Название", exact=True)).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("dialog")).to_have_count(0)
+    page.get_by_role("button", name="Журнал", exact=True).click()
+    expect(page.locator('[data-command-zone="inspector"]')).to_be_in_viewport()
+    expect(page.get_by_role("tab", name="Live Log")).to_have_attribute("aria-selected", "true")
+    expect(page.locator(".draft-map")).to_be_hidden()
+    page.get_by_role("button", name="Отчёты", exact=True).click()
+    expect(page.locator(".mon-command-workspace")).to_be_hidden()
+    expect(page.locator(".run-reports")).to_be_visible()
+    page.reload()
+    expect(page.locator(".run-reports")).to_be_visible()
+    page.locator(".desktop-tab[data-view=graph]").click()
+    expect(page.locator(".draft-map")).to_be_visible()
+    expect(page.locator(".run-reports")).to_be_hidden()
 
 
 def test_story_can_be_added_and_deleted_without_editing_epic(demo_page):
