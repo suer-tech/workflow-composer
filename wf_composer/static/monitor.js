@@ -1,7 +1,9 @@
+import {routeNames,routeActions,diagnoses,comparisonText,followUpLabel,recoveryInfo,isRecoveryEvent,qualityRouteInfo,qualityStages,compactionInfo,setupInfo} from "./journal-text.js";
 import {proposalView} from "./proposal.js";
 import {sessionJournal} from "./session-journal.js";
 import {runReports} from "./run-reports.js";
 import {mountGraph, reviewGuidance} from './graph.js';
+import {qualityRouteLabel} from "./transition-plan.js";
 import {confirmAction, confirmDiscard, hasDraft, trackDraft, trackFields, icon} from './shell.js';
 const PHASE = {enrich:"Enrich", architect:"Architect", plan:"Plan", test_first:"Test-First", build:"Build", verify:"Verify", review:"Review", approve:"Approve"};
 const STATES = {running:"В работе", waiting:"Ожидает решения", done:"Завершён", failed:"Ошибка", stopped:"Остановлен"};
@@ -61,15 +63,33 @@ function problem(box, err, retry) {
   box.replaceChildren(node("span", err.message || String(err)));
   if (retry) box.append(" ", button("Повторить", retry));
 }
-const eventsRU = {started:"Запуск", transition:"Переход",phase_started:"Начало фазы",
-  scope_resolved:"Решения по требованиям",
-  timeout_resumed:"Продолжение после тайм-аута",tests_restored:"Тесты восстановлены",test_file_restored:"Дополнен файл тестов",
+const eventsRU = {started:"Запуск", transition:"Переход",phase_started:"Начало фазы",phase_output:"Результат фазы",hierarchy_proposed:"Предложены Epic и Story",
+  scope_resolved:"Решения по требованиям",finding_changed:"Статус замечания",
+  route_evidence:"Сопоставление обработок",route_proposed:"Предложен маршрут",route_checked:"Проверка маршрута",
+  route_research:"Доисследование",route_selected:"Решение Enrich",follow_up:"Сопутствующий дефект",
+  ocr_read:"Чтение обработки OCR",ocr_diagnosis:"Диагностика",ocr_review:"Проверка диагноза",ocr_revision:"Доработка диагноза",
+  context_resumed:"Продолжение с сохранёнными файлами",timeout_resumed:"Продолжение после тайм-аута",tests_restored:"Тесты восстановлены",test_file_restored:"Дополнен файл тестов",
   model_activity:"Pi · приём ответа",phase_rejected:"Возврат на доработку",phase_completed:"Конец фазы",checkpoint:"Контрольная точка",artifact:"Артефакт",done:"Запуск завершён",
-  waiting:"Ожидает решения", decision:"Решение",stopped:"Запуск остановлен",failed:"Ошибка запуска",
+  story_access:"Чтение журнала",story_note:"Важная заметка",waiting:"Ожидает решения", decision:"Решение",stopped:"Запуск остановлен",failed:"Ошибка запуска",
   review_deferred:"Ревью отложено", resumed:"Запуск продолжен",paused:"Пауза"};
 const localTime = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString("ru-RU") : value || "";
-function logRow(event,call) {
+export function logRow(event,call) {
   const {kind, payload = {}} = event, row = node("li");
+  const route=qualityStages[kind];
+  const setup=kind==="environment_setup";
+  if(isRecoveryEvent(event) || route || payload.compaction || setup) {
+    const info=payload.compaction ? compactionInfo(payload.compaction) : route ? qualityRouteInfo(event) :
+      setup ? setupInfo(payload) : recoveryInfo(payload);
+    const caption=[route || payload.compaction ? info.title : PHASE[event.phase] || event.phase,setup && info.title,
+      (route || setup) && (event.story_id ?? payload.story_id), call?.index && "№"+call.index,info.badge,
+      info.short!==info.badge && info.short].filter(Boolean).join(" · ");
+    const detail=node("details");
+    const title=node("summary");
+    title.append(node("time",localTime(event.created_at)),node("strong",caption));
+    detail.append(title,node("pre",payload.compaction || setup ? info.text : info.details || pretty(payload)));
+    row.append(detail);
+    return row;
+  }
   if (["tool_preparation","measurement_saved","review_policy","brief_skipped"].includes(kind)) {
     row.append(node("time",localTime(event.created_at)),node("strong",PHASE[event.phase] || event.phase),
       node("span",payload.text + (payload.duration != null ? " · "+payload.duration+" мс" : "")));
@@ -214,7 +234,7 @@ function monitor(root, ctx, live) {
   }
   const reports = runReports(ctx,path,live);
   const logs = group("mon-live-log",eventList), diff = group("mon-command-diff");
-  const journal = sessionJournal(logs,eventList,{...ctx,live,updateUrl},path,logRow);
+  const journal = sessionJournal(logs,eventList,{...ctx,live,updateUrl,selectStory,toDecision:()=>jumpToDecision.click()},path,logRow);
   const browser = group("mon-browser",browserError,feed);
   let selectedPanel, ready=false, diffLoaded=false;
   const inspector = commandInspector({log:logs,diff,browser},{
@@ -228,6 +248,7 @@ function monitor(root, ctx, live) {
   ready=true;
   inspector.caption.textContent = storyFilter.value || "Весь запуск";
   const workspace=group("mon-command-workspace",storyPanel,inspector.element);
+  workspace.toggleAttribute("data-filtered",!!storyFilter.value);
   root.append(facts,banner,graphHost,decisions,workspace,reports.section);
   const events=[], storyEvents = new Map(), frames = new Map(), runningFrames = new Set();
   const section=()=>ctx.section?.() || "graph";
@@ -238,6 +259,7 @@ function monitor(root, ctx, live) {
   logs.prepend(logStatus);
   function selectStory(id) {
     storyFilter.value = id;
+    workspace.toggleAttribute("data-filtered",!!storyFilter.value);
     sessionStorage.setItem(filterKey, id);
     updateUrl("story",id);
     graph?.selectContextStory(id);
@@ -253,6 +275,8 @@ function monitor(root, ctx, live) {
     const signature = JSON.stringify([entries,state.story_id,state.phase,state.status,gitBranch,progress]);
     if (signature === storySignature) return;
     storySignature = signature;
+    // Without decomposition the sole synthetic Story repeats the entire task prompt.
+    workspace.toggleAttribute("data-whole-task",!entries.length || entries.length===1 && entries[0].id===idOf(ctx.task));
     const focused = stories.contains(document.activeElement) ? document.activeElement.dataset.story : null;
     branch.hidden = !gitBranch;
     branch.textContent = gitBranch ? "Ветка задачи · " + gitBranch : "";
@@ -313,7 +337,7 @@ function monitor(root, ctx, live) {
   function showHistory(incoming) {
     const atEnd = logs.scrollHeight - logs.scrollTop - logs.clientHeight < 24;
     journal.append(incoming,storyFilter.value);
-    if (incoming && atEnd && facts.dataset.status==="running" && !logs.hidden && !logs.querySelector("details[open]")) logs.scrollTop = logs.scrollHeight;
+    if (logs.dataset.logView==="events" && incoming && atEnd && facts.dataset.status==="running" && !logs.hidden && !logs.querySelector("details[open]")) logs.scrollTop = logs.scrollHeight;
   }
   async function poll(snapshot) {
     if (busy || !live()) return;
@@ -323,6 +347,7 @@ function monitor(root, ctx, live) {
       if (!live()) return;
       latest=state;
       facts.dataset.status = state.status;
+      journal.updateStatus(state.status);
       ctx.onState?.(state);
       facts.replaceChildren(...[["Запуск",runId],["Состояние",STATES[state.status] || state.status],["Фаза", PHASE[state.phase] ?? state.phase],["Story",state.story_id]].filter(([,v])=>v).map(([k,v])=>group("mon-fact",node("small",k),node("strong",v))));
       if (state.brief_progress?.total) {
@@ -474,6 +499,7 @@ function monitor(root, ctx, live) {
   function submitOnKey(e) {
     if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.repeat || e.isComposing || e.defaultPrevented ||
         !live() || document.querySelector("dialog[open]")) return;
+    if(section()==="log" && !decisions.contains(e.target)) return;
     const form = decisions.querySelector("form"), submit = form?.querySelector("[type=submit]");
     if (!submit || submit.disabled) return;
     e.preventDefault();
@@ -493,19 +519,25 @@ function decisionForm(ctx,path,d,refresh,state) {
   const prompts = {
     hierarchy:"Примите предложенные Story или отредактируйте их состав.",
     manual_hierarchy:"Введите Epic и Story, затем утвердите иерархию.",
-    gate:"Принять результат фазы "+(PHASE[phase] ?? phase)+"?",
+    gate:info.result?.decision?.route ? d.prompt : "Принять результат фазы "+(PHASE[phase] ?? phase)+"?",
     attempt_limit:"Попытки проверки исчерпаны. Как поступить с последней версией?",
     correction_limit:"Достигнут лимит исправлений. Выберите дальнейшее действие.",
     context_edit:"Проверьте контекст задачи. Можно добавить файлы проекта, ссылки и заметки.",
     offer_review:"Запустить настроенную проверку?",
     approve:"Принять общий результат всех Story?"
   };
-  let prompt=prompts[d.kind] ?? d.prompt;
+  let prompt=info.ocr_reviews ? d.prompt : prompts[d.kind] ?? d.prompt;
   if(d.kind?.startsWith("register_")) prompt=info.script_revision
     ? "Разрешить команду «"+info.argv.join(" ")+"» в каталоге "+info.cwd+" для этого запуска?"
     : "Зарегистрировать предложенную команду проверки проекта?";
   if(d.kind?.startsWith("metric_")) prompt=`Показатель ${info.metric} равен ${info.value} и превышает порог ${info.threshold}.`;
   const box=summary("Требуется решение",[node("p",prompt)]);
+  const proposal = d.kind==="quality_intervention" ? info.result : info.result?.decision;
+  if (["build","verify","review"].includes(phase) && proposal?.route) {
+    const route=qualityRouteLabel({...proposal,review_enabled:state.config?.phases?.review?.enabled});
+    box.append(node("strong",(phase==="build"?"Судья Build · ":"Выбор агента · ")+route));
+    if (proposal.reason && prompt!==proposal.reason) box.append(node("p",proposal.reason));
+  }
   if (phase === "review" && state.config?.phases &&
       (["gate","manual_review","attempt_limit","correction_limit"].includes(d.kind) || d.kind?.startsWith("metric_"))) {
     box.append(node("p", reviewGuidance(state.config, state), "review-guidance"));
@@ -532,15 +564,60 @@ function decisionForm(ctx,path,d,refresh,state) {
       box.append(node("p",[reviewer,model,verdict === "pass" ? "Pass" : "Reject",feedback].filter(Boolean).join(" · ")));
     }
   }
-  if(info.feedback) box.append(node("strong","Замечания проверки"),node("p",info.feedback));
-  const reviewText=info.result?.text ?? info.text;
-  if(reviewText) box.append(details("Текст на согласование",reviewText));
+  if(info.routing) {
+    const p=info.routing;
+    box.append(node("strong",routeNames[p.route]+" · "+diagnoses[p.diagnosis]),node("p",p.reason));
+    if(p.evidence.length) {
+      const list=node("ul");
+      for(const fact of p.evidence) list.append(node("li",fact));
+      box.append(list);
+    }
+    const meta=comparisonText(info.comparison);
+    if(meta) for(const line of meta.split("\n")) box.append(node("p",line,"mon-muted"));
+    for(const [key,name] of Object.entries({expected:"Ожидалось",actual:"Получено",location:"Первое расхождение",
+        reproduction:"Воспроизведение",test_gap:"Проверки",version_check:"Версии",model_evidence:"Вход и ответ модели",commit:"Исправление",new_evidence:"Новые данные",missing:"Чего не хватает"})){
+      if(p[key]) box.append(node("strong",name),node("p",p[key]));
+    }
+    box.append(node("strong","Судья · "+(p.review==="reject"?"отклонено":p.finding_kind==="editorial"?"принято с редакторским советом":p.findings?"есть замечания":"принято")),node("p",p.feedback));
+    if(p.follow_ups?.length) {
+      const list=node("ul");
+      for(const item of p.follow_ups) list.append(node("li",followUpLabel(item)));
+      box.append(node("strong","Сопутствующие дефекты"),list);
+    }
+    for(const message of [...p.blockers,...(info.manual_reasons || [])]) box.append(node("p",message,"proposal-warn"));
+  } else if(d.kind==="route_required") {
+    box.append(node("p",info.text));
+  } else if(info.ocr_reviews) {
+    if(info.text) {
+      const heading = "## Диагностика OCR · " + info.diagnosis + "\n";
+      box.append(node("p",info.text.startsWith(heading) ? info.text.slice(heading.length).trimStart() : info.text));
+    }
+    for(const gap of info.gaps ?? []) box.append(node("p",gap,"proposal-warn"));
+    for(const review of info.ocr_reviews) {
+      const who=review.reviewer==="judge" ? "Судья" : review.reviewer;
+      const verdict=review.verdict==="reject" ? "Диагноз отклонён" : review.finding_kind==="editorial" ? "Диагноз принят с редакторским советом" : review.findings ? "Есть замечания" : "Диагноз принят";
+      box.append(node("strong",who+" · "+verdict));
+      if(review.feedback) box.append(node("p",review.feedback));
+    }
+  } else {
+    if(info.feedback) box.append(node("strong","Замечания проверки"),node("p",info.feedback));
+    const reviewText=info.result?.text ?? info.text;
+    if(reviewText) box.append(details("Текст на согласование",reviewText));
+  }
   if (Object.keys(info).length) box.append(details("Данные для решения",info));
-  const labels = {...ACTIONS, project_runner:"Скрипт из плана", isolated_checks:"Изолированные тесты", allow_integration:"Явно разрешить интеграционные тесты", accept_generated:"Заменить текущую версию предложением Plan"};
+  const labels = {...ACTIONS, ...routeActions, close_case:"Закрыть без исправления", recheck_ocr:"Повторить проверку диагноза", trust_isolated:"Запомнить изолированный профиль", project_runner:"Скрипт из плана", isolated_checks:"Изолированные тесты", allow_integration:"Явно разрешить интеграционные тесты", accept_generated:"Заменить текущую версию предложением Plan"};
+  if(d.kind==="ocr_decision") labels.accept="Продолжить разбор";
+  if(d.kind==="quality_intervention") labels.retry=info.stage==="environment_setup" ?
+    "Повторить подготовку" : "Повторить "+(PHASE[info.phase] || PHASE[phase] || "проверку");
+  if(d.kind==="gate" && proposal?.route) {
+    labels.accept="Подтвердить маршрут";
+    labels.reject=phase==="build" ? "Оставить доработку в Build" : "Пересмотреть решение";
+  }
+  if(d.kind==="attempt_limit" && info.ocr_reviews) labels.accept="Принять диагноз с замечаниями";
   if(d.kind==="check_scope"){
     box.append(node("strong","Проверка · "+info.cwd),node("p","Python "+(info.python||"")+" · зависимостей "+info.dependencies+" · "+info.argv.join(" ")));
     if(info.risks?.length)box.append(node("p","Риск сетевого обращения при импорте. Изолированный запуск pytest пропустит следующие файлы: "+info.risks.join(", "),"proposal-warn"));
-    box.append(node("p","Установка зависимостей может обратиться к реестру пакетов. Окружение создаётся в рабочем дереве при первом запуске проверки."));
+    box.append(node("p","Composer готовит окружение для проверок в рабочем дереве. Для установки зависимостей может потребоваться доступ к реестру пакетов."));
   }
   if(d.kind==="story_approval")labels.accept="Начать эту Story";
   labels.resolve_scope="Применить решения";
@@ -597,7 +674,14 @@ function decisionForm(ctx,path,d,refresh,state) {
       save.type="checkbox"; save.name="save_after_success";
       inputs.append(field("Сохранить замену для следующих задач проекта после успешной проверки",save));
     }
-    if(action==="replace_measurement"){
+    if(action==="investigate") {
+      const note=node("textarea");
+      note.name="note";
+      note.maxLength=1200;
+      inputs.append(field("Что ещё проверить в Enrich (необязательно)",note));
+    } else if(action==="develop") {
+      inputs.append(node("p",info.routing?.route==="architecture"?"Сначала будет выполнен Architect.":"Локальная правка пройдёт дальше без Architect."));
+    } else if(action==="replace_measurement"){
       inputs.append(node("p","Команда запускается в рабочей папке задачи. Введите JSON-массив аргументов без секретов. Проверьте программу и параметры перед подтверждением."));
       input("argv","Команда и аргументы","textarea",JSON.stringify(info.measurement.argv,null,2));
     } else if(action==="compare_mutations"){
@@ -620,10 +704,10 @@ function decisionForm(ctx,path,d,refresh,state) {
       scripts.name="script"; inputs.append(field("Скрипт · отдельное окружение",scripts));
     } else if(action==="allow_integration") {
       inputs.append(node("strong","Запустятся все тесты, включая внешние интеграции."));
-    } else if (/answer|respond/.test(action)) input("answer","Ответ");
-    else if (/extend|attempt/.test(action)) input("attempts","Дополнительные попытки","number",info.default_attempts ?? info.limit ?? 1);
-    else if (/edit/.test(action)) input("text","Исправленный текст","textarea",info.text ?? "");
-    else if (/rework|return|reject/.test(action)) {
+    } else if (["answer","respond"].includes(action)) input("answer","Ответ");
+    else if (["extend","attempt"].includes(action)) input("attempts","Дополнительные попытки","number",info.default_attempts ?? info.limit ?? 1);
+    else if (["edit","edit_accept","edit_review"].includes(action)) input("text","Исправленный текст","textarea",info.text ?? "");
+    else if (["rework","return","reject"].includes(action)) {
       const phases = info.phases ?? info.allowed_phases;
       if (Array.isArray(phases) && phases.length) {const s=select(phases.map(p=>[p,PHASE[p]??p]));s.name="phase";inputs.append(field("Фаза доработки",s));}
       if (action==="rework" && info.stories?.length) {

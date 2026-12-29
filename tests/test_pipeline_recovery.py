@@ -171,11 +171,12 @@ def test_operator_evidence_is_only_shown_to_build_gate_on_matching_tree(run):
     engine, _, _ = run
     config = factory_preset("fast")
     config["phases"]["build"]["gate"].update(mode="agent", reviewers=["judge"])
-    ctx = SimpleNamespace(phase="build", config=config, read=lambda _: "summary",
+    ctx = SimpleNamespace(phase="build", config=config, read=lambda _: "summary", engine=engine, data={},
+                          sid="S01", checkpoint=lambda *_: None,
                           state={"snapshot":{"tree":"original"}},
-                          item={"review_evidence":{"tree":"original","observations":"report"}})
+                          item={"id":"build-1","review_evidence":{"tree":"original","observations":"report"}})
     seen = []
-    def review(ctx, result, reviewer):
+    def review(ctx, result, reviewer, **options):
         seen.append(result)
         return {"verdict":"reject", "feedback":"needs work"}
     engine._review_output = review

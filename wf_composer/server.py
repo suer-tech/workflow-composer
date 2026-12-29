@@ -5,7 +5,6 @@ import json
 import logging
 import mimetypes
 import os
-import re
 import secrets
 import sqlite3
 from contextlib import ExitStack, closing
@@ -88,7 +87,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             raise HttpError(415, "Ожидается application/json")
         lengths = self.headers.get_all("Content-Length", [])
-        if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
+        if (self.headers.get("Transfer-Encoding") or len(lengths) != 1 or len(lengths[0]) > 10
+                or not lengths[0].isascii() or not lengths[0].isdigit()):
             raise HttpError(400, "Некорректная длина запроса")
         length = int(lengths[0])
         if length > MAX_BODY:
@@ -121,6 +121,8 @@ class Handler(BaseHTTPRequestHandler):
         if parts[0] == "api":
             if parts[1:] == ["session"] and not write:
                 return {"token": self.server.token}
+            if write and parts[-1]=="factory-notify":
+                params["background"]="1"
             return self.server.app.route(parts[1:], params, body, write)
         if write:
             raise HttpError(405, "Для этого пути доступно только чтение")
@@ -141,6 +143,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             status, message = classify_error(exc)
             value = {"error": message}
+            if self.path.partition("?")[0].endswith("/factory-notify"):
+                temporary=any(w in message for w in ("закрыт","места","останавливается","выключен")) or status>=500
+                value.update(status="deferred" if temporary else "rejected",retry=temporary)
+                if temporary:
+                    status=503
             if getattr(exc, "code", None):
                 value["code"] = exc.code
             raw = self.as_json(value)
@@ -228,6 +235,7 @@ class ServerEngine(Engine):
 
     def __init__(self, *args, **kwargs):
         self._workers = set()
+        self._run_workers = {}
         self._workers_lock = Lock()
         super().__init__(*args, **kwargs)
 
@@ -238,15 +246,30 @@ class ServerEngine(Engine):
             finally:
                 with self._workers_lock:
                     self._workers.discard(current_thread())
+                    if self._run_workers.get(run_id) is current_thread():
+                        self._run_workers.pop(run_id,None)
 
         worker = Thread(target=drive, name="wf-" + run_id[:8])
         with self._workers_lock:
             self._workers.add(worker)
+            self._run_workers[run_id]=worker
             try:
                 worker.start()
             except BaseException:
                 self._workers.remove(worker)
+                self._run_workers.pop(run_id,None)
                 raise
+
+    def watch_workers(self):
+        from contextlib import closing
+        with closing(self.store.connect()) as db:
+            rows = db.execute("""SELECT run_id FROM runs WHERE status='running'
+                AND julianday(updated_at)<julianday('now','-30 seconds')""").fetchall()
+        for rid, in rows:
+            with self._workers_lock:
+                if rid in self._run_workers:
+                    continue
+            self.lost_worker(rid)
 
     def close(self):
         # HTTP request threads have drained, so no further start/decide can enter.
@@ -277,10 +300,19 @@ class Application:
         self.engine = ServerEngine(self.store, runner=runner or self.pi, browser=self.browser)
         resources.callback(self.engine.close)
         self.analytics = AnalyticsService(self.store)
-        self.start_lock = Lock()
+        self._start_locks={}
+        self._guard = Lock()
         self.phone_lock = Lock()
         self.phone = None
         resources.callback(self.close_phone)
+        from .factory import Factory
+        self.factory = Factory(self)
+        resources.callback(self.factory.close)
+        self.engine.recover_reads()
+
+    def start_lock(self,pid):
+        with self._guard:
+            return self._start_locks.setdefault(pid,Lock())
 
     def close_phone(self):
         with self.phone_lock:
@@ -305,7 +337,16 @@ class Application:
                 if write:
                     return projects.open_project(self.store, required(body, "path"),
                         **subset(body, "name key timezone init_git"))
-                return projects.list_projects(self.store)
+                from contextlib import closing
+                entries = projects.list_projects(self.store)
+                with closing(self.store.connect()) as db:
+                    factories = {pid: (bool(enabled), name or "") for pid, enabled, name in db.execute(
+                        "SELECT project_id,json_extract(options,'$.phase_enabled'),"
+                        "json_extract(options,'$.name') FROM factory_settings")}
+                for entry in entries:
+                    if entry["id"] in factories:
+                        entry["factory_enabled"], entry["factory_name"] = factories[entry["id"]]
+                return entries
             case ["projects", pid, "workspace"] if not write:
                 from .project_workspace import project_workspace
                 return project_workspace(self.store, pid)
@@ -346,6 +387,31 @@ class Application:
         from . import git_ops, projects
         pid = project["id"]
         match endpoint, write:
+            case "factory-journal", False:
+                from .factory_journal import get
+                return get(self.store,pid,query)
+            case "factory-journal", True:
+                from .factory_journal import write as save_change
+                return save_change(self.store,pid,body)
+            case "journal-scan", True:
+                from .journal_observation import scan
+                return scan(self.store,pid,required(body,"id"))
+            case "journal-analysis", True:
+                from .journal_quality import analyze
+                return analyze(self,pid,body)
+            case "context", True:
+                from .transition_preview import preview
+                task = {"id":"","project_id":pid,"prompt":"⟨Задача фабрики после Intake⟩"}
+                return preview(self,task,body)
+            case "knowledge", _:
+                from . import knowledge
+                data = knowledge.save(project["path"],body) if write else knowledge.describe(project["path"])
+                data["model"] = (self.settings.project_workflow(pid)["phases"]["enrich"]["model"]
+                                 or getattr(self.engine.runner,"default_model",None) or "cli/default")
+                return data
+            case "knowledge-proposal", True:
+                from .knowledge_agent import propose
+                return propose(self,project,body)
             case "branches", False:
                 return git_ops.repo_status(project["path"])
             case "git", True:
@@ -354,7 +420,52 @@ class Application:
             case "tasks", False:
                 return projects.list_tasks(self.store, pid)
             case "tasks", True:
-                return projects.create_task(self.store, pid, required(body, "prompt"), **subset(body, "slug"))
+                with self.store.transaction() as db:
+                    return projects.insert_task(db, pid, required(body, "prompt"), **subset(body, "slug"))
+            case "workflow", False:
+                return self.settings.project_workflow(pid)
+            case "workflow", True:
+                return self.settings.save_project_workflow(pid, required(body, "config", dict), body.get("prompts"))
+            case "factory-readiness",False:
+                from .factory_readiness import describe
+                return describe(self,project)
+            case "initial-files",False:
+                files,excluded=git_ops.initial_files(project)
+                return dict(files=files,excluded=excluded)
+            case "initial-files",True:
+                with self.start_lock(pid):
+                    git_ops.initialize_repo(project["path"])
+                    return git_ops.initial_commit(project,required(body,"paths",list))
+            case "factory-stats", False:
+                from . import factory_stats
+                return factory_stats.overview(self.store, pid, num(query,"offset"))
+            case "factory-board", False:
+                return self.factory.board(pid,query.get("since"),delta=query.get("delta")=="1",
+                                          offset=num(query,"offset") if "offset" in query else None)
+            case "factory-control", True:
+                return self.factory.control(pid, body)
+            case "factory-phase", False:
+                return self.factory.phase(pid)
+            case "factory-context", True:
+                return self.factory.context(pid, body)
+            case "factory-preview", True:
+                from .factory import notification_plan
+                return notification_plan(body.get("options"), body.get("notification"))
+            case "factory", False:
+                return self.factory.state(pid)
+            case "factory", True:
+                return self.factory.save(pid, body)
+            case "factory-notify", True:
+                return self.factory.notify(pid,body.get("notification"),body.get("delivery_id"),
+                                           background=query.get("background")=="1")
+            case "factory-check", True:
+                return self.factory.submit(pid, body.get("notification", ""))
+            case "factory-template-preview",True:
+                return self.factory.preview_import(pid,body)
+            case "factory-template", False:
+                return self.factory.export(pid)
+            case "factory-template", True:
+                return self.factory.save(pid, body, importing=True)
             case "commands", False:
                 saved = projects.list_commands(self.store, pid)
                 if query.get("detect") == "1":
@@ -382,7 +493,24 @@ class Application:
         tid = task["id"]
         match endpoint, write:
             case "", False:
-                return task
+                with closing(self.store.connect()) as db:
+                    pin = db.execute("""SELECT p.version, c.started, b.revision,
+                        CASE WHEN f.fingerprint LIKE 'followup:%' THEN 'followup'
+                             WHEN f.fingerprint LIKE 'replay:%' THEN 'replay'
+                             WHEN c.model='Уведомление' THEN 'notifications'
+                             WHEN c.id IS NOT NULL THEN 'schedule' END source
+                        FROM factory_pins p LEFT JOIN factory_tasks f ON f.task_id=p.task_id
+                        LEFT JOIN factory_checks c ON c.id=f.check_id
+                        LEFT JOIN factory_task_policy b ON b.task_id=p.task_id
+                        WHERE p.task_id=?""", (tid,)).fetchone()
+                if not pin:
+                    return task
+                return dict(task, factory_version=pin["version"],
+                            factory_intake={k:pin[k] for k in ("source","started","revision")})
+            case "pinned-prompts", False:
+                from .factory_flow import pinned_prompts
+                with closing(self.store.connect()) as db:
+                    return pinned_prompts(db, tid)
             case "config", False:
                 return self.workflow(tid)
             case "config", True:
@@ -397,7 +525,10 @@ class Application:
                         "WHERE task_id=? ORDER BY created_at DESC,rowid DESC", (tid,))]
             case "launch-roles", True:
                 from .model_context import launch_roles
-                return launch_roles(required(body, "config", dict), self.engine.runner)
+                from .projects import get_project
+                return launch_roles(required(body, "config", dict), self.engine.runner,
+                                    project_root=get_project(self.store,task["project_id"])["path"],
+                                    ocr_notification=bool(task.get("ocr_run_id")))
             case "runs", True:
                 return self.start(task, body)
             case "tree", False:
@@ -413,6 +544,10 @@ class Application:
         raise HttpError(404, "Маршрут задачи не найден")
 
     def run_route(self, rid, endpoint, query, body, write):
+        if endpoint == "story-journal" and write:
+            from .story_journal import query as journal_query
+            # This is a private local inspector. Never publish document bodies on the event stream.
+            return journal_query(self.store, rid, body.get("story_id"), body)
         if endpoint == "events" and not write:
             after = num(query, "after")
             if query.get("scope") == "map":
@@ -483,6 +618,9 @@ class Application:
         if not filename or not any(a["path"] == filename for a in state["artifacts"]):
             raise HttpError(404, "Артефакт ещё недоступен")
         workspace = Path(state["workspace"]).resolve()
+        archive=self.store.db_path.parent/"archive"/state["run_id"]
+        if not workspace.exists() and archive.is_dir() and archive.resolve()==archive:
+            workspace=archive
         root = workspace / ".wf-composer" / "runs" / state["run_id"]
         path = workspace / filename
         if not path.resolve().is_relative_to(root) or path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
@@ -541,7 +679,7 @@ class Application:
         config = required(body, "config", dict) if "config" in body else self.workflow(task["id"])
         # Two simultaneous Start clicks must not allocate two Git worktrees
         # between the engine's active-run check and its durable INSERT.
-        with self.start_lock:
+        with self.start_lock(task["project_id"]):
             return {"run_id": self.engine.start(task["id"], config, **options)}
 
     def hierarchy(self, task, body=None):

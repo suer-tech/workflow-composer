@@ -1,5 +1,9 @@
 // Character-based estimate for visible layers. Never use session totals as window occupancy.
-export const estimate = text => Math.ceil((text.length + (text.match(/[^\x00-\x7F]/g)?.length || 0)) / 4);
+export function estimate(text) {
+  let weight = text.length;
+  for (let i=0;i<text.length;i++) if(text.charCodeAt(i)>127) weight++;
+  return Math.ceil(weight/4);
+}
 const valid = n => Number.isSafeInteger(n) && n >= 0;
 const fmt = n => n.toLocaleString("ru-RU");
 export function documentDelivery(request) {
@@ -9,7 +13,7 @@ export function documentDelivery(request) {
       : "целиком · " + fmt(doc.characters) + " зн.";
     return doc.name + " · " + mode + " · SHA-256 " + doc.version.slice(0,12);
   });
-  if(request.session_restored) rows.unshift("Файл сессии недоступен. Composer начал новую сессию с полными документами.");
+  if(request.session_restored) rows.unshift("Продолжить прежнюю сессию не удалось. Composer начал новую и передал документы целиком.");
   return rows;
 }
 const item = (tag,text) => {
@@ -56,7 +60,7 @@ export function renderUsage(box,{usage,limit,visible,session,title}) {
       box.append(line);
     }
     const details=item("div","");
-    details.append(item("span",known ? (input>limit?"Сверх лимита ":"Свободно ")+prefix+fmt(Math.abs(limit-input)) : "Лимит неизвестен"));
+    details.append(item("span",known ? (input>limit?"Сверх окна модели ":"Свободно ")+prefix+fmt(Math.abs(limit-input)) : "Размер окна модели неизвестен"));
     if(measured) {
       details.append(item("span","Из кэша "+(valid(usage.cached_input_tokens)?fmt(usage.cached_input_tokens):"—")));
       if(valid(usage.output_tokens)) details.append(item("span","Выход "+fmt(usage.output_tokens)));

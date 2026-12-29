@@ -32,6 +32,9 @@ def project_workspace(store, project_id):
         db.execute("BEGIN")
         if not db.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
             raise KeyError(project_id)
+        factory = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='factory_tasks'").fetchone():
+            factory = dict(db.execute("SELECT task_id,state FROM factory_tasks WHERE project_id=?", (project_id,)))
         rows = db.execute(LATEST + """
             SELECT t.id,t.prompt,t.number,r.run_id,r.phase,r.status,r.story_id,r.revision,r.updated_at,
                    l.project_review,l.progress_id,p.status AS progress_status,
@@ -94,6 +97,8 @@ def project_workspace(store, project_id):
     tasks = []
     for row in rows:
         item = dict(row)
+        if item["id"] in factory:
+            item["factory"] = factory[item["id"]]
         epics = json.loads(item.pop("tree"))
         stories = [story["id"] for epic in epics for story in epic["stories"]]
         assigned = set(stories)

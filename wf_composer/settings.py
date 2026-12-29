@@ -30,6 +30,9 @@ def effective_prompts(overrides):
 
 
 _TABLES = (
+    """CREATE TABLE IF NOT EXISTS project_workflows (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        config_json TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS templates (
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
         name TEXT NOT NULL,
@@ -113,6 +116,43 @@ class SettingsService:
             "SELECT config_json FROM workflow_configs WHERE task_id=?", (task_id,)
         )
 
+    def project_workflow(self, project_id):
+        from .config import factory_preset
+        try:
+            return self._read_config("SELECT config_json FROM project_workflows WHERE project_id=?", (project_id,))
+        except KeyError:
+            return factory_preset("fast")
+
+    def save_project_workflow(self, project_id, config, prompts=None):
+        value = normalise_config(config)
+        with self._transaction() as db:
+            from .factory_flow import record_version
+            record_version(db, project_id)
+            from .factory_flow import validate_map
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='factory_controls'").fetchone():
+                active = db.execute("""SELECT s.options FROM factory_controls c JOIN factory_settings s
+                    ON s.project_id=c.project_id WHERE c.project_id=? AND c.started_at IS NOT NULL AND NOT c.paused""",
+                    (project_id,)).fetchone()
+                if active:
+                    validate_map(json.loads(active[0]),value)
+            self.write_project_workflow(db, project_id, value)
+            records = []
+            if prompts is not None:
+                if not isinstance(prompts, list):
+                    raise ValueError("Ожидается список инструкций проекта")
+                for prompt in prompts:
+                    if not isinstance(prompt, dict) or not all(isinstance(prompt.get(k),str) for k in ("phase","role","text")):
+                        raise ValueError("Некорректная инструкция проекта")
+                    records.append(self.write_prompt(db, project_id, prompt["phase"], prompt["role"], prompt["text"]))
+            record_version(db, project_id)
+        return value if prompts is None else dict(config=value, records=records)
+
+    @staticmethod
+    def write_project_workflow(db, project_id, value):
+        db.execute("""INSERT INTO project_workflows VALUES(?,?)
+                          ON CONFLICT(project_id) DO UPDATE SET config_json=excluded.config_json""",
+                   (project_id, json.dumps(value, ensure_ascii=False, allow_nan=False)))
+
     def save_template(self, project_id, name, config):
         value = normalise_config(config)
         with self._transaction() as db:
@@ -136,22 +176,30 @@ class SettingsService:
             )]
 
     def save_prompt(self, project_id, phase, role, text):
+        with self._transaction() as db:
+            from .factory_flow import record_version
+            record_version(db, project_id)
+            record = self.write_prompt(db, project_id, phase, role, text)
+            record_version(db, project_id)
+            return record
+
+    @staticmethod
+    def write_prompt(db, project_id, phase, role, text):
         _role(phase, role)
         if not isinstance(text, str) or not text.strip() or "\x00" in text:
             raise ValueError("Prompt must contain text")
         key = (project_id, phase, role)
-        with self._transaction() as db:
-            last = db.execute(
-                """SELECT version, text FROM prompt_versions
-                   WHERE project_id=? AND phase=? AND role=? ORDER BY version DESC LIMIT 1""", key,
-            ).fetchone()
-            if last is not None and last["text"] == text:
-                return dict(last)
-            version = 1 if last is None else last["version"] + 1
-            db.execute(
-                """INSERT INTO prompt_versions(project_id, phase, role, version, text)
-                   VALUES (?, ?, ?, ?, ?)""", (*key, version, text),
-            )
+        last = db.execute(
+            """SELECT version, text FROM prompt_versions
+               WHERE project_id=? AND phase=? AND role=? ORDER BY version DESC LIMIT 1""", key,
+        ).fetchone()
+        if last is not None and last["text"] == text:
+            return dict(last)
+        version = 1 if last is None else last["version"] + 1
+        db.execute(
+            """INSERT INTO prompt_versions(project_id, phase, role, version, text)
+               VALUES (?, ?, ?, ?, ?)""", (*key, version, text),
+        )
         return {"version": version, "text": text}
 
     def prompt_history(self, project_id, phase, role):
@@ -159,20 +207,25 @@ class SettingsService:
         with closing(self.store.connect()) as db:
             return [dict(row) for row in db.execute(
                 """SELECT version, text FROM prompt_versions
-                   WHERE project_id=? AND phase=? AND role=? ORDER BY version""",
+                   WHERE project_id=? AND phase=? AND role=? AND text!='' ORDER BY version""",
                 (project_id, phase, role),
             )]
 
     def prompt_snapshot(self, project_id, *, include_defaults=False):
-        snapshot = {}
         with closing(self.store.connect()) as db:
-            for row in db.execute(
-                """SELECT p.phase, p.role, p.version, p.text FROM prompt_versions p
-                   JOIN (SELECT phase, role, MAX(version) version FROM prompt_versions
-                         WHERE project_id=? GROUP BY phase, role) latest
-                   USING (phase, role, version) WHERE p.project_id=?""", (project_id, project_id),
-            ):
-                snapshot.setdefault(row["phase"], {})[row["role"]] = {
-                    "version": row["version"], "text": row["text"],
-                }
+            snapshot = self.read_prompts(db, project_id)
         return effective_prompts(snapshot) if include_defaults else snapshot
+
+    @staticmethod
+    def read_prompts(db, project_id):
+        snapshot = {}
+        for row in db.execute(
+            """SELECT p.phase, p.role, p.version, p.text FROM prompt_versions p
+               JOIN (SELECT phase, role, MAX(version) version FROM prompt_versions
+                     WHERE project_id=? GROUP BY phase, role) latest
+               USING (phase, role, version) WHERE p.project_id=? AND p.text!=''""", (project_id, project_id),
+        ):
+            snapshot.setdefault(row["phase"], {})[row["role"]] = {
+                "version": row["version"], "text": row["text"],
+            }
+        return snapshot

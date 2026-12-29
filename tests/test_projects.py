@@ -163,7 +163,7 @@ class ProjectTests(unittest.TestCase):
             artifact=artifacts.__setitem__, data={},
         )
         verified = execute_quality(context, "Verify")
-        self.assertTrue(verified["defect"])
+        self.assertTrue(verified["observations"])
         self.assertEqual(verified["checks"][0]["exit_code"], 7)
         self.assertEqual(Path(verified["checks"][0]["output"].strip()), context.workspace)
         self.assertIn("verify.json", artifacts)

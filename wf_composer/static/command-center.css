@@ -199,3 +199,19 @@
 .phone-error:empty { display:none; }
 
 .partial-usage {display:block;color:var(--muted-foreground);font:10px/1.5 var(--font-mono)}
+
+.report-findings { border-bottom:1px solid var(--border); font-size:13px; overflow-wrap:anywhere }
+.report-findings summary { cursor:pointer; padding:10px 14px; }
+.report-findings > summary span { color:var(--muted-foreground); margin-left:14px; font-size:12px }
+.report-findings > div { padding:0 12px 10px }
+.report-findings details { border-top:1px solid var(--border) }
+.report-findings details summary { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:baseline; border-radius:6px }
+.report-findings summary:hover { background:var(--secondary) }
+.report-findings small,.report-findings time { color:var(--muted-foreground); font:12px var(--font-mono) }
+.report-findings [data-status="confirmed"] small { color:var(--success) }
+.report-findings details summary span { flex:1 1 220px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:var(--muted-foreground) }
+.report-findings details[open] summary span { display:none }
+.report-findings :is(p,ol,blockquote) { margin:6px 14px 12px; padding:0; line-height:1.55; white-space:pre-wrap }
+.report-findings blockquote { border-left:2px solid var(--border); padding-left:10px; color:var(--muted-foreground) }
+.report-findings li { display:flex; gap:5px 12px; align-items:baseline; flex-wrap:wrap }
+.report-findings li span { flex:1 1 200px; color:var(--muted-foreground) }

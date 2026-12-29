@@ -84,7 +84,8 @@ class LiveStories(unittest.TestCase):
                                           "FROM calls WHERE run_id=? ORDER BY started_at", (run,)))
             sessions = {story["id"]: {r["session_id"] for r in records if r["story_id"] == story["id"]}
                         for story in stories}
-            self.assertTrue(all(len(ids) == 1 and None not in ids for ids in sessions.values()))
+            self.assertTrue(all(ids and None not in ids for ids in sessions.values()))
+            self.assertGreater(len(sessions["S2"]),len(sessions["S1"]))
             self.assertFalse(sessions["S1"] & sessions["S2"])
             self.assertTrue(all(r["status"] == "ok" for r in records))
             print("Live Astra sessions:", {k: list(v) for k,v in sessions.items()},

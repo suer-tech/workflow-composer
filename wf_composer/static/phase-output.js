@@ -1,4 +1,4 @@
-import {roleNames,isEnabled} from "./transition-plan.js";
+import {roleNames,isEnabled,environmentPhase,environmentTitle} from "./transition-plan.js";
 
 function node(tag, text, cls) {
   const el = document.createElement(tag);
@@ -16,20 +16,34 @@ const planSections = {
   superpowers:["Цель, архитектура и стек","Небольшие задачи с указанием файлов","Падающий тест, минимальное изменение, команда проверки и ожидаемый результат"],
 };
 
-function outputs(config, id) {
+function outputs(config, id, routing=false, diagnosis=false) {
   const s = config.phases[id].settings;
   const items = [];
   const add = (name,title,fields) => items.push({name,title,fields});
   const tests = () => add("test_design.md","Реализованные тесты",["Описание сценариев и проверок","Список новых и изменённых тестовых файлов"]);
+  if (id===environmentPhase(config.phases)) {
+    add("environment.json",environmentTitle,["Профиль и источники зависимостей","Проверки Verify и доступность команд","Установленные пакеты и ограничения"]);
+    add("environment-*.log","Сбор тестов",["Вывод команды сбора тестов при наличии"]);
+  }
   switch (id) {
     case "enrich": {
       const fields = ["Постановка задачи"];
       if (s.use_glossary) fields.push("Глоссарий проекта, если заполнен");
+      if (s.ocr_agent) fields.push("Диагностика по уведомлению OCR и доказательства причины");
       if (s.briefing) fields.push(s.respondent === "human" ? "Вопросы и ответы пользователя" : "Вопросы и ответы группы агентов");
-      if (s.use_kb) fields.push("Правила из базы знаний, если есть");
+      if (s.use_kb) fields.push("Требования, фактическое поведение и рекомендации по задаче со ссылками на источники");
       if (s.code_research) fields.push("Исследование кода · пути, символы, зоны DDD и открытые вопросы");
+      if (s.code_research || (s.cause_analysis && s.cause_analysis!=="off"))
+        fields.push("Для инцидента · схема пути данных, первая потеря информации и варианты исправления у источника");
+      if (s.cause_analysis && s.cause_analysis!=="off") {
+        fields.push("Причинная цепочка, альтернативы, границы исправления, проверка и маршрут");
+        add("research.md","Исследование кода",["Факты, гипотезы и ссылки на код"]);
+        if (s.cause_analysis==="independent") add("independent.md","Независимый разбор",["Отдельная сессия до основного диагноза"]);
+      }
       if (s.enrichment === "human_edit") fields.push("Правки пользователя перед передачей");
       add("context_pack.md","Контекст задачи",fields);
+      if (diagnosis && s.ocr_agent) add("diagnosis.md","Диагностика",["Вердикт и обоснование","Факты и ограничения"]);
+      if (routing) add("route.md","Выбор маршрута",["Диагноз и факты","Решение судьи и ограничения","Согласованный следующий шаг"]);
       if (s.briefing) add("brief.md","Брифинг",fields.slice(0,s.use_glossary ? 3 : 2));
       break;
     }
@@ -37,11 +51,11 @@ function outputs(config, id) {
       add("architecture.md","Техническое решение",["Проектное решение в Markdown с учётом задачи и кода",...(s.mermaid ? ["Диаграмма Mermaid"] : [])]);
       break;
     case "plan":
-      add("plan.md","План работ · "+s.engine,planSections[s.engine]);
-      if (s.decomposition_mode === "manual" || s.auto_slice) add(null,"Декомпозиция",["Epic и Story хранятся в иерархии задачи."]);
+      add("plan.md", "План реализации · "+s.engine,planSections[s.engine]);
+      if (s.decomposition_mode === "manual" || s.auto_slice) add(null,"Разбиение на Epic и Story",["Epic и Story хранятся в иерархии задачи."]);
       break;
     case "test_first":
-      if (s.cfg) add("test_paths.md","Схема тестирования",["Граф Mermaid с ветвлениями и проверяемыми путями"]);
+      if (s.cfg) add("test_paths.md","Карта ветвлений",["Исходные сценарии, условия и ожидаемые результаты до Build"]);
       tests();
       break;
     case "build":
@@ -49,22 +63,31 @@ function outputs(config, id) {
       add("changes.json","Классификация изменений",["changed_paths · изменённые файлы","core_changed · затронуто ядро","contract_changed · изменён контракт","status, evidence · если задача уже выполнена"]);
       break;
     case "verify":
-      add("verify.json","Результаты проверок",["checks · "+(s.checks.join(", ") || "нет команд"),"defect, feedback · ошибки и замечания","coverage, metrics · покрытие и метрики","scanner_signals · сигналы сканеров"]);
+      if (s.update_map) add("test_paths.md","Карта ветвлений",["Одна карта Story от Test-First до Review","Переходы по коду, тесты, доступные замеры и пробелы","Предыдущие версии сохраняются в журнале Story"]);
       if (s.post_code && !config.phases.test_first.enabled) tests();
+      if (s.checks.some(c=>["test","lint"].includes(c))) {
+        add("impact.json","Карта зависимостей",["Изменённые файлы Story, импорты и места использования до и после правок"]);
+        add("check-scope.json","Охват проверок",["Для поддерживаемых команд агент выбирает тесты и файлы для линтера и объясняет выбор."]);
+      }
+      if (s.incident_replay) add("incident-replay.md","Воспроизведение инцидента",["Сопоставление исходного случая и результата исправления","Изменившиеся поля, причины сверки и ограничения"]);
+      add("verify.json","Результаты проверок",["checks · "+(s.checks.join(", ") || "нет команд"),"coverage, metrics · покрытие и метрики","scanner_signals · сигналы сканеров"]);
+      if (s.checks.length) add("verify-check-*.log","Вывод команд",["Логи команд с непустым выводом"]);
+      add("verify-decision.json","Решение исполнителя",["route · следующий шаг","reason · обоснование по результатам проверок"]);
       break;
     case "review":
       add("review.json","Заключение Review",["verdict, defect, feedback · решение и обоснование",
+        ...(config.phases.build.enabled ? ["При замечаниях · выбранный маршрут и обоснование исполнителя"] : []),
         "judgments · "+([...s.roles,...(s.adversarial && s.roles.length ? ["adversarial"] : [])].map(k=>roleNames[k]||k).join(", ") || "без агентов"),
         "confirmed_security, dismissed_security · замечания безопасности","thresholds · оценка по порогам",
         ...(!config.phases.build.enabled ? ["scope · project"] : [])]);
       break;
     case "approve":
-      add(null,"Решение о приёмке",["Принять работу или вернуть на доработку","Решение сохраняется в журнале запуска. Отдельный файл не создаётся."]);
+      add("approval.json","Решение о приёмке",["Решение, рекомендации, комментарий и версия кода","При возврате — выбранные Story и фазы доработки."]);
   }
   return items;
 }
 
-export function mountPhaseOutput({api,taskId,draft}) {
+export function mountPhaseOutput({api,taskId,projectPath,draft,hasRoute}) {
   const panel = node("section",null,"phase-output");
   panel.setAttribute("aria-label","Результат фазы");
   const title = node("div",null,"output-title"), content = node("div",null,"context-content");
@@ -86,7 +109,7 @@ export function mountPhaseOutput({api,taskId,draft}) {
       const summary = node("summary");
       const label = node("span",item.name || item.title);
       if (item.name) label.append(node("small",item.title));
-      summary.append(node("span",item.story_id || (item.name?.endsWith(".json") ? "{}" : item.name ? "MD" : "✓"),"artifact-type"),label);
+      summary.append(node("span",item.story_id || (item.name?.endsWith(".json") ? "{}" : item.name?.endsWith(".log") ? "LOG" : item.name ? "MD" : "✓"),"artifact-type"),label);
       row.append(summary);
       if (item.fields?.length) {
         const list = node("ul");
@@ -124,9 +147,12 @@ export function mountPhaseOutput({api,taskId,draft}) {
         const path = "/runs/"+encodeURIComponent(rid);
         const state = await api(path);
         if (id !== revision) return;
-        const names = isEnabled(state.config.phases,phase) ? outputs(state.config,phase) : [];
-        const items = state.artifacts.filter(a=>names.some(n=>n.name===a.name))
-          .map(a=>({...a,title:names.find(n=>n.name===a.name).title}));
+        const names = isEnabled(state.config.phases,phase) ? outputs(state.config,phase,state.routing || hasRoute?.(),state.artifacts.some(a=>a.name==="diagnosis.md")) : [];
+        const items = state.artifacts.flatMap(a=>{
+          const schema=names.find(n=>n.name===a.name ||
+            (n.name?.endsWith("*.log") && a.name.startsWith(n.name.slice(0,-5)) && a.name.endsWith(".log")));
+          return schema ? [{...a,title:schema.title}] : [];
+        });
         if (phase === "approve") {
           let after = 0;
           const events = [];
@@ -148,10 +174,10 @@ export function mountPhaseOutput({api,taskId,draft}) {
         content.textContent = "Фаза выключена и не создаёт результатов.";
         return;
       }
-      const sample = phase==="enrich" ? await api("/tasks/"+encodeURIComponent(taskId)+"/context",
+      const sample = phase==="enrich" ? await api((projectPath || "/tasks/"+encodeURIComponent(taskId))+"/context",
         {source:phase,target:phase,scenario:"success",config,output:true}) : {files:{},notes:[]};
       if (id !== revision) return;
-      render(outputs(config,phase),sample.files,false,sample.notes);
+      render(outputs(config,phase,hasRoute?.(),sample.files["diagnosis.md"]),sample.files,false,sample.notes);
     } catch (e) {if (id === revision) content.textContent = e.message;}
   }
   return {panel,back,

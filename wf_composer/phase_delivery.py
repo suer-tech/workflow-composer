@@ -1,9 +1,8 @@
 """Publish a run's measured results and deliver an accepted Build."""
 import json
-import re
 
 from .analytics import AnalyticsService
-from .git_ops import finish_delivery
+from .git_ops import finish_delivery, valid_subject
 
 
 def _cell(value):
@@ -28,6 +27,16 @@ def report(ctx):
     delivery = ctx.state.get("delivery", {})
     lines = [f"# Отчёт по задаче {_cell(task_id)}", "", f"Запуск `{ctx.run_id}`", "",
              "## Исполнение", ""]
+    if policy:=ctx.state.get("factory"):
+        lines.extend([f"Карта v{policy.get('version')} · Intake №{policy.get('revision')} · {policy.get('automation','manual')}",
+                      f"База `{ctx.task.get('base_sha') or '—'}` · дерево `{(ctx.state.get('snapshot') or {}).get('tree','—')}`",""])
+        for f in ctx.state.get("prior_fixes",[]):
+            lines.append(f"- Предыдущая задача {_cell(f['task_id'])} · `{f['sha']}`")
+    if ctx.state.get("routing"):
+        from .factory_route import describe
+        lines.extend(["## Выбор маршрута", "", describe(ctx.state["routing"]), ""])
+    from . import findings
+    lines.extend(findings.report(ctx.state))
     from .attempts import current_outputs, traceability
     lines.extend(traceability(ctx.state))
     outputs = current_outputs(ctx.state)
@@ -49,6 +58,10 @@ def report(ctx):
                     lines.extend([feedback, ""])
             continue
         lines.extend([f"### {_cell(phase)} · {_cell(story)}", ""])
+        for review in row.get("reviews", []):
+            if review.get("stage") == "ocr_gate":
+                label = "Судья" if review["reviewer"] == "judge" else review["reviewer"]
+                lines.append(f"- Диагностика OCR · {_cell(label)} · {review['verdict']} — {_cell(review['feedback'])}")
         if isinstance(result, dict):
             if result.get("analysis"):
                 lines.extend([result["analysis"], ""])
@@ -59,6 +72,8 @@ def report(ctx):
             for check in result.get("checks", []):
                 command = json.dumps(check.get("argv"), ensure_ascii=False)
                 lines.append(f"- {_cell(check.get('purpose', 'Команда'))} · {_cell(command)} · exit={check.get('exit_code')}")
+                if check.get("reused_from"):
+                    lines.append(f"  Результат из журнала Verify · {_cell(check['reused_from'])}")
                 if check.get("detected"):
                     lines.append(f"  Автоподбор · {_cell(check['cwd'])} · {_cell(check['detected'])}")
                 if check.get("error"):
@@ -123,7 +138,7 @@ def finish(ctx):
         message = state.get("commit_message")
         if not message:
             message = ctx.call(commit_prompt(json.dumps(changes, ensure_ascii=False))).strip()
-            if not re.fullmatch(r"[a-z]+(?:\([^()\r\n]+\))?!?: [^\s\r\n][^\r\n]*", message):
+            if not valid_subject(message):
                 raise ValueError("Codex returned an invalid Conventional Commit subject")
             state["commit_message"] = message
             ctx.checkpoint()
@@ -140,6 +155,7 @@ def finish(ctx):
         if delivery["commit"]:
             merged = finish_delivery(ctx.engine.store, ctx.task["id"], success=True, auto_commit=True,
                                      merge=True, message=delivery["message"], run_id=ctx.run_id,
+                                     strict_base=bool(state.get("factory")),
                                      expected_snapshot=state["snapshot"])
             delivery["merged"] = merged["merged"]
         state["merge_checked"] = True

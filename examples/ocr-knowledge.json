@@ -1,0 +1,174 @@
+{
+  "format": "workflow-composer/knowledge-v2",
+  "rules": [
+    {
+      "id": "review-priority",
+      "mode": "always",
+      "title": "Приоритет причин ручной сверки",
+      "text": "В review_requirement перечисленные в ней причины ручной сверки имеют приоритет над overall. Например, llm_extraction_failed требует сверки даже при высокой оценке. Если таких причин нет, при overall >= 0.75 сверка не требуется, а при меньшем или отсутствующем значении требуется.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/validation_service.py#review_requirement",
+        "OCR-document-parser/src/ocr_platform/orchestration/run_processor.py#process_pipeline_run"
+      ],
+      "category": "implementation"
+    },
+    {
+      "id": "profile-contract",
+      "mode": "always",
+      "title": "Версия схемы и полнота результата",
+      "text": "После profile_field_issues функция validate_fields пропускает общий обход required_fields для паспортных профилей, bankruptcy_application, procedure_completion, financial_manager_report, rtk2 и rtk3 с is_v2(fields). Для старой схемы rtk3 в общем обходе остаются только обязательные поля из набора inclusion_date, creditor, secured_by_pledge.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/validation_service.py#validate_fields",
+        "OCR-document-parser/src/ocr_platform/services/validation_service.py#profile_field_issues"
+      ],
+      "category": "implementation"
+    },
+    {
+      "id": "layers",
+      "mode": "topic",
+      "title": "Границы слоёв и зависимости модулей",
+      "text": "Вики проекта задаёт допустимые зависимости. API может обращаться к оркестратору и наблюдаемости, оркестратор — к сервисам, хранилищу и конфигурации, сервисы — к хранилищу, наблюдаемости и конфигурации. Хранилищу запрещены вызовы API, оркестратора и сервисов.",
+      "sources": [
+        "docs/wiki/ARCHITECTURE.md",
+        "docs/wiki/AGENT_RULES.md"
+      ],
+      "category": "requirement"
+    },
+    {
+      "id": "rtk3-route",
+      "mode": "topic",
+      "title": "РТК-3 · активный путь извлечения и инструкции модели",
+      "text": "При profile_id=rtk3 и extraction_mode=regex_jev функция simple_extract_fields возвращает результат rtk3_regex_jev.extract_fields до вызова общего run_agent_extraction. В этой ветке _gemini собирает инструкции через build_gemini_prompt из rtk3_gemini_prompts.py.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/config/pipelines/profiles/rtk3.yaml",
+        "OCR-document-parser/src/ocr_platform/services/document_intel_service.py#simple_extract_fields",
+        "OCR-document-parser/src/ocr_platform/services/rtk3_regex_jev.py#_gemini",
+        "OCR-document-parser/src/ocr_platform/services/rtk3_gemini_prompts.py#build_gemini_prompt"
+      ],
+      "category": "implementation"
+    },
+    {
+      "id": "rtk3-rows",
+      "mode": "topic",
+      "title": "РТК-3 · расхождение количества договоров и строк",
+      "text": "При наличии claims в ответе extract_fields вызывает resolve_claim для каждого требования. Затем идут _model_claims и _clarify_evidence. Ветка повтора по индексам запускается, только если в строках есть principal_debt со значением null и len(anchors) == len(rows). Комментарий в коде предупреждает, что часть строк может быть отброшена или объединена.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/rtk3_regex_jev.py#extract_fields",
+        "OCR-document-parser/src/ocr_platform/services/rtk3_ambiguity.py#resolve_claim"
+      ],
+      "category": "implementation"
+    },
+    {
+      "id": "rtk3-amount",
+      "mode": "topic",
+      "title": "РТК-3 · долг, санкции и пошлина",
+      "text": "В rtk3_issues для схемы is_v2 при известных суммах проверяется равенство claimed_amount = principal_debt + financial_sanctions. В total_amount дополнительно входит pau_only_amount. Общий total_claimed_amount сверяется с суммой требований без пошлины. Отдельная проверка claimed_amount_issues вызывается в profile_field_issues только для прежней схемы РТК-3.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/rtk3_validation.py#rtk3_issues",
+        "OCR-document-parser/src/ocr_platform/services/rtk3_claims.py#claimed_amount_issues",
+        "OCR-document-parser/src/ocr_platform/services/validation_service.py#profile_field_issues"
+      ],
+      "category": "implementation"
+    },
+    {
+      "id": "rtk3-inn",
+      "mode": "topic",
+      "title": "РТК-3 · отсутствующий ИНН и внешний источник",
+      "text": "Для РТК-3 с is_v2(fields) предупреждение rtk3_external_data_required формируется, когда у debtor_inn или creditor_inn значение null и установлен флаг external_data_required. Это предупреждение требует ручной сверки независимо от overall. Пустая строка при том же флаге даёт ошибку формата ИНН.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/rtk3_validation.py#rtk3_issues",
+        "OCR-document-parser/src/ocr_platform/services/validation_service.py#review_requirement"
+      ],
+      "category": "implementation"
+    },
+    {
+      "id": "rtk-identity",
+      "mode": "topic",
+      "title": "РТК · проверка личности кредитора и реквизитов",
+      "text": "По правилам РТК совпадения только по ФИО или названию недостаточно для подтверждения ИНН. rtk_registry_verified означает подтверждённый номер, rtk_unverified — кандидата, rtk_missing — отсутствие номера. Для двух последних исходов нужна ручная сверка до привязки карточки.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/rtk_identity.py#verify_creditor",
+        "docs/wiki/RTK_CREDITOR_VERIFICATION.md"
+      ],
+      "category": "requirement"
+    },
+    {
+      "id": "merge-fields",
+      "mode": "topic",
+      "title": "Дозаполнение · пустые значения и совмещение строк",
+      "text": "В empty_value ноль и false считаются значениями. null, пробельная строка, список или словарь со всеми пустыми значениями считаются пустыми. Если прежнее значение полностью пусто, preserves_values сразу возвращает true, даже для списков разной длины. Для частично или полностью заполненного списка длины должны совпасть. Элементы сверяются по индексам с сохранением значения и типа заполненных скалярных данных.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/field_retries.py#empty_value",
+        "OCR-document-parser/src/ocr_platform/services/field_retries.py#preserves_values"
+      ],
+      "category": "implementation"
+    },
+    {
+      "id": "llm-failure",
+      "mode": "topic",
+      "title": "Сбой ответа модели · отказ, обрезка и JSON",
+      "text": "В _check_finish отказ провайдера помечается как терминальная ошибка provider_refusal. При отсутствии отказа finish_reason=length даёт truncated_response. При наличии ошибки Recovery.finish сохраняет llm_failure в опорном поле. Приоритет получает passport_number среди полей-словарей, затем первое из таких полей, кроме report_text_complete. При их отсутствии используется self.target.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/model_json.py#_check_finish",
+        "OCR-document-parser/src/ocr_platform/services/model_json.py#Recovery",
+        "OCR-document-parser/src/ocr_platform/services/validation_service.py#profile_field_issues",
+        "OCR-document-parser/src/ocr_platform/services/validation_service.py#review_requirement"
+      ],
+      "category": "implementation"
+    },
+    {
+      "id": "budget",
+      "mode": "topic",
+      "title": "Бюджет LLM, повторы воркера и очередь",
+      "text": "BoundedAgent разрешает финализацию без инструментов только после исчерпания стандартного лимита запросов при наличии результатов инструментов и соблюдении лимита токенов. Если UsageLimitExceeded дошёл до _process_job, воркер фиксирует budget_exhausted и завершает запуск с ошибкой. Обычная ветвь повторной публикации задания здесь не применяется.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/agent_limits.py#BoundedAgent",
+        "OCR-document-parser/src/ocr_platform/workers/pipeline_worker.py#_process_job",
+        "docs/wiki/LLM_BUDGET_AND_QUEUE.md"
+      ],
+      "category": "implementation"
+    },
+    {
+      "id": "rtk-trace",
+      "category": "recommendation",
+      "mode": "topic",
+      "title": "РТК · диагностика при повреждённом тексте PDF",
+      "text": "При расхождении в имени или ИНН кредитора полезно сопоставить трассировку, текст заявления, реквизиты заявителя и источники обоих полей. Если в текстовом слое нет названия кредитора, стоит сверить изображение страницы. Если оно недоступно, отметь, что по одному текстовому слою вывод ограничен.",
+      "sources": [
+        "docs/wiki/RTK_CREDITOR_VERIFICATION.md",
+        "OCR-document-parser/docs/RUN_TRACES.md"
+      ]
+    },
+    {
+      "id": "vision-outcome",
+      "category": "recommendation",
+      "mode": "topic",
+      "title": "Vision · как отделить результат распознавания от текста документа",
+      "text": "Восстанови фактическую цепочку от исходного OCR и ответа Vision до выбора текста, повторного извлечения, резервного поиска, валидации, сохранения и ручной сверки. Технический успех вызова не означает успешного распознавания. Проверь возможность передать исход операции отдельно от текста. Сохрани исходник, подтверждённые поля, ограничения терминальных отказов и доступность разрешённого поиска. Само предположение о ложном complete не требует второго разбора документа. Проверь, был ли такой статус в версии обработки, наблюдалась ли ошибка и прошла ли она незамеченной через штатные проверки. Сравни только обработки с вызовом той же коррекции. При отсутствии истории не назначай частоту. Отметь, что подтверждено оригиналом.",
+      "sources": [
+        "OCR-document-parser/src/ocr_platform/services/extraction_agent.py#_correct_text_via_vision",
+        "OCR-document-parser/src/ocr_platform/observability/langfuse_prompts.py#get_vision_fallback_prompt"
+      ]
+    },
+    {
+      "id": "comments-why",
+      "mode": "always",
+      "category": "recommendation",
+      "title": "Комментарии объясняют причины решений",
+      "text": "Пиши код так, чтобы из имён и структуры было понятно, что он делает. В комментариях объясняй, почему выбрано решение, какое ограничение оно учитывает и от какой ошибки защищает. Избегай пересказа очевидных действий.",
+      "sources": [
+        "PROJECT-OWNER#comments-why"
+      ]
+    },
+    {
+      "id": "reuse-domain-logic",
+      "mode": "always",
+      "category": "requirement",
+      "title": "Единая реализация каждого правила обработки",
+      "text": "Не дублируй логику существующих механизмов. Перед проектированием найди, где уже принимается нужное решение, и укажи функцию и её потребителей. Используй её результат или вызови существующую функцию. Если механизму не хватает подтверждённого поведения, расширь его в одном месте либо выдели общую функцию для всех потребителей. Не копируй условия, списки исключений и регулярные выражения в соседний этап. Например, проверка ответа Vision должна использовать профильный разбор заявителя и его ИНН. При ревью проверь, что оба пути обращаются к одной реализации и одинаково трактуют один вход.",
+      "sources": [
+        "PROJECT-OWNER#reuse-domain-logic"
+      ]
+    }
+  ]
+}

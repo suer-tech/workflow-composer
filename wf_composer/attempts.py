@@ -20,7 +20,7 @@ def decide_output(ctx, outcome, reason=""):
             break
 
 
-def recommendations(ctx):
+def recommendations(ctx, *, included=()):
     """Only carry open, advisory findings to the next executor in this scope."""
     for entry in reversed(current_outputs(ctx.state)):
         if entry.get("story_id") not in (ctx.sid, None):
@@ -31,7 +31,7 @@ def recommendations(ctx):
             return "Story · Судья — " + entry["hierarchy_advice"]
         return "\n".join(f"{entry['phase']} · {r['reviewer']} — {r['feedback']}"
                          for r in entry.get("reviews", []) if r.get("findings") and not r.get("scope") and
-                         r.get("verdict") == "pass" and r.get("feedback"))
+                         r.get("verdict") == "pass" and r.get("feedback") and r["feedback"] not in included)
     return ""
 
 
@@ -72,9 +72,25 @@ def history(state, db=None, run_id=None):
     return rows
 
 
+def _references(story, key, prefixes):
+    # Older cards only stored inline IDs. These labels affect reports, never execution.
+    values = story.get(key)
+    if values is None:
+        values = []
+        tokens = story.get("description", "").replace("§ ", "§").replace(",", " ").replace(";", " ")
+        for token in tokens.split():
+            token = token.strip("().:[]{}*`")
+            for prefix in prefixes:
+                if token.startswith(prefix):
+                    start = token[len(prefix):].replace("–", "-").partition("-")[0]
+                    if all(part.isdecimal() for part in start.split(".")):
+                        values.append(token)
+                    break
+    return ", ".join(dict.fromkeys(values)) or "Не указано"
+
+
 def traceability(state):
     """Distinguish planned test references from results observed for the whole Story."""
-    import re
     stories=state.get("stories", [])
     if not stories or not state.get("hierarchical"):
         return []
@@ -85,12 +101,9 @@ def traceability(state):
            "| --- | --- | --- | --- | --- |"]
     for s in stories:
         sid=s["id"]
-        description=s.get("description","")
-        def refs(pattern):
-            return ", ".join(dict.fromkeys(re.findall(pattern,description))) or "Не указано"
-        requirement=refs(r"(?:§\s*\d+(?:\.\d+)*|\b(?:AC-|REQ-|R)\d+)(?:[–-](?:AC-|REQ-|R)?\d+)?")
-        tests=refs(r"\bT\d+(?:\.\d+)?(?:[–-]T?\d+)?\b")
-        decisions=refs(r"\b(?:D|ADR-)\d+(?:[–-](?:D|ADR-)?\d+)?\b")
+        requirement = _references(s, "requirement_ids", ("§", "AC-", "REQ-", "R"))
+        tests = _references(s, "test_ids", ("T",))
+        decisions = _references(s, "decision_ids", ("D", "ADR-"))
         answer=state.get("story_decisions",{}).get(sid)
         if answer:
             decisions+=" · пользователь · "+answer["at"]+" · "+(answer["note"] or "разрешено начало работы")

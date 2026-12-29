@@ -2,13 +2,47 @@
 import json
 import os
 from pathlib import Path
-import re
 import sys
 
 
-TOKEN = re.compile(r"""(?P<space>\s+)|(?P<comment>//[^\n]*|/\*[\s\S]*?(?:\*/|$))|"""
-                   r"""(?P<string>"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|"""
-                   r"""\x60(?:\\[\s\S]|[^\x60\\])*\x60)|[\w$]+|.""")
+def tokens(source):
+    """Yield (literal, line) while keeping quoted code opaque and comment lines counted."""
+    i, line = 0, 1
+    while i < len(source):
+        start = i
+        char = source[i]
+        if char.isspace():
+            line += char == "\n"
+            i += 1
+            continue
+        if source.startswith("//", i):
+            i = source.find("\n", i + 2)
+            if i < 0:
+                return
+            continue
+        if source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            if end < 0:
+                return
+            i = end + 2
+            line += source.count("\n", start, i)
+            continue
+        i += 1
+        if char in "\"'\x60":
+            while i < len(source):
+                current = source[i]
+                i += 1
+                if current == char:
+                    break
+                if current == "\\":
+                    i += 1
+        elif char.isalnum() or char in "_$":
+            while i < len(source) and (source[i].isalnum() or source[i] in "_$"):
+                i += 1
+        yield source[start:i], line
+        line += source.count("\n", start, i)
+
+
 RULES = {
     ("eval", "("): "dynamic-eval",
     ("new", "Function", "("): "dynamic-function",
@@ -18,14 +52,8 @@ EXCLUDED = {".git", ".wf-composer", ".venv", "node_modules"}
 
 
 def scan_file(path, root):
-    line = 1
     recent = []
-    for token in TOKEN.finditer(path.read_text(encoding="utf-8-sig")):
-        start = line
-        value = token.group()
-        line += value.count("\n")
-        if token.lastgroup in {"space", "comment"}:
-            continue
+    for value, start in tokens(path.read_text(encoding="utf-8-sig")):
         recent.append((value, start))
         recent = recent[-3:]
         for pattern, rule in RULES.items():

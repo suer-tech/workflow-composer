@@ -8,7 +8,7 @@ from uuid import UUID
 from .model_context import Prompt, part
 
 
-DOCUMENTS = ("context_pack.md", "architecture.md", "plan.md")
+DOCUMENTS = ("context_pack.md", "architecture.md", "plan.md", "test_design.md")
 
 
 def digest(text):
@@ -52,6 +52,7 @@ def _pi_messages(root, sid, workspace):
         return set()
     hashes = set()
     parent = None
+    last_stop = None
     with path.open(encoding="utf-8") as file:
         header = json.loads(next(file))
         if (header["type"] != "session" or header["version"] != 3 or
@@ -63,22 +64,25 @@ def _pi_messages(root, sid, workspace):
             if row["parentId"] != parent or row["type"] not in ("message", "model_change", "thinking_level_change"):
                 return set()
             parent = row["id"]
+            if row["type"] == "message" and row["message"]["role"] == "assistant":
+                last_stop = row["message"].get("stopReason")
             if row["type"] == "message" and row["message"]["role"] == "user":
                 content = row["message"]["content"]
                 if isinstance(content, str):
                     hashes.add(digest(content))
                 elif len(content) == 1 and content[0]["type"] == "text":
                     hashes.add(digest(content[0]["text"]))
-    return hashes
+    # A previous version may have saved an incomplete turn as successful.
+    # Reopening that history would replay an already exhausted context.
+    return None if last_stop == "length" else hashes
 
 
-def verified_history(previous, workspace, pi_home, model, prompt):
-    """None means the session file disappeared. An empty set requires full inputs."""
+def verified_history(previous, workspace, pi_home, model):
+    """None means start fresh. An empty set requires full inputs in this session."""
     if not previous.get("session_id") or not previous.get("documents") or previous.get("requested_model") != model:
         return set()
-    # Leave room for the assignment, tools and response. Usage is the last
-    # context measurement, never cumulative billing for a multi-step call.
-    remaining = previous.get("remaining_context", 0)
+    # Reuse is proven by the active transcript. A token estimate cannot tell
+    # us what was compacted and must not trigger resending large documents.
     try:
         sid = previous["session_id"]
         if pi_home is not None:
@@ -86,7 +90,9 @@ def verified_history(previous, workspace, pi_home, model, prompt):
         else:
             home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
             messages = _codex_messages((home / "sessions").resolve(), sid, workspace.resolve())
-        if remaining < len(prompt.encode("utf-8")) + 8192 or previous.get("last_message") not in messages:
+        if messages is None:
+            return None
+        if previous.get("last_message") not in messages:
             return set()
         return messages
     except FileNotFoundError:
@@ -95,14 +101,39 @@ def verified_history(previous, workspace, pi_home, model, prompt):
         return set()
 
 
-def prepare(prompt, previous, paths, verified, *, pi=False):
+_SHARED_INPUTS = {
+    "Инструкция роли": "Use the same phase instructions from this session.",
+    "Задача": "Continue the same task from this session.",
+    "Текущая Story": "Use the same Story and acceptance criteria from this session.",
+}
+
+
+def prepare(prompt, previous, paths, verified, *, pi=False, reuse_inputs=False):
     """Return the exact outbound message, private journal rows and pending receipts."""
     pieces = getattr(prompt, "parts", ())
-    if not any(p["artifact"] in DOCUMENTS and p["label"] == p["artifact"] for p in pieces):
+    if not pieces or not reuse_inputs and not any(
+            p["artifact"] in DOCUMENTS and p["label"] == p["artifact"] for p in pieces):
         return prompt, [], {}
     old = previous.get("documents", {})
     parts, rows, documents = [], [], {}
     for piece in pieces:
+        # A second step may reuse the exact same task and phase instruction.
+        # Only a validated user message in this model's active history counts.
+        label = piece["label"]
+        if reuse_inputs and label in _SHARED_INPUTS:
+            name = label + " · " + piece["source"]
+            text, ref = piece["text"], _SHARED_INPUTS[label]
+            version = digest(text)
+            prior = old.get(name, {})
+            if len(ref) < len(text) and prior.get("version") == version and prior.get("origin") in verified:
+                parts.append(part("В истории · " + label, piece["source"], ref, piece["before"]))
+                documents[name] = prior
+                rows.append(dict(name=name, version=version, mode="history",
+                                 characters=len(text), omitted=len(text)-len(ref)))
+            else:
+                parts.append(piece)
+                documents[name] = {"version": version}
+            continue
         name = piece["artifact"]
         if name not in DOCUMENTS or piece["label"] != name:
             parts.append(piece)
@@ -130,17 +161,9 @@ def prepare(prompt, previous, paths, verified, *, pi=False):
     return message, rows, documents
 
 
-def receipt(result, model, documents, snapshot, prompt):
+def receipt(result, model, documents, prompt):
     session = {k:result.get(k) for k in ("session_id", "session_usage")}
     if not documents or not session["session_id"]:
         return session
     session.update(requested_model=model, documents=documents, last_message=digest(prompt))
-    usage = snapshot.get("usage")
-    if isinstance(usage, list):
-        usage = usage[-1] if usage else None
-    window = snapshot.get("context_window")
-    if isinstance(usage, dict) and type(window) is int:
-        incoming, outgoing = usage.get("input_tokens"), usage.get("output_tokens")
-        if type(incoming) is int and incoming > 0 and type(outgoing) is int and outgoing >= 0:
-            session["remaining_context"] = window - incoming - outgoing
     return session

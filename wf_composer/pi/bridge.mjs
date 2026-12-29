@@ -2,7 +2,7 @@ import {createInterface} from "node:readline";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {ModelRuntime} from "@earendil-works/pi-coding-agent";
-import {diagnose,failure} from "./diagnostics.mjs";
+import {localError,diagnose,failure} from "./diagnostics.mjs";
 import {runAgent,capabilities} from "./agent.mjs";
 
 process.umask(0o077);
@@ -32,18 +32,18 @@ async function handle({action,provider,...data}) {
           if (question.type === "select") return "browser";
           if (question.type === "manual_code" && question.signal) {
             return new Promise((_,reject)=>{
-              const fail=()=>reject(new Error("cancelled"));
+              const fail=()=>reject(localError("cancelled"));
               signal.addEventListener("abort",fail,{once:true});
               question.signal.addEventListener("abort",fail,{once:true});
             });
           }
-          throw new Error("callback");
+          throw localError("cancelled");
         },
       });
     } else if (action === "logout") {
       await runtime.logout(provider);
     } else if (action === "run") {
-      if (!(await runtime.listCredentials()).some(c=>c.providerId===provider)) throw new Error("disconnected");
+      if (!(await runtime.listCredentials()).some(c=>c.providerId===provider)) throw localError("auth");
       return await runAgent(runtime,home,{provider,...data},emit);
     }
     const models = {}, parameters = {};
@@ -72,9 +72,20 @@ try {
       if (reply.checkId !== checkId) throw new Error("Missing check result");
       return reply.result;
     };
-    request.runCheck = args => query("check", args);
+    // Pi can request independent reads in parallel. Serialize the request/reply
+    // pairs on this single stdin stream so a response cannot reach another tool.
+    let pending = Promise.resolve();
+    function ask(operation, args) {
+      const current = pending.then(() => query(operation, args));
+      pending = current.catch(() => {});
+      return current;
+    }
+    request.runCheck = args => ask("check", args);
+    if(request.storyTools?.length) request.storyQuery = (name,args) => ask("journal",{name,args});
+    if(request.knowledge) request.readKnowledge = args => ask("knowledge",args);
+    if(request.ocrTools?.length) request.readOcr = (name,args) => ask("ocr",{name,args});
     if (request.liveDiff) request.diff = async () => {
-      const result = await query("diff");
+      const result = await ask("diff");
       if (typeof result?.diff !== "string") throw new Error("Cannot read current project diff");
       return result.diff;
     };

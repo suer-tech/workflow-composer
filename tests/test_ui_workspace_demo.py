@@ -57,7 +57,7 @@ def test_input_preview_follows_story_and_shows_current_phase(demo_page):
     expect(panel.locator("pre")).to_contain_text("[USER]")
     expect(panel.locator("pre")).to_contain_text("read_artifact")
     page.locator(".phase-close").click()
-    page.get_by_role("button", name="Журнал", exact=True).click()
+    page.get_by_role("button", name="Logs", exact=True).click()
     page.locator(".story-list summary").filter(has_text="STR-02").click()
     page.locator(".desktop-tab[data-view=graph]").click()
     build.click()
@@ -116,17 +116,18 @@ def test_desktop_tree_filters_and_phase_shortcut(demo_page):
 
 def test_board_quick_create_and_journal(demo_page):
     page = demo_page
+    expect(page.locator(".desktop-tab")).to_have_text(["Kanban","Workflow","Logs","Results"])
     for kind in ("Epic", "Story"):
         page.locator(".board-add summary").click()
         page.get_by_role("button", name="+ " + kind, exact=True).click()
         expect(page.get_by_role("dialog").get_by_label("Название", exact=True)).to_be_visible()
         page.keyboard.press("Escape")
         expect(page.get_by_role("dialog")).to_have_count(0)
-    page.get_by_role("button", name="Журнал", exact=True).click()
+    page.get_by_role("button", name="Logs", exact=True).click()
     expect(page.locator('[data-command-zone="inspector"]')).to_be_in_viewport()
     expect(page.get_by_role("tab", name="Live Log")).to_have_attribute("aria-selected", "true")
     expect(page.locator(".draft-map")).to_be_hidden()
-    page.get_by_role("button", name="Отчёты", exact=True).click()
+    page.get_by_role("button", name="Results", exact=True).click()
     expect(page.locator(".mon-command-workspace")).to_be_hidden()
     expect(page.locator(".run-reports")).to_be_visible()
     page.reload()
@@ -164,7 +165,8 @@ def test_draft_guards_and_modal_style(demo_page):
     panel = page.locator("dialog[open]").first
     style = """node => [getComputedStyle(node).borderColor,
         getComputedStyle(node, '::backdrop').backgroundColor]"""
-    page.get_by_role("button", name="Новая задача").click()
+    page.locator(".folder-heading").first.hover()
+    page.locator(".folder-heading [aria-haspopup=dialog]").first.click()
     creation = panel.evaluate(style)
     page.get_by_label("Название", exact=True).fill("Черновик")
     page.get_by_label("Описание", exact=True).fill("Нужно сохранить")
@@ -188,9 +190,93 @@ def test_draft_guards_and_modal_style(demo_page):
     expect(page.get_by_role("button", name="Epic EPIC-01 · Мои изменения")).to_be_visible()
 
 
+def test_project_navigation_belongs_to_selected_folder(demo_page):
+    import re
+    page=demo_page
+    page.locator("#open-settings").click()
+    for label in ("Задачи","Командный центр"):
+        expect(page.locator("#settings-menu").get_by_role("button",name=label,exact=True)).to_have_count(0)
+    page.keyboard.press("Escape")
+    trigger=page.get_by_role("button",name="Разделы проекта · Orbit Console")
+    expect(trigger).to_have_css("opacity","0")
+    trigger.focus()
+    page.keyboard.press("Enter")
+    menu=page.locator("#project-menu-orbit")
+    expect(menu).to_be_in_viewport(ratio=1)
+    expect(menu.get_by_role("button",name="Задачи")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(menu.get_by_role("button",name="Командный центр")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page).to_have_url(re.compile("p=orbit&v=graph&t="))
+    expect(menu).to_be_hidden()
+    page.set_viewport_size({"width":390,"height":810})
+    page.locator("#expand-sidebar").click()
+    page.get_by_role("button",name="Разделы проекта · Atlas Platform").click()
+    atlas=page.locator("#project-menu-atlas")
+    expect(atlas).to_be_in_viewport(ratio=1)
+    atlas.get_by_role("button",name="Задачи").click()
+    expect(page).to_have_url(re.compile("p=atlas&v=tasks"))
+    expect(page.locator("#expand-sidebar")).to_have_attribute("aria-expanded","false")
+
+
+def test_sidebar_width_and_icon_actions(demo_page):
+    page = demo_page
+    page.set_default_timeout(6000)
+    side, grip = page.locator("#sidebar"), page.locator("#sidebar-resize")
+    expect(side.locator(".projects-heading")).to_have_text("Projects")
+    search = side.locator("#open-commands")
+    expect(search).to_have_accessible_name("Поиск задач и команд")
+    expect(search).to_have_text("")
+    search.click()
+    expect(page.locator("#command-dialog")).to_be_visible()
+    page.keyboard.press("Escape")
+    original = side.bounding_box()["width"]
+    x = grip.bounding_box()["x"] + 5
+    page.mouse.move(x, 270)
+    page.mouse.down()
+    page.mouse.move(x + 75, 270, steps=4)
+    page.mouse.up()
+    wide = side.bounding_box()["width"]
+    assert abs(wide - original - 75) < 1
+    page.reload()
+    expect(side).to_have_css("width", f"{wide:g}px")
+    grip.press("ArrowRight")
+    assert side.bounding_box()["width"] == wide + 10
+    page.set_viewport_size({"width":390,"height":810})
+    expect(grip).to_be_hidden()
+    page.set_viewport_size({"width":1337,"height":889})
+    grip.dblclick()
+    assert side.bounding_box()["width"] == original
+
+
+def test_sidebar_settings_menu_keyboard_and_mobile(demo_page):
+    page=demo_page
+    trigger=page.locator("#open-settings")
+    menu=page.locator("#settings-menu")
+    expect(menu).to_be_hidden()
+    trigger.focus()
+    page.keyboard.press("Enter")
+    expect(menu.get_by_role("button",name="Настройки проекта")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(menu.get_by_role("button",name="Аналитика")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(trigger).to_be_focused()
+    page.set_viewport_size({"width":390,"height":810})
+    page.locator("#expand-sidebar").click()
+    trigger.click()
+    expect(menu).to_be_in_viewport(ratio=1)
+    menu.locator("#theme").click()
+    expect(menu).to_be_visible()
+    expect(page.locator("html")).to_have_class("paper-theme")
+    menu.get_by_role("button",name="Модели",exact=True).click()
+    expect(menu).to_be_hidden()
+    expect(page.get_by_role("dialog",name="Модели и подключения")).to_be_visible()
+
+
 def test_prompt_discard_on_escape_role_and_navigation(demo_page):
     page = demo_page
     page.get_by_role("button", name="Открыть пульт").click()
+    page.get_by_role("button", name="Настройки", exact=True).click()
     page.get_by_role("button", name="Настройки проекта").click()
     prompt = page.get_by_label("Текст промпта")
     prompt.fill("Важная правка")
@@ -214,6 +300,7 @@ def test_prompt_discard_on_escape_role_and_navigation(demo_page):
     page.get_by_role("button", name="Вернуться в пульт").click()
     page.get_by_role("button", name="Закрыть без сохранения").click()
     expect(page.locator("#project-tool")).not_to_be_visible()
+    page.get_by_role("button", name="Настройки", exact=True).click()
     page.get_by_role("button", name="Аналитика", exact=True).click()
     page.get_by_text("Тарифы моделей", exact=True).click()
     page.get_by_label("Название модели").fill("demo-model")
@@ -223,8 +310,11 @@ def test_prompt_discard_on_escape_role_and_navigation(demo_page):
     page.keyboard.press("Escape")
     page.get_by_role("button", name="Закрыть без сохранения").click()
     page.get_by_role("button", name="Все задачи").click()
+    page.get_by_role("button", name="Настройки", exact=True).click()
     page.get_by_role("button", name="Настройки проекта").click()
     prompt.fill("Другая правка")
+    page.locator(".folder-heading").first.hover()
+    page.locator(".project-menu-trigger").first.click()
     page.get_by_role("button", name="Задачи", exact=True).click()
     page.get_by_role("button", name="Продолжить редактирование").click()
     expect(prompt).to_have_value("Другая правка")

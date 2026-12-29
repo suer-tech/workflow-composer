@@ -84,6 +84,9 @@ class ScriptedCodex:
             response = '["What is the expected output?"]'
         elif "Implement this story in the worktree" in prompt:
             assignment = prompt.partition("Current story: ")[2].partition("\n")[0]
+            # A flat task emits its assignment once, with only the ID in the synthetic story.
+            if assignment and set(json.loads(assignment))=={"id"}:
+                assignment=prompt.partition("Task: ")[2].partition("\n")[0]
             first = assignment.find("FIRST_ASSIGNMENT")
             second = assignment.find("SECOND_ASSIGNMENT")
             if first >= 0 and (second < 0 or first < second):
@@ -102,6 +105,12 @@ class ScriptedCodex:
             else:
                 target.write_text(value, encoding="utf-8")
                 response = f"Wrote {story}.txt"
+        elif "Verify · анализ результатов" in prompt:
+            second = Path(workspace) / "second.txt"
+            if second.is_file() and second.read_text() != "complete":
+                response = json.dumps(dict(route="build", reason="Complete the second assignment"))
+            else:
+                response = json.dumps(dict(route="review", reason="Both available assignments are complete"))
         elif "Classify changes to DDD Core" in prompt:
             response = json.dumps({"core_changed": False, "contract_changed": False})
         else:
@@ -145,7 +154,7 @@ class AcceptanceFlow(unittest.TestCase):
             self.assertEqual((workspace / f"{stem}.txt").read_text(), "complete")
 
         self.assertEqual(runner.builds, ["first", "second", "second"])
-        self.assertEqual(len(set(runner.sessions["second"])), 1)
+        self.assertEqual(len(set(runner.sessions["second"])), 2)  # Return to Build starts a new session.
         self.assertNotEqual(runner.sessions["first"][0], runner.sessions["second"][0])
         self.assertEqual(len(decisions), 1)
         self.assertTrue(calls)

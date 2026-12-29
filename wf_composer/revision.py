@@ -16,6 +16,8 @@ SHARED = {"enrich", "architect", "plan"}
 
 def previous_output(state, step):
     phase, sid = step["phase"], step["story_id"]
+    if step.get("recheck") and phase == "verify":
+        return None  # The accepted agent route requests new measurements, not a document revision.
     if phase not in OUTPUTS or not (step.get("return_from") or step.get("revise")):
         return None
     if phase in ("verify", "review") and step.get("return_from") != phase:
@@ -35,7 +37,7 @@ def prepare_revision(ctx):
     ctx.previous = None
     output = previous_output(ctx.state, step)
     if output is None:
-        if step.get("revision_of") or step.get("return_from") == ctx.phase:
+        if step.get("revision_of") or step.get("return_from") == ctx.phase and not step.get("recheck"):
             raise ValueError("Не найден предыдущий результат для доработки.")
         return
     if ctx.phase in ("verify", "review") and output.get("snapshot") != ctx.state.get("snapshot"):
@@ -95,18 +97,19 @@ def section_mode(ctx):
 
 def section_index(ctx):
     import hashlib
-    import re
+    from .text_formats import fence_marker
     text = ctx.previous["files"][OUTPUTS[ctx.phase][0]]
     chunks = {}
     fence = None
     for line in text.splitlines(keepends=True):
-        marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})",line)
+        marker = fence_marker(line)
         if marker:
             if not fence:
-                fence=marker[1]
-            elif marker[1].startswith(fence):
-                fence=None
-        if not chunks or not fence and re.match(r"^#{1,6}\s", line):
+                fence = marker
+            elif marker.startswith(fence) and not line.strip()[len(marker):]:
+                fence = None
+        heading = len(line) - len(line.lstrip("#"))
+        if not chunks or not fence and 1 <= heading <= 6 and line[heading:heading+1].isspace():
             key = "K"+str(len(chunks)+1)
             chunks[key]=""
         chunks[key]+=line

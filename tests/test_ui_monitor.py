@@ -149,7 +149,7 @@ class MonitorBrowserTests(unittest.TestCase):
     def test_running_browser_row_is_replaced_and_story_survives_reload(self):
         self.seed_waiting_run()
         self.visit("monitor")
-        self.page.get_by_role("button", name="Журнал", exact=True).click()
+        self.page.get_by_role("button", name="Logs", exact=True).click()
         self.page.get_by_role("tab", name="Browser", exact=True).click()
         feed = self.page.locator(".mon-feed")
         expect(feed.locator("li")).to_have_count(2)
@@ -178,7 +178,7 @@ class MonitorBrowserTests(unittest.TestCase):
         expect(waiting).to_contain_text("Ожидает решения")
         self.assertEqual(parse_qs(urlsplit(self.page.url).fragment)["v"], ["tasks"])
         self.page.get_by_role("button", name="Открыть пульт").click()
-        self.page.get_by_role("button", name="Журнал", exact=True).click()
+        self.page.get_by_role("button", name="Logs", exact=True).click()
         self.page.get_by_role("tab", name="Diff", exact=True).click()
         expect(self.page.get_by_text("Для этой задачи рабочее дерево недоступно.")).to_be_visible()
         self.assertEqual(self.errors, [])
@@ -190,7 +190,7 @@ class MonitorBrowserTests(unittest.TestCase):
                             VALUES ('r','S3',?,?,'ok')""",
                             [(str(i), dump({"op": "read"})) for i in range(105)])
         self.visit("monitor")
-        self.page.get_by_role("button", name="Журнал", exact=True).click()
+        self.page.get_by_role("button", name="Logs", exact=True).click()
         self.page.get_by_role("tab", name="Browser", exact=True).click()
         feed = self.page.locator(".mon-feed")
         expect(feed.locator("li")).to_have_count(107, timeout=10000)
@@ -226,7 +226,7 @@ class MonitorBrowserTests(unittest.TestCase):
         expect(step).to_be_visible()
         page.get_by_role("button",name="К решению · Enrich").click()
         expect(page.locator(".mon-decisions :focus")).to_have_count(1)
-        page.get_by_role("button", name="Журнал", exact=True).click()
+        page.get_by_role("button", name="Logs", exact=True).click()
         expect(page.locator(".mon-graph")).to_be_hidden()
         stories = page.locator("[data-command-zone=stories]")
         expect(stories).to_contain_text(binding["branch"])
@@ -298,7 +298,7 @@ class MonitorBrowserTests(unittest.TestCase):
         expect(self.page.locator(".project-task-select")).to_contain_text(second["id"])
         self.page.locator(f'#project-tree .side-task[data-id="{self.task["id"]}"]').click()
         self.page.get_by_role("button", name="Открыть пульт").click()
-        self.page.get_by_role("button", name="Журнал", exact=True).click()
+        self.page.get_by_role("button", name="Logs", exact=True).click()
         self.page.get_by_role("tab", name="Diff", exact=True).click()
         output = self.page.get_by_role("tabpanel", name="Diff").locator(".mon-output pre")
         expect(output).to_contain_text("+new line")
@@ -325,10 +325,10 @@ class MonitorBrowserTests(unittest.TestCase):
         expect(page.locator(".mon-command-workspace")).to_be_hidden()
         expect(page.locator(".run-reports")).to_be_hidden()
         expect(page.locator(".mon-trace")).to_have_count(0)
-        page.get_by_role("button", name="Отчёты", exact=True).click()
+        page.get_by_role("button", name="Results", exact=True).click()
         expect(page.locator(".run-reports")).to_be_visible()
         self.assertFalse(any("/events?after=" in url or "/browser?" in url for url in requested))
-        page.get_by_role("button", name="Журнал", exact=True).click()
+        page.get_by_role("button", name="Logs", exact=True).click()
         events = page.locator(".mon-list")
         expect(events).to_contain_text("Строка 1000")
         self.assertLessEqual(events.locator(":scope > li").count(), 150)
@@ -338,10 +338,35 @@ class MonitorBrowserTests(unittest.TestCase):
         expect(events).to_contain_text("Строка 0")
         page.locator(".desktop-tab[data-view=graph]").click()
         expect(events).to_be_hidden()
-        page.get_by_role("button", name="Журнал", exact=True).click()
+        page.get_by_role("button", name="Logs", exact=True).click()
         expect(page.get_by_label("Фаза журнала")).to_have_value("plan")
         self.assertEqual(sum("/events?after=0" in url for url in requested), 1)
         self.assertEqual(self.errors, [])
+
+    def test_selected_story_map_follows_draft_and_measurements(self):
+        self.seed_waiting_run()
+        self.visit("monitor")
+        observed = self.page.evaluate("""async () => {
+            const {runReports}=await import('/run-reports.js');
+            let body="initial", calls=0;
+            const ctx={demo:true,api:async()=>{calls++;return {content:body}}};
+            const reports=runReports(ctx,"/mock",()=>true);
+            const file={name:"test_paths.md",story_id:"S1",path:"a",version:"0"};
+            const update=async()=>{
+                reports.update({artifacts:[file,{...file,story_id:"S2",path:"b"}],status:"running"});
+                await Promise.resolve();
+            };
+            await update();
+            reports.section.querySelector('[data-path="a"]').click();
+            await Promise.resolve();
+            const seen=()=>reports.section.querySelector(".mon-output pre").textContent;
+            const values=[seen()];
+            file.path="new";body="draft";await update();values.push(seen());
+            file.version="1";body="measured";await update();values.push(seen());
+            await update();
+            return [values,calls];
+        }""")
+        self.assertEqual(observed, [["initial", "draft", "measured"], 3])
 
     def test_artifacts_report_and_mobile_monitor(self):
         self.seed_waiting_run()
@@ -349,7 +374,8 @@ class MonitorBrowserTests(unittest.TestCase):
         folder = workspace / ".wf-composer" / "runs" / "r"
         folder.mkdir(parents=True, exist_ok=True)
         files = {}
-        for name, body in [("plan.md", "План <script>"), ("summary_report.md", "Итоги выполнения")]:
+        for name, body in [("plan.md", "План <script>"), ("summary_report.md", "Итоги выполнения"),
+                           ("test_paths.md", "flowchart TD\nA --> B"), ("branch-report.json", "{}")]:
             (folder / name).write_text(body, encoding="utf-8")
             files[name] = (folder / name).relative_to(workspace).as_posix()
         with self.store.transaction() as con:
@@ -360,8 +386,11 @@ class MonitorBrowserTests(unittest.TestCase):
             with self.subTest(width=width):
                 self.page.set_viewport_size({"width": width, "height": height})
                 self.visit("monitor")
-                self.page.get_by_role("button", name="Отчёты", exact=True).click()
+                self.page.get_by_role("button", name="Results", exact=True).click()
                 expect(self.page.locator(".mon-command-workspace")).to_be_hidden()
+                self.page.get_by_role("button", name="Карта ветвлений", exact=True).click()
+                expect(self.page.locator(".mon-output")).to_contain_text("A --> B")
+                expect(self.page.get_by_role("button", name="Замеры pytest", exact=True)).to_be_visible()
                 expect(self.page.locator(".mon-graph")).to_be_hidden()
                 self.page.get_by_role("button", name="plan.md", exact=True).click()
                 expect(self.page.locator(".mon-output pre")).to_have_text("План <script>")
@@ -435,7 +464,7 @@ class MonitorBrowserTests(unittest.TestCase):
         action.select_option("accept")
         confirm.click()
         expect(self.page.locator(".mon-meta")).to_contain_text("Завершён", timeout=15000)
-        self.page.get_by_role("button", name="Отчёты", exact=True).click()
+        self.page.get_by_role("button", name="Results", exact=True).click()
         self.page.get_by_role("button", name="Открыть отчёт").click()
         expect(self.page.locator(".mon-report")).to_contain_text(self.task["id"])
         self.assertIn("План с критерием", review_inputs[-1])

@@ -4,7 +4,6 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
-import re
 import unicodedata
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -20,7 +19,8 @@ def _text(value, label):
 
 def _slug(text):
     normalized = unicodedata.normalize("NFKC", text).casefold()
-    return re.sub(r"[\W_]+", "-", normalized).strip("-")[:48].rstrip("-")
+    words = "".join(c if c.isalnum() else " " for c in normalized).split()
+    return "-".join(words)[:48].rstrip("-")
 
 
 def _project_result(row, initialized=None):
@@ -88,12 +88,12 @@ def open_project(store, path, *, key=None, name=None, timezone="", init_git=Fals
                     raise ValueError(f"Unknown timezone: {timezone}") from exc
             if key is not None:
                 key = _text(key, "key").upper()
-                if not re.fullmatch(r"[A-Z0-9][A-Z0-9_]{0,31}", key):
+                if len(key)>32 or not key.isascii() or not key[0].isalnum() or not key.replace("_","").isalnum():
                     raise ValueError("Invalid project key")
                 if conn.execute("SELECT 1 FROM projects WHERE key=?", (key,)).fetchone():
                     raise ValueError("Project key already in use")
             else:
-                prefix = re.sub(r"[^A-Z0-9]", "", name.upper())[:16] or "PROJ"
+                prefix = "".join(c for c in name.upper() if c.isascii() and c.isalnum())[:16] or "PROJ"
                 key = prefix
                 suffix = 2
                 while conn.execute("SELECT 1 FROM projects WHERE key=?", (key,)).fetchone():
@@ -130,17 +130,25 @@ def list_projects(store):
 
 def create_task(store, project_id, prompt, *, slug=None):
     """Allocate and persist the next project task number in one transaction."""
+    with store.transaction() as conn:
+        return insert_task(conn, project_id, prompt, slug=slug)
+
+
+def insert_task(conn, project_id, prompt, *, slug=None):
+    """Also used when a monitoring finding and its task must commit together."""
     _text(prompt, "prompt")
     normalized = _slug(_text(slug, "slug")) if slug is not None else _slug(prompt)
     normalized = normalized or "task"
-    with store.transaction() as conn:
-        project = _require_project(conn, project_id)
-        number = project["next_number"]
-        task_id = f"{project['key']}-{number}-{normalized}"
-        conn.execute("INSERT INTO tasks(id,project_id,prompt,number,slug) VALUES(?,?,?,?,?)",
-                     (task_id, project_id, prompt, number, normalized))
-        conn.execute("UPDATE projects SET next_number=? WHERE id=?", (number + 1, project_id))
-        return dict(conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
+    project = _require_project(conn, project_id)
+    number = project["next_number"]
+    task_id = f"{project['key']}-{number}-{normalized}"
+    conn.execute("INSERT INTO tasks(id,project_id,prompt,number,slug) VALUES(?,?,?,?,?)",
+                 (task_id, project_id, prompt, number, normalized))
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_workflows'").fetchone():
+        conn.execute("""INSERT INTO workflow_configs(task_id,config_json)
+                        SELECT ?,config_json FROM project_workflows WHERE project_id=?""", (task_id, project_id))
+    conn.execute("UPDATE projects SET next_number=? WHERE id=?", (number + 1, project_id))
+    return dict(conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
 
 
 def get_task(store, task_id):

@@ -4,10 +4,11 @@ if(location.hash) {
   sessionStorage.setItem("phone",token);
   history.replaceState(null,"","/");
 }
-const names={enrich:"Enrich",plan:"Plan",architect:"Architect",test_first:"Test-First",build:"Build",verify:"Verify",review:"Review",approve:"Approve",complete:"Поставка"};
-const stages={revision:"Доработка артефакта",briefing:"Брифинг",panel_engineer:"Инженер",panel_product_owner:"Владелец продукта",panel_tester:"Тестировщик",
-  scope_hierarchy:"Проверка объёма Story",scope_graph:"Проверка карты тестов",
-  synthesis:"Сводка",research:"Исследование кода",gate:"Проверка результата",classification:"Классификация",tests:"Тесты",decomposition:"Разбиение на Story"};
+const names={enrich:"Enrich",plan:"Plan",architect:"Architect",test_first:"Test-First",build:"Build",verify:"Verify",review:"Review",approve:"Approve",complete:"Завершение"};
+const stages={revision:"Доработка артефакта",ocr_agent:"Диагностика",ocr_gate:"Проверка диагноза",route:"Выбор маршрута",route_gate:"Проверка маршрута",route_research:"Доисследование",briefing:"Брифинг",panel_engineer:"Инженер",panel_product_owner:"Владелец продукта",panel_tester:"Тестировщик",
+  update_map:"Обновление карты ветвлений",verify_scope:"Охват проверок",
+  incident_replay:"Воспроизведение инцидента",verify_analysis:"Анализ результатов",review_analysis:"Анализ заключений",environment_setup:"Подготовка окружения",environment_recovery:"Восстановление окружения",scope_check:"Перепроверка замечания",scope_hierarchy:"Проверка объёма Story",scope_graph:"Проверка карты ветвлений",
+  synthesis:"Сводка",knowledge:"Отбор правил",research:"Исследование кода",gate:"Проверка результата",classification:"Классификация изменений",tests:"Написание тестов",decomposition:"Разбиение на Epic и Story"};
 const status={running:"В работе",waiting:"Ждёт решения",failed:"Ошибка",ok:"Готово",interrupted:"Прервано",stopped:"Остановлено",done:"Завершено"};
 const actions={pause:"Приостановить",retry:"Повторить",resume:"Продолжить",answer:"Ответить",accept:"Принять контекст",edit:"Сохранить правки",
   finish_brief:"Завершить с открытыми вопросами",more_questions:"Разрешить ещё один раунд"};

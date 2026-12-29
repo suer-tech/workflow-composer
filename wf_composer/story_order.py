@@ -12,6 +12,10 @@ def metadata(story):
         if type(story["requires_approval"]) is not bool:
             raise ValueError("requires_approval должен быть логическим значением")
         fields["requires_approval"] = story["requires_approval"]
+    for key in ("requirement_ids", "test_ids", "decision_ids"):
+        refs = story.get(key)
+        if isinstance(refs, list):
+            fields[key] = list(dict.fromkeys(x.strip() for x in refs if isinstance(x,str) and x.strip()))
     return fields
 
 

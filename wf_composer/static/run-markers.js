@@ -1,3 +1,5 @@
+import {qualityRouteLabel,environmentTitle} from "./transition-plan.js";
+
 // Use the runtime queue for the next step. A previous completion may already
 // have been invalidated by a correction or a selective return from Approve.
 const states = {
@@ -5,10 +7,28 @@ const states = {
   queued:"В очереди", rework:"На доработке", done:"Завершено", stopped:"Остановлено",
 };
 
-function activeStep(phase, progress, decision) {
+export function preparingEnvironment(stage,decision) {
+  return stage==="environment_setup" || decision==="check_scope";
+}
+
+// Setup precedes the first enabled component. Keep its actual name in the tooltip
+// without turning it into another step or recording the upcoming step as passed.
+export function preparationBar(lane) {
+  const bar=lane?.querySelector(".workflow-steps > [data-step]:not([data-active=false]):not([hidden])");
+  if(bar && !bar.hasAttribute("data-preparing")) {
+    bar.dataset.preparing="";
+    bar.dataset.detail=[environmentTitle,bar.dataset.detail].filter(Boolean).join(" · ");
+    bar.setAttribute("aria-description",environmentTitle);
+  }
+  return bar;
+}
+
+export function activeStep(phase, progress, decision) {
   const {stage,reviewer,check,output}=progress;
   const kind=decision?.kind || "";
+  if (preparingEnvironment(stage,kind)) return null;
   if (kind==="hierarchy") return "decomposition_approval";
+  if (["route","route_gate","route_research"].includes(stage) || kind==="factory_route") return "route";
   if (kind==="manual_hierarchy" || stage==="decomposition") return "decomposition_mode";
   if (kind==="brief_answer" || kind==="brief_round") return "briefing";
   if (kind==="context_edit") return "enrichment";
@@ -16,19 +36,24 @@ function activeStep(phase, progress, decision) {
   if (kind.startsWith("metric_")) return "threshold:"+kind.slice(7);
   if (kind==="manual_review" || kind==="offer_review") return "verdict";
   if (stage==="scope_hierarchy" || stage==="scope_graph") return stage;
-  if (stage==="gate" && reviewer) return "reviewer:"+reviewer;
+  if ((stage==="gate" || stage==="ocr_gate") && reviewer) return "reviewer:"+reviewer;
   if (phase==="verify") {
-    if (output || stage==="revision") return "results";
+    if (stage==="incident_replay") return stage;
+    if (output || stage==="revision" || stage==="verify_analysis") return "verify_analysis";
     if (check) return "check:"+check;
+    if (stage==="update_map" || stage==="verify_scope") return stage;
     if (kind.startsWith("register_")) return "check:"+kind.slice(9);
     if (stage==="tests") return "post_code";
   }
   if (phase==="review") {
     if (stage==="revision" && reviewer) return "role:"+reviewer;
-    if (output || stage==="revision") return "verdict";
+    if (output || stage==="revision" || stage==="review_analysis") return "verdict";
     if (reviewer) return reviewer==="adversarial" ? reviewer : "role:"+reviewer;
   }
   if (phase==="enrich") {
+    if (stage==="cause_analysis" || stage==="independent") return "cause_analysis";
+    if (stage==="ocr_agent" || kind==="ocr_decision") return "ocr_agent";
+    if (stage==="knowledge") return "use_kb";
     if (stage==="research") return "code_research";
     if (stage==="briefing" || stage?.startsWith("panel_") || stage==="synthesis") return "briefing";
     if (output || stage==="revision") return "enrichment";
@@ -121,6 +146,26 @@ function waitingQueue(entries, parents, key, expanded, resize) {
   return panel;
 }
 
+const conditionalSteps=new Set(["classification","update_map","verify_scope","decomposition_mode",
+  "decomposition_approval","human","adversarial","incident_replay","ocr_agent","use_kb","code_research","cause_analysis"]);
+
+function markPassed(bars,phase,passed,activeKey,observed,failedChecks) {
+  const cursor=bars.findIndex(bar=>bar.dataset.step===activeKey);
+  for(const [index,bar] of bars.entries()) {
+    const key=bar.dataset.step;
+    if(activeKey==="ocr_gate") {
+      // The diagnostic judge shares the final judge's row, before research.
+      if(!["ocr_agent","use_glossary","use_kb"].includes(key)) continue;
+    } else if(!passed && index>=cursor) continue;
+    if(bar.dataset.runState) continue;
+    if(phase==="verify" && key.startsWith("check:") && failedChecks?.includes(key.slice(6))) continue;
+    if(["gate","language","trigger"].includes(key)) continue;
+    if(conditionalSteps.has(key) && !observed.has(phase+"/"+key)) continue;
+    bar.dataset.progress="passed";
+    bar.setAttribute("aria-description","Этап пройден");
+  }
+}
+
 export function drawRunMarkers(route,run,events,expanded=new Map(),resize=()=>{}) {
   const info=run.map_progress ?? {};
   const lanes=new Map([...route.querySelectorAll("[data-lane]")].map(lane=>[lane.dataset.lane,lane]));
@@ -131,7 +176,12 @@ export function drawRunMarkers(route,run,events,expanded=new Map(),resize=()=>{}
   let previousStep;
   const lastSteps=new Map();
   const observed=new Set();
+  const decisions=new Map();
   for (const event of events) {
+    if(["build","verify","review"].includes(event.phase) && (run.story_id==null || (event.story_id ?? event.payload?.story_id)===run.story_id)) {
+      if(event.kind==="phase_started") decisions.delete(event.phase);
+      if(event.kind===event.phase+"_route") decisions.set(event.phase,event);
+    }
     if(event.kind==="transition" || event.kind==="phase_started") previousStep=null;
     if(event.kind==="call_started") previousStep=activeStep(event.phase,{
       stage:event.call?.stage,reviewer:event.payload?.reviewer ?? event.call?.agent,
@@ -158,27 +208,44 @@ export function drawRunMarkers(route,run,events,expanded=new Map(),resize=()=>{}
   const grouped=new Map();
   const pending=new Set(info.pending);
   const stepKey=activeStep(current,info,run.decision);
+  // Enrich normally selects project rules inside research or the OCR summary.
+  // A standalone knowledge call is only used when those stages are absent.
+  const excluded=run.config?.phases?.enrich?.input_exclusions?.executor ?? [];
+  const embeddedRules=!observed.has("enrich/use_kb") && !excluded.includes("rules") &&
+    (info.has_rules!==false || info.knowledge_reads>0) &&
+    (observed.has("enrich/code_research") || observed.has("enrich/ocr_agent"));
+  const diagnosis=observed.has("enrich/ocr_agent");
+  const rulesInDiagnosis=diagnosis && (info.knowledge_reads>0 ||
+    run.artifacts?.some(a=>a.name==="diagnosis.md"));
+  if(embeddedRules && (rulesInDiagnosis || events.some(e=>e.phase==="enrich" && e.kind==="phase_output")))
+    observed.add("enrich/use_kb");
+  const preparing=preparingEnvironment(info.stage,run.decision?.kind);
   const activeStatus=run.decision?.kind==="manual_pause" ? "paused" : run.status;
   const steps=new Map();
   for(const [phase,lane] of lanes) {
     const bars=[...lane.querySelectorAll(".workflow-steps > [data-step]:not([data-active=false])")];
+    const decision=decisions.get(phase);
+    if (decision) {
+      const step=bars.find(bar=>bar.dataset.step===(phase==="build"?"reviewer:judge":activeStep(phase,{output:true})));
+      const {reason,story_id}=decision.payload;
+      const title=decision.payload.actor==="human"?"Решение человека":phase==="build"?"Судья Build":"Выбор агента";
+      if (step) step.dataset.detail=[title,decision.story_id ?? story_id,qualityRouteLabel(decision.payload),reason].filter(Boolean).join(" · ");
+    }
     steps.set(phase,bars);
     const passed=lane.querySelector("h4")?.matches("[data-progress=passed],[data-story-passed]") ||
       (phase==="commit" && run.status==="done" && run.delivery?.commit);
     const activeKey=lane.hasAttribute("data-editing") && stepKey?.startsWith("threshold:") ? "thresholds" : stepKey;
-    const cursor=phase===current ? bars.findIndex(bar=>bar.dataset.step===activeKey) : -1;
-    for (const [index,bar] of bars.entries()) {
-      if (!passed && index>=cursor) continue;
-      const key=bar.dataset.step;
-      if (phase==="verify" && current===phase && key.startsWith("check:") &&
-          info.failed_checks?.includes(key.slice(6))) continue;
-      // Settings rows are not work. Conditional steps can be skipped entirely.
-      if (["gate","language","trigger"].includes(key)) continue;
-      if (["classification","decomposition_mode","decomposition_approval","human","adversarial"].includes(key)
-          && !observed.has(phase+"/"+key)) continue;
-      bar.dataset.progress="passed";
-      bar.setAttribute("aria-description","Этап пройден");
+    if(phase==="enrich" && embeddedRules) {
+      const rules=bars.find(bar=>bar.dataset.step==="use_kb");
+      if(rules) rules.dataset.detail=[
+        diagnosis ? "Правила доступны с диагностики. Отдельный вызов для отбора не требуется." :
+          "Отбор правил в ходе исследования кода",
+        info.knowledge_reads>0 && "Прочитано по запросу · "+info.knowledge_reads,
+      ].filter(Boolean).join(" · ");
     }
+    const cursor=info.stage==="ocr_gate" && phase===current ? "ocr_gate" : activeKey;
+    markPassed(bars,phase,passed,phase===current ? cursor : null,observed,
+      phase===current ? info.failed_checks : null);
   }
 
   for(const story of items) {
@@ -195,8 +262,8 @@ export function drawRunMarkers(route,run,events,expanded=new Map(),resize=()=>{}
     const bars=steps.get(phase);
     let target=active ? stepKey : next ? null : lastSteps.get(completed.has(id) ? id : null);
     if(lane.hasAttribute("data-editing") && target?.startsWith("threshold:")) target="thresholds";
-    const bar=bars.find(b=>b.dataset.step===target) ||
-      (status==="done" ? bars.at(-1) : bars[0]) || lane.querySelector("h4");
+    const bar=(active && preparing ? preparationBar(lane) : bars.find(b=>b.dataset.step===target) ||
+      (status==="done" ? bars.at(-1) : bars[0])) || lane.querySelector("h4");
     if(!grouped.has(bar)) grouped.set(bar,[]);
     const placement={story,status,active,rank:active ? 0 : next ? 1 : 2};
     grouped.get(bar).push(placement);
@@ -224,7 +291,8 @@ export function drawRunMarkers(route,run,events,expanded=new Map(),resize=()=>{}
     const compact=waiting.length>=4;
     for(const entry of entries) {
       if(compact && entry.status==="queued" && !entry.active) continue;
-      row.append(markerPair(entry,parents.get(entry),taskOnly));
+      const caption=entry.active && preparing ? states[entry.status]+" · "+environmentTitle : undefined;
+      row.append(markerPair(entry,parents.get(entry),taskOnly,caption));
     }
     if(compact) {
       const key=JSON.stringify([run.run_id,lane.dataset.lane,row.dataset.forStep]);
@@ -233,13 +301,13 @@ export function drawRunMarkers(route,run,events,expanded=new Map(),resize=()=>{}
     bar.dataset.runState=entries[0].active ? activeStatus : entries[0].status;
     if (entries[0].active && activeStatus==="running") {
       delete bar.dataset.progress;
-      bar.setAttribute("aria-description","Выполняется");
+      bar.setAttribute("aria-description",preparing ? environmentTitle : "Выполняется");
     }
     let markers=lane.querySelector(".lane-markers");
     if(!markers) {
       markers=document.createElement("div");
       markers.className="lane-markers";
-      lane.append(markers);
+      lane.querySelector(".lane-content").append(markers);
     }
     markers.append(row);
   }

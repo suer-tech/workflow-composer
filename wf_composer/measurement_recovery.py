@@ -1,7 +1,6 @@
 """Verify command diagnostics and run-scoped recovery for failed measurements."""
 import ast
 from pathlib import Path
-import re
 import shutil
 import sys
 
@@ -17,7 +16,11 @@ MUTATION_COUNTS = ("mutants_killed", "mutants_survived", "killed", "survived",
 def _executables(argv):
     yield argv[0]
     # Inspect literal subprocess argv without executing the proposed Python.
-    if not re.fullmatch(r"python(?:\d+(?:\.\d+)?)?(?:\.exe)?", Path(argv[0]).name.lower()) or "-c" not in argv:
+    executable = Path(argv[0]).name.lower().removesuffix(".exe")
+    version = executable.removeprefix("python")
+    if version == executable or "-c" not in argv:
+        return
+    if version and (version.count(".") > 1 or not all(v.isdecimal() for v in version.split("."))):
         return
     try:
         tree = ast.parse(argv[argv.index("-c")+1])

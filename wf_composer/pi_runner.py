@@ -11,6 +11,7 @@ from threading import Event, Lock, Thread
 from time import monotonic
 
 from .codex import public_message, run_codex
+from . import ocr_tools
 
 SDK = Path(__file__).parent / "pi"
 PROVIDERS = {
@@ -25,21 +26,42 @@ def pi_limits(options):
     return {"timeout": total, "idle_timeout": min(total, options.get("idle_timeout", 90))}
 
 
+class PiContextInterrupted(RuntimeError):
+    """Pi exhausted the context after a write. Inspect its ledger before any continuation."""
+
+
 class PiTimeout(RuntimeError):
     """The local bridge was terminated by a verified deadline."""
 
 
-def pi_tools(writable, diff, artifacts, disabled=(), checks=()):
+def _ocr_definitions(writable, disabled):
+    tools = ocr_tools.definitions(disabled)
+    if not writable:
+        return tools
+    if "read" not in disabled:
+        for tool in tools:
+            if tool["name"] == "get_model_calls":
+                schema = tool["parameters"]
+                props = dict(schema["properties"], ref={"type": "integer", "minimum": 0, "maximum": 0})
+                return (dict(tool, parameters=dict(schema, properties=props)),)
+    return ()
+
+
+def pi_tools(writable, diff, artifacts, disabled=(), checks=(), ocr=False, knowledge=False, scratch=False, journal=()):
     tools = ["read", "ls", "find", "grep"]
-    if writable:
+    if writable or scratch:
         tools.extend(["edit", "write"])
     if diff:
         tools.append("project_diff")
     if artifacts:
         tools.append("read_artifact")
-    if writable and checks:
+    if checks:
         tools.append("run_check")
-    return [t for t in tools if t not in disabled]
+    if ocr:
+        tools.extend(tool["name"] for tool in _ocr_definitions(writable, disabled))
+    if knowledge and not writable:
+        tools.append("read_knowledge")
+    return [t for t in (*tools, *journal) if t not in disabled]
 
 
 def _failure(message):
@@ -77,7 +99,8 @@ def recover_pi_failure(home, workspace, start, end, request):
                         continue
                     for entry in message.get("diagnostics", []):
                         phase = entry.get("details", {}).get("phase")
-                        if (entry.get("type") == "provider_transport_failure" and message.get("errorMessage") == "WebSocket error"
+                        if (entry.get("type") == "provider_transport_failure" and entry.get("details", {}).get("configuredTransport") != "sse"
+                                and not entry.get("details", {}).get("fallbackTransport")
                                 and phase in ("before_message_stream_start", "after_message_stream_start")):
                             matches.append(dict(kind="websocket", transport="websocket", recovered=True,
                                                 turn=len(request["pi"]["turns"]), phase=phase, stopReason="error",
@@ -146,8 +169,11 @@ class PiRunner:
             limits = pi_limits(body.get("parameters", {}))
             timeout = limits["timeout"] if running else 200 if oauth else 30
             idle = limits["idle_timeout"] if running else timeout
-            run_check = getattr(on_event, "run_check", None) if running and body.get("writable") else None
+            run_check = getattr(on_event, "run_check", None) if running and body.get("checks") else None
             diff_reader = getattr(on_event, "project_diff", None) if running else None
+            ocr = getattr(on_event,"ocr",None) if running and body.get("ocrTools") else None
+            knowledge = getattr(on_event,"read_knowledge",None) if running and not body.get("writable") else None
+            story = getattr(on_event,"story_query",None) if running and body.get("storyTools") else None
             checking = Event()
             start = last = monotonic()
             finished = Event()
@@ -190,7 +216,7 @@ class PiRunner:
                 try:
                     proc.stdin.write(json.dumps(body, ensure_ascii=False).encode() + b"\n")
                     proc.stdin.flush()
-                    if not (run_check or diff_reader):
+                    if not (run_check or diff_reader or ocr or knowledge or story):
                         proc.stdin.close()
                 except BrokenPipeError:
                     pass
@@ -202,11 +228,11 @@ class PiRunner:
                         continue
                     if not isinstance(event, dict):
                         continue
-                    if running and any(k in event for k in ("activity","context_usage","tool","pi")):
+                    if running and any(k in event for k in ("activity","context_usage","tool","pi","compaction")):
                         last = monotonic()
                     if oauth and event.get("url", "").startswith("https://auth.openai.com/"):
                         self.pending = {"url": event["url"]}
-                    elif "checkId" in event and (run_check or diff_reader):
+                    elif "checkId" in event and (run_check or diff_reader or ocr or knowledge or story):
                         checking.set()
                         try:
                             if expired or proc.poll() is not None:
@@ -214,6 +240,17 @@ class PiRunner:
                             try:
                                 if event.get("operation") == "diff" and diff_reader:
                                     response = {"diff":diff_reader()}
+                                elif event.get("operation") == "journal" and story:
+                                    call = event.get("check", {})
+                                    response = story(call.get("name"),call.get("args"))
+                                elif event.get("operation") == "knowledge" and knowledge:
+                                    response = knowledge(event.get("check"))
+                                elif event.get("operation") == "ocr" and ocr:
+                                    call = event.get("check", {})
+                                    if not any(t["name"] == call.get("name") for t in body["ocrTools"]):
+                                        response = {"error":"OCR operation unavailable"}
+                                    else:
+                                        response = ocr(call.get("name"),call.get("args"))
                                 elif event.get("operation", "check") == "check" and run_check:
                                     response = run_check(event.get("check"))
                                 else:
@@ -230,6 +267,11 @@ class PiRunner:
                             checking.clear()
                     elif "pi" in event:
                         snapshot = event["pi"]
+                    elif "compaction" in event and on_event:
+                        info = event["compaction"]
+                        status = {"started": "начато", "completed": "завершено", "aborted": "прервано",
+                                  "failed": "ошибка"}.get(info.get("status"), "")
+                        on_event("agent_message", {"compaction":info, "text":"Pi · Сжатие контекста · " + status})
                     elif "context_usage" in event:
                         totals = event["context_usage"].get("total", {})
                         if on_event:
@@ -238,13 +280,22 @@ class PiRunner:
                         if on_event:
                             on_event("model_activity", {"receiving": True})
                     elif "tool" in event:
-                        wrote |= event["tool"] in ("write", "edit")
+                        wrote |= not body.get("scratch") and event["tool"] in ("write", "edit")
                         if on_event:
-                            message = {"text": "Pi · " + event["tool"], "file":event.get("file"),
+                            message = {"tool": event["tool"], "text": "Pi · " + event["tool"], "file":event.get("file"),
                                        "size":event.get("size"), "duration":event.get("duration")}
+                            if (ocr and event["tool"] in ocr_tools.NAMES and "duration" in event
+                                    and getattr(ocr, "last_read", None)):
+                                message["ocr_read"] = ocr.last_read
                             if run_check and event["tool"] == "run_check" and "duration" not in event:
                                 message["active_tool"] = "run_check"
                             on_event("agent_message", message)
+                            if event.get("artifact") and event["tool"] == "read_artifact" and story:
+                                source = event["artifact"]
+                                if source["name"] in body.get("artifacts", {}):
+                                    on_event("story_access", {"tool":"read_artifact", "name":source["name"],
+                                             "offset":source.get("start",0), "line":source.get("line"),
+                                             "search":bool(source.get("search")), "size":event.get("size")})
                     elif "status" in event:
                         result = event
                     elif "diagnostic" in event:
@@ -252,7 +303,7 @@ class PiRunner:
                         diagnostics.append(issue)
                         if on_event and issue.get("retryDelayMs"):
                             mode = " · SSE" if issue.get("retryTransport") == "sse" else ""
-                            on_event("agent_message", {"text": f"Pi · сетевой повтор запроса №{issue['turn']}{mode}"})
+                            on_event("agent_message", {"activity":True, "text": f"Pi · сетевой повтор запроса №{issue['turn']}{mode}"})
                 exit_code = proc.wait()
                 reader.join()
                 if cancelled.is_set():
@@ -290,7 +341,7 @@ class PiRunner:
                 if oauth:
                     self.process = None
 
-    def preview(self, workspace, model, writable, diff, artifacts, thinking=None, disabled=(), checks=()):
+    def preview(self, workspace, model, writable, diff, artifacts, thinking=None, disabled=(), checks=(), ocr=False, knowledge=False, scratch=False, journal=()):
         # Rebuild the Pi system prompt after edits, replacements or override removal.
         def signature(name):
             try:
@@ -300,13 +351,15 @@ class PiRunner:
             return info.st_ino, info.st_mtime_ns, info.st_size, info.st_nlink
 
         revision = (signature("AGENTS.override.md"), signature("AGENTS.md"))
-        return self._preview(workspace, model, writable, diff, artifacts, thinking, disabled, revision, tuple(checks))
+        return self._preview(workspace, model, writable, diff, artifacts, thinking, disabled, revision, tuple(checks), ocr, knowledge, scratch, tuple(journal))
 
     @lru_cache(maxsize=32)
-    def _preview(self, workspace, model, writable, diff, artifacts, thinking, disabled, revision, checks):
+    def _preview(self, workspace, model, writable, diff, artifacts, thinking, disabled, revision, checks, ocr, knowledge, scratch, journal):
         _, provider, model_id = model.split("/", 2)
         result = self._invoke(dict(action="preview", provider=provider, id=model_id, workspace=str(workspace),
-                                   writable=writable, diff="" if diff else None, checks=checks,
+                                   writable=writable, diff="" if diff else None, checks=checks, scratch=scratch,
+                                   ocrTools=_ocr_definitions(writable, disabled) if ocr else (),
+                                   knowledge=knowledge and not writable, storyTools=journal,
                                    parameters=dict(thinking=thinking,disabled_tools=disabled),
                                    artifacts=dict.fromkeys(artifacts, "")))
         if result["status"] != "ok":
@@ -381,6 +434,9 @@ class PiRunner:
                  previous_usage=None, on_event=None, diff=None, artifacts=None, parameters=None):
         if model is not None and not isinstance(model, str):
             return _failure("Некорректное имя модели.")
+        if parameters and "max_tokens" in parameters:
+            # A resumed pre-upgrade run can bypass the current configuration loader.
+            parameters = {k: v for k, v in parameters.items() if k != "max_tokens"}
         if not (model or "").startswith("pi/"):
             return run_codex(workspace=workspace, prompt=prompt, model=model, session_id=session_id,
                              parameters=parameters,
@@ -391,6 +447,11 @@ class PiRunner:
         result = self._invoke(dict(action="run", provider=provider,id=model_id, workspace=str(workspace),
                                    prompt=prompt,session_id=session_id,writable=writable,diff=diff,
                                    artifacts=artifacts or {},parameters=parameters or {},
+                                   ocrTools=_ocr_definitions(writable, (parameters or {}).get("disabled_tools", ()))
+                                   if hasattr(on_event,"ocr") else (),
+                                   knowledge=hasattr(on_event,"read_knowledge") and not writable,
+                                   scratch=getattr(on_event, "scratch", False),
+                                   storyTools=getattr(on_event,"story_tools",()),
                                    liveDiff=hasattr(on_event, "project_diff"), checks=getattr(on_event, "checks", ())),on_event)
         if result["status"] == "ok" and on_event:
             message = public_message(result["text"])

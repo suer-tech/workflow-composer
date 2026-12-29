@@ -1,14 +1,23 @@
+import {modelLabel} from "./text-format.js";
+import {isActivity} from "./journal-history.js";
+import {qualityStages,compactionInfo} from "./journal-text.js";
+import {sessionCards} from "./session-cards.js";
+import {taskJournal} from "./task-journal.js";
+import {timelineView} from "./journal-timeline.js";
 import {discussionView} from "./journal-discussion.js";
-import {phaseNames,roleNames} from "./transition-plan.js";
+import {phaseNames,roleNames,environmentTitle} from "./transition-plan.js";
 import {estimate, requestUsage, renderUsage, documentDelivery} from "./context-usage.js";
 import {requestBlocks, systemSections} from "./transition-context.js";
 
-const stages = {revision:"Доработка артефакта",briefing:"Брифинг",panel_product_owner:"Брифинг · Product Owner",panel_engineer:"Брифинг · Engineer",
-  panel_tester:"Брифинг · Tester",synthesis:"Сводка брифинга",research:"Исследование кода",decomposition:"Разбиение на Story",
-  architect:"Архитектура",plan:"Планирование",cfg:"Карта ветвлений",tests:"Создание тестов",build:"Реализация",
-  test_recovery:"Восстановление тестов",build_recovery:"Продолжение Build",
-  scope_hierarchy:"Проверка объёма Story",scope_graph:"Проверка карты до записи тестов",
-  classification:"Классификация изменений",command:"Подбор команды",gate:"Проверка результата",review:"Ревью",complete:"Сообщение коммита"};
+const stages = {revision:"Доработка артефакта",ocr_agent:"Диагностика",ocr_gate:"Проверка диагноза",route:"Выбор маршрута",route_gate:"Проверка маршрута",route_research:"Доисследование",briefing:"Брифинг",panel_product_owner:"Брифинг · Product Owner",panel_engineer:"Брифинг · Engineer",
+  panel_tester:"Брифинг · Tester",synthesis:"Сводка брифинга",knowledge:"Отбор правил",research:"Исследование кода",decomposition:"Разбиение на Epic и Story",
+  independent:"Независимый разбор",cause_analysis:"Анализ первопричины",
+  build_route_gate:"Проверка маршрута Build",
+  architect:"Проектирование",plan:"План реализации",cfg:"Карта ветвлений",tests:"Написание тестов",build:"Реализация",
+  test_recovery:"Восстановление тестов",build_recovery:"Продолжение Build",environment_setup:environmentTitle,environment_recovery:"Восстановление окружения",
+  scope_check:"Перепроверка замечания",scope_hierarchy:"Проверка объёма Story",scope_graph:"Проверка карты ветвлений",
+  update_map:"Обновление карты ветвлений",
+  classification:"Классификация изменений",command:"Подбор команды",verify_scope:"Охват проверок",incident_replay:"Воспроизведение инцидента",verify_analysis:"Анализ результатов",review_analysis:"Анализ заключений",gate:"Проверка результата",review:"Ревью",complete:"Сообщение коммита"};
 const label = key=>stages[key] || phaseNames[key] || key;
 const runtime = call=>call.runtime === "pi" ? "Pi SDK" : "Codex CLI";
 const number = n=>new Intl.NumberFormat("ru-RU").format(n);
@@ -23,6 +32,11 @@ function button(title,fn) {
   b.type="button"; b.onclick=fn;
   return b;
 }
+export function runLabel(run,number) {
+  const state={running:"В работе",waiting:"Ждёт решения",done:"Завершён",failed:"Ошибка",stopped:"Остановлен"};
+  const date=new Date(run.created_at).toLocaleString("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+  return ["Запуск "+number,date,state[run.status] || run.status].join(" · ");
+}
 function select(title) {
   const s=node("select");
   s.setAttribute("aria-label",title);
@@ -32,17 +46,26 @@ const diagnosticsLabels={
   websocket:"Соединение WebSocket прервано", network:"Сбой сети", timeout:"Истекло время ожидания",
   process:"Процесс Pi SDK прерван", auth:"Ошибка доступа", rate_limit:"Лимит провайдера",
   unavailable:"Провайдер временно недоступен", invalid:"Запрос отклонён", cancelled:"Запрос отменён",
-  parameters:"Параметры модели недоступны", iterations:"Лимит обращений", context:"Окно контекста заполнено",
+  parameters:"Параметры модели недоступны", iterations:"Лимит обращений", context:"Контекстное окно модели заполнено", length:"Модель прервала ответ из-за ограничения длины",
   empty:"Пустой ответ", incomplete:"Незавершённый ответ", session:"Ошибка сессии", model:"Модель недоступна",
 };
 function diagnostics(request,call,choose) {
   const panel=node("div",null,"journal-diagnostics");
+  for(const entry of request.pi?.compactions || []) {
+    const info=compactionInfo(entry);
+    const row=node("section");
+    row.dataset.status=info.tone==="error" ? "failed" : "ok";
+    row.append(node("strong",info.title+" · "+info.badge),node("p",info.text));
+    for(const turn of entry.turns || []) if(turn>0 && turn<=request.pi.turns?.length)
+      row.append(button("Запрос №"+turn,()=>choose(turn-1)));
+    panel.append(row);
+  }
   for(const d of request.pi?.diagnostics || []) {
     const row=node("section");
     const recovered=call.status==="ok";
     row.dataset.status=recovered ? "ok" : "failed";
     row.append(node("strong",d.deadline==="idle" ? "Нет активности Pi" :
-      d.deadline==="total" ? "Истёк общий лимит Pi" : diagnosticsLabels[d.kind] || "Ошибка Pi SDK"));
+      d.deadline==="total" ? "Истёк общий тайм-аут Pi" : diagnosticsLabels[d.kind] || "Ошибка Pi SDK"));
     if(d.turn) row.append(button("Запрос №"+d.turn,()=>choose(d.turn-1)));
     const phase=d.phase==="after_message_stream_start" ? "После начала ответа" :
       d.phase==="before_message_stream_start" ? "До начала ответа" : "";
@@ -50,7 +73,7 @@ function diagnostics(request,call,choose) {
     row.append(node("p",[phase,retry,recovered && "Вызов завершён успешно",
       d.recovered && "Восстановлено из локальной сессии Pi"].filter(Boolean).join(" · ")));
     const details=node("details");
-    const facts=[["Провайдер и модель",call.model?.replace(/^pi\//,"")],["Транспорт",d.transport],
+    const facts=[["Провайдер и модель",modelLabel(call.model)],["Транспорт",d.transport],
       ["Тип",d.type],["Код",d.code || (d.kind==="websocket" ? "WebSocket error" : d.kind)],["HTTP",d.http],["Завершение",d.stopReason],["Стадия",d.phase],
       ["Размер запроса, байт",d.requestBytes],["Длительность, мс",d.durationMs],["Код процесса",d.exitCode]];
     details.append(node("summary","Техническая диагностика"));
@@ -134,7 +157,10 @@ function inspect(box, request, call) {
 export function sessionJournal(logs,list,ctx,path,logRow) {
   const filters=node("div",null,"journal-filters");
   const phase=select("Фаза журнала"), stage=select("Этап журнала"), session=select("Сессия агента");
-  const reset=button("Сбросить",()=>{phase.value=stage.value=session.value="";filter();});
+  const reset=button("Сбросить",()=>{
+    phase.value=stage.value=session.value=timeline.focus.value="";
+    filter();logs.scrollTop=0;
+  });
   const totals=node("small"), empty=node("p",null,"mon-muted");
   // Keep the entire run searchable, but only attach one page of event rows.
   const pageSize=150;
@@ -173,13 +199,73 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
   });
   const foot=node("div",null,"journal-stats"); foot.append(totals,pages,down);
   const tabs=node("div",null,"log-views");
-  const eventsMode=button("События",()=>setDiscussion(false));
-  const talkMode=button("Обсуждение",()=>setDiscussion(true));
-  eventsMode.setAttribute("aria-pressed","true");
-  talkMode.setAttribute("aria-pressed","false");
-  tabs.append(eventsMode,talkMode);
-  const discussion=discussionView(ctx,path,label,call=>{
-    setDiscussion(false);
+  const calls=new Map(),sessions=new Map(),entries=[];
+  let mode=new URLSearchParams(location.hash.slice(1)).get("log");
+  let origin,previousMode;
+  const back=button("",()=>{
+    const target=origin;
+    setMode(previousMode);
+    if(previousMode==="timeline") timeline.showCall(target);
+  });
+  const modes={journal:"Task Journal",sessions:"Sessions",events:"Events",timeline:"Ход запуска",discussion:"Обсуждение"};
+  for(const [key,title] of Object.entries(modes)) {
+    const item=button(title,()=>setMode(key));
+    item.dataset.mode=key;
+    tabs.append(item);
+  }
+  back.hidden=true;
+  tabs.append(back);
+  function chooseSession(id) {
+    phase.value=stage.value="";session.value=id || "";
+    filter();
+    logs.scrollTop=0;
+  }
+  const timeline=timelineView({logs,filters,label,sessions,chooseSession,jump,decision:ctx.toDecision,openTask:ctx.openTask,
+    source:ctx.logSource,live:ctx.live,readFile:async file=>{
+      const result=await ctx.api(path+(file.name==="summary_report.md"?"/report":"/artifact?path="+encodeURIComponent(file.path)));
+      return result.content ?? result.text ?? result.report ?? result;
+    }});
+  timeline.focus.addEventListener("change",()=>{reset.disabled=!(phase.value || stage.value || session.value || timeline.focus.value);});
+  const discussion=discussionView(ctx,path,label,jump);
+  const cards=sessionCards({sessions,label,jump});
+  const journal=taskJournal({api:ctx.api,path,live:ctx.live,label,calls,jump,selectStory:id=>{
+    if(ctx.selectStory) ctx.selectStory(id);
+    else {
+      story=id;
+      ctx.updateUrl?.("story",id);
+      filter();
+    }
+  }});
+  const picker=select("Запуск задачи");
+  if(ctx.runs?.length>1) {
+    ctx.runs.forEach((r,i)=>picker.add(new Option(runLabel(r,ctx.runs.length-i),r.run_id)));
+    picker.value=ctx.run.run_id;
+    picker.onchange=()=>ctx.selectRun(picker.value,"log").catch(e=>{picker.value=ctx.run.run_id;ctx.notice(e.message);});
+    tabs.append(picker);
+  }
+  function updateStatus(status) {
+    if(!picker.options.length) return;
+    const run=ctx.runs[picker.selectedIndex];
+    if(run && status!==run.status) {
+      run.status=status;
+      picker.selectedOptions[0].textContent=runLabel(run,ctx.runs.length-picker.selectedIndex);
+    }
+  }
+  function jump(call) {
+    previousMode=logs.dataset.logView;
+    if(previousMode==="journal") {
+      phase.value=stage.value=session.value="";
+      if(story && story!==call.event.story_id) {
+        if(ctx.selectStory) ctx.selectStory("");
+        else story="";
+      }
+    }
+    setMode("events");
+    if(["timeline","sessions","journal"].includes(previousMode)) {
+      origin=call;
+      back.textContent=previousMode==="timeline" ? "← К шагу №"+call.index : "← "+modes[previousMode];
+      back.hidden=false;
+    }
     const index=visible.findIndex(item=>item.event===call.event);
     if(index<0) return;
     page=Math.floor(index/pageSize);renderPage();
@@ -188,20 +274,31 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
     row.querySelector("details").open=true;
     row.querySelector("summary").focus({preventScroll:true});
     logs.scrollTop+=row.getBoundingClientRect().top-filters.getBoundingClientRect().bottom;
-  });
-  function setDiscussion(enabled) {
-    ctx.updateUrl?.("log",enabled ? "discussion" : "");
-    discussion.box.hidden=!enabled;
-    list.hidden=enabled;
-    eventsMode.setAttribute("aria-pressed",String(!enabled));
-    talkMode.setAttribute("aria-pressed",String(enabled));
+  }
+  function showMode(key) {
+    logs.dataset.logView=key;
+    discussion.box.hidden=key!=="discussion";
+    list.hidden=key!=="events";
+    timeline.box.hidden=key!=="timeline";
+    if(timeline.box.hidden) timeline.box.remove();
+    else if(!timeline.box.parentNode) empty.before(timeline.box);
+    cards.box.hidden=key!=="sessions";
+    journal.box.hidden=key!=="journal";
+    for(const control of [phase,stage,session,reset]) control.hidden=!journal.box.hidden;
+    foot.hidden=!["events","discussion"].includes(key);
+    for(const tab of tabs.querySelectorAll("[data-mode]"))
+      tab.setAttribute("aria-pressed",String(tab.dataset.mode===key));
+  }
+  function setMode(key) {
+    mode=key;
+    ctx.updateUrl?.("log",key==="timeline"?"":key);
+    showMode(key);
     filter();
     logs.scrollTop=0;
   }
   filters.append(tabs,phase,stage,session,reset,foot);
   const budget=node("div");
-  logs.prepend(filters,budget);logs.append(discussion.box,empty);
-  const calls=new Map(),sessions=new Map(),entries=[];
+  logs.prepend(filters,budget);logs.append(timeline.box,discussion.box,cards.box,journal.box,empty);
   let story="";
   function collect(event) {
     const id=event.payload?.call_id;
@@ -211,10 +308,7 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
       calls.set(id,call);
       const li=node("li",null,"journal-call"), info=node("details"), summary=node("summary");
       const data=node("div",null,"journal-inspect");
-      const badge=button("",()=>{
-        phase.value=stage.value="";session.value=call.session || "";
-        filter();
-      });
+      const badge=button("",()=>chooseSession(call.session));
       const caption=node("div",null,"journal-caption");
       const title=node("strong",[phaseNames[event.phase] || event.phase,label(call.stage),roleNames[call.agent] || call.agent].join(" · "));
       const model=node("span");
@@ -245,7 +339,7 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
         badge.hidden=!sid;
         badge.textContent="Сессия "+sessions.get(sid)+(call.resumed?" · продолжение":" · новая");
         badge.title="Показать все вызовы сессии";
-        model.textContent=[event.story_id,runtime(call),call.model?.replace(/^pi\//,""),stateName[call.status]].filter(Boolean).join(" · ");
+        model.textContent=[event.story_id,runtime(call),modelLabel(call.model),stateName[call.status]].filter(Boolean).join(" · ");
       };
       call.finish=()=>{
         call.refresh();loaded=false;version++;
@@ -273,9 +367,9 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
       return row;
     }
     const call=calls.get(id);
+    if(call && event.payload?.compaction) (call.compactions??=[]).push(event.payload.compaction);
     if(call && event.kind==="agent_message" && typeof event.payload.text==="string" &&
-       !event.payload.text.startsWith("Pi · сетевой повтор") &&
-       !(call.runtime==="pi" && /^Pi · [a-z_]+$/.test(event.payload.text))) {
+       !isActivity(event.payload)) {
       call.excerpt=event.payload.text;
     }
     return null;
@@ -303,13 +397,18 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
     renderUsage(budget,{usage:call.latest,limit:call.latest?.context_window,
       session:summary,title:name+" · последний запрос"});
   }
-  function filter(keepPage=false) {
-    if(keepPage!==true) page=null;
+  function filter(keepPage=false,incoming) {
+    if(keepPage!==true) {page=null;back.hidden=true;}
+    journal.sync(story,incoming);
+    if(!journal.box.hidden) {
+      budget.hidden=empty.hidden=true;
+      return;
+    }
     const inStory=entries.filter(item=>!story || item.event.story_id===story);
     const phases=new Map(),stages=new Map(),available=new Map();
     for(const {event} of inStory) if(event.phase) phases.set(event.phase,phaseNames[event.phase] || event.phase);
     options(phase,"Все фазы",phases);
-    for(const {event,call} of inStory) if(call && (!phase.value || event.phase===phase.value)) stages.set(call.stage,label(call.stage));
+    for(const {event,step} of inStory) if(step && (!phase.value || event.phase===phase.value)) stages.set(step,label(step));
     options(stage,"Все этапы",stages);
     for(const {event,call} of inStory) {
       if(!call?.session || (phase.value && event.phase!==phase.value) || (stage.value && call.stage!==stage.value)) continue;
@@ -317,16 +416,21 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
     }
     options(session,"Все сессии",available);
     let count=0,latest;
-    visible=inStory.filter(({event,call})=>!(phase.value && event.phase!==phase.value ||
-      stage.value && call?.stage!==stage.value || session.value && call?.session!==session.value));
+    visible=inStory.filter(({event,call,step})=>!(phase.value && event.phase!==phase.value ||
+      stage.value && step!==stage.value || session.value && call?.session!==session.value));
     const shown=visible.length;
     for(const entry of visible) if(entry.event.kind==="call_started") {count++;latest=entry.call;}
     renderPage();
-    if(discussion.box.hidden) showLatest(latest);
-    else {budget.hidden=true;discussion.render(visible);}
+    if(!list.hidden) showLatest(latest);
+    else {
+      budget.hidden=true;
+      if(!cards.box.hidden) cards.render(visible);
+      else if(!discussion.box.hidden) discussion.render(visible);
+      else timeline.render(visible,!!(phase.value || stage.value || session.value || story));
+    }
     totals.textContent="События · "+shown+"    Вызовы · "+count+"    Сессии · "+(session.value?1:available.size);
-    empty.hidden=shown>0 || !discussion.box.hidden; empty.textContent=entries.length?"Нет событий для этого выбора.":"Журнал пуст.";
-    reset.disabled=!(phase.value || stage.value || session.value);
+    empty.hidden=shown>0 || list.hidden; empty.textContent=entries.length?"Нет событий для этого выбора.":"Журнал пуст.";
+    reset.disabled=!(phase.value || stage.value || session.value || !timeline.box.hidden && timeline.focus.value);
     down.textContent=activeReply() ? "К активному ↓" : "К последним ↓";
     down.hidden=shown===0;
   }
@@ -334,9 +438,10 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
   phase.onchange=()=>{stage.value=session.value="";filter();};
   stage.onchange=()=>{session.value="";filter();};
   session.onchange=filter;
+  let eventTarget=new URLSearchParams(location.hash.slice(1)).get("event");
   function append(incoming,storyId) {
     const keepPage=story===storyId;
-    story=storyId;
+    story=storyId ?? new URLSearchParams(location.hash.slice(1)).get("story") ?? "";
     for(const event of incoming || []) {
       if(event.kind==="context_usage") {
         const call=calls.get(event.payload.call_id);
@@ -348,10 +453,33 @@ export function sessionJournal(logs,list,ctx,path,logRow) {
         continue;
       }
       const item=collect(event);
-      entries.push({event,node:item,call:calls.get(event.payload?.call_id)});
+      const entry={event,node:item,call:calls.get(event.payload?.call_id)};
+      const file=event.kind==="artifact" && event.payload?.name;
+      const setup=event.kind==="environment_setup" || event.payload?.details?.stage==="environment_setup" ||
+        file==="environment.json" || file && file.startsWith("environment-") && file.endsWith(".log");
+      entry.step=qualityStages[event.kind] || entry.call?.stage ||
+        (setup ? "environment_setup" : event.kind==="environment_recovery" ? event.kind : null);
+      entries.push(entry);
+      timeline.history.add(entry);
     }
-    filter(keepPage);
+    // Older streams can contain just loose terminal output without any run lifecycle.
+    showMode(Object.hasOwn(modes,mode)?mode:timeline.history.active?"timeline":"events");
+    filter(keepPage,incoming);
+    if(eventTarget) {
+      const index=visible.findIndex(entry=>String(entry.event.id)===eventTarget);
+      if(index<0) return;
+      eventTarget=null;
+      setMode("events");
+      page=Math.floor(index/pageSize);renderPage();
+      const row=visible[index]?.node;
+      if(row) {
+        const detail=row.querySelector("details");
+        if(detail) detail.open=true;
+        row.tabIndex=-1;
+        requestAnimationFrame(()=>{row.focus({preventScroll:true});row.scrollIntoView({block:"center"});});
+      }
+    }
   }
-  if(new URLSearchParams(location.hash.slice(1)).get("log")==="discussion") setDiscussion(true);
-  return {append};
+  showMode(Object.hasOwn(modes,mode)?mode:"timeline");
+  return {append,updateStatus};
 }

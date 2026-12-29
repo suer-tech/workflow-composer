@@ -1,6 +1,7 @@
+import {modelLabel} from "./text-format.js";
 import {estimate, requestUsage, documentDelivery} from "./context-usage.js";
 import {mountPhaseOutput} from "./phase-output.js";
-import {phaseNames, roleNames, planTransition} from "./transition-plan.js";
+import {phaseNames, roleNames, planTransition, environmentTitle} from "./transition-plan.js";
 
 function node(tag, text, cls) {
   const item = document.createElement(tag);
@@ -21,12 +22,25 @@ const roleOf = key => Object.hasOwn(roleNames,key) ? roleNames[key] : key;
 const number = n => n.toLocaleString("ru-RU");
 
 
+function* placeholdersIn(text) {
+  let start=0;
+  while ((start=text.indexOf("⟨",start))!==-1) {
+    const end=text.indexOf("⟩",start+1);
+    if (end===-1) break;
+    start=text.lastIndexOf("⟨",end);
+    if (end>start+1 && !text.slice(start,end).includes("\n")) yield [start,end+1];
+    start=end+1;
+  }
+}
+
 function textPreview(text, preview) {
   const pre = node("pre");
-  if (!preview) pre.textContent = text;
-  else for (const piece of text.split(/(⟨[^⟩\n]+⟩)/g)) {
-    if (piece) pre.append(piece.startsWith("⟨") ? node("mark",piece) : document.createTextNode(piece));
+  let offset=0;
+  if (preview) for (const [start,end] of placeholdersIn(text)) {
+    pre.append(text.slice(offset,start),node("mark",text.slice(start,end)));
+    offset=end;
   }
+  pre.append(text.slice(offset));
   return pre;
 }
 
@@ -43,7 +57,11 @@ function picker(label, onSelect) {
 }
 
 function overlaps(parts) {
-  const texts = parts.map(p => p.text.trim().replace(/^(Task: |Current story: |Story:\n)/,""));
+  const texts = parts.map(p => {
+    const text=p.text.trim();
+    const prefix=["Task: ","Current story: ","Story:\n"].find(key=>text.startsWith(key));
+    return prefix ? text.slice(prefix.length) : text;
+  });
   return texts.map((text,i)=>texts.flatMap((other,j) =>
     i!==j && (other.length >= 16 || parts[j].label === "Задача" && other.length > 0) && text.length > other.length && text.includes(other) ? [parts[j].label] : []));
 }
@@ -64,13 +82,18 @@ export function systemSections(text) {
   const sections = [];
   const names = {project_context:"Правила проекта · AGENTS", addendum:"Инструкции Workflow Composer", model:"Модель и рабочая папка"};
   let pos = 0, label = "Инструкции Pi";
-  for (const match of text.matchAll(/<(project_context|addendum|model)>\n/g)) {
-    if (match.index > pos) sections.push({label,text:text.slice(pos,match.index)});
-    pos = match.index;
-    label = names[match[1]];
-    if (match[1] === "project_context") {
-      const file = text.slice(pos,pos+200).match(/<project_instructions path="(AGENTS(?:\.override)?\.md)">/);
-      if (file) label = "Правила проекта · " + file[1];
+  let cursor=0;
+  while ((cursor=text.indexOf("<",cursor))!==-1) {
+    const start=cursor++;
+    const name=Object.keys(names).find(key=>text.startsWith(key+">\n",cursor));
+    if (!name) continue;
+    if (start>pos) sections.push({label,text:text.slice(pos,start)});
+    pos=start;
+    label=names[name];
+    if (name==="project_context") {
+      const header=text.slice(pos,pos+200);
+      const file=["AGENTS.md","AGENTS.override.md"].find(path=>header.includes('<project_instructions path="'+path+'">'));
+      if (file) label="Правила проекта · "+file;
     }
   }
   sections.push({label,text:text.slice(pos)});
@@ -89,12 +112,12 @@ function blockSummary(role,text) {
 const blockNames = {user:"Данные пользователя", assistant:"Ответ модели", tool:"Результат инструмента",
   source:"Источник схем", tools:"Схемы инструментов", parameters:"Параметры запроса", system:"Системные инструкции", developer:"Инструкции разработчика"};
 
-export function mountTransitionContext({api, taskId, runs, demo, modelWindow, draft, pending, onSelectStory, onChange, onClose}) {
+export function mountTransitionContext({api, hasRoute, taskId, projectPath, runs, demo, modelWindow, draft, pending, onSelectStory, onChange, onClose}) {
   const panel = node("aside",null,"transition-context");
   panel.setAttribute("aria-label","Контекст перехода");
-  const output = mountPhaseOutput({api,taskId,draft});
+  const output = mountPhaseOutput({api,taskId,projectPath,draft,hasRoute});
   panel.hidden = true;
-  const path = "/tasks/" + encodeURIComponent(taskId);
+  const path = projectPath || "/tasks/" + encodeURIComponent(taskId);
   let generation = 0, timer, source, storyTree, runId = "", callId, current, view = "parts", run;
   let callCount = 0, lastCallStatus;
   let opened;
@@ -313,7 +336,7 @@ export function mountTransitionContext({api, taskId, runs, demo, modelWindow, dr
       ? "Инструкции из журнала Codex CLI. Полный сетевой запрос недоступен."
       : "Показано сообщение Workflow Composer. Codex CLI загружает AGENTS.md отдельно. Внутренние инструкции CLI в предпросмотр не входят.");
     if (actual && data.tools && !data.pi) current.notes.push("Для этого вызова сохранено только сообщение Workflow Composer.");
-    const placeholders = !runId && (demo || /⟨[^⟩]+⟩/.test(text));
+    const placeholders = !runId && (demo || !placeholdersIn(text).next().done);
     if (placeholders) current.help.unshift("В ⟨скобках⟩ отмечены данные, которые появятся при выполнении.");
     if (data.resumed && !data.pi?.turns) current.notes.push("Вызов продолжает сессию. История сессии в тексте не показана.");
     current.notes.push(...documentDelivery(data));
@@ -326,11 +349,10 @@ export function mountTransitionContext({api, taskId, runs, demo, modelWindow, dr
     const model = data.cli?.model || actual?.model || data.model;
     const effort = data.cli?.effort || data.pi?.thinking || params.thinking || "Auto";
     meta.replaceChildren(node("span", [actual && "Фактический запрос",roleOf(actor || "executor"),
-      isPi ? "Pi SDK" : "Codex CLI", model && model !== "cli/default" ? model.replace(/^pi\//,"") : "Модель окружения"].filter(Boolean).join(" · ")),
+      isPi ? "Pi SDK" : "Codex CLI", model && model !== "cli/default" ? modelLabel(model) : "Модель окружения"].filter(Boolean).join(" · ")),
       node("span",data.resumed ? "Продолжение сессии":"Новая сессия"));
     const settings = ["Рассуждения · " + effort, data.limits ? "Всего до "+data.limits.timeout+" с" : params.timeout && params.timeout+" с",
       (data.limits?.idle_timeout || params.idle_timeout) && "Без активности до "+(data.limits?.idle_timeout || params.idle_timeout)+" с",
-      params.max_tokens && "Ответ до " + number(params.max_tokens) + " ток.",
       params.temperature != null && "Температура " + params.temperature,
       params.transport && "Транспорт · " + params.transport.toUpperCase(),
       params.network_retries != null && "Сетевые повторы · " + params.network_retries,
@@ -367,7 +389,7 @@ export function mountTransitionContext({api, taskId, runs, demo, modelWindow, dr
     lastCallStatus = selected?.status;
     callId = selected?.call_id;
     const choices = calls.map((c,index) => [c.call_id,
-      ["№"+(index+1),nameOf(c.phase),roleOf(c.agent),c.story_id,c.runtime === "pi" ? "Pi SDK" : c.runtime === "cli" ? "Codex CLI" : null].filter(Boolean).join(" · ")]);
+      ["№"+(index+1),nameOf(c.phase),c.stage==="environment_setup" && environmentTitle,roleOf(c.agent),c.story_id,c.runtime === "pi" ? "Pi SDK" : c.runtime === "cli" ? "Codex CLI" : null].filter(Boolean).join(" · ")]);
     if (!selected && calls.length) choices.unshift(["","Выберите вызов запуска"]);
     call.set(choices,callId,true);
     if (!selected || !request) {
@@ -386,12 +408,12 @@ export function mountTransitionContext({api, taskId, runs, demo, modelWindow, dr
   }
 
   async function loadPreview(id) {
-    const tree = storyTree || await api(path+"/hierarchy");
+    const tree = storyTree || (projectPath ? {accepted:[]} : await api(path+"/hierarchy"));
     if (id !== generation) return;
     storyTree = tree;
     const stories = storyTree.accepted.flatMap(epic=>epic.stories);
     const config = draft();
-    const plan = planTransition(config,source,options,stories);
+    const plan = planTransition(config,source,options,stories,hasRoute?.());
     scenario.set(plan.scenarios,plan.selection,plan.gate);
     const route = "Вход в " + nameOf(source);
     story.select.hidden = agent.select.hidden = true;
@@ -404,6 +426,7 @@ export function mountTransitionContext({api, taskId, runs, demo, modelWindow, dr
     const data = await api(path+"/context",{config,source:plan.from || source,target:plan.target,scenario:plan.scenario,
       step:plan.step,gate:plan.gate,reviewer:plan.reviewer,story_id:plan.story?.id,pending:pending()});
     if (id !== generation) return;
+    if (data.inactive) return empty(route,data.inactive);
     const notes = plan.notes;
     show(data, "", plan.reviewer, notes);
   }
@@ -446,12 +469,15 @@ export function mountTransitionContext({api, taskId, runs, demo, modelWindow, dr
     content.replaceChildren();
   }
   return {panel,close,
-    open(phase, snapshot = null) {
+    open(phase, snapshot = null, step = null) {
       if (!phase) return close();
       if (source !== phase || run?.run_id !== snapshot?.run_id) {
         source = phase; run = snapshot; runId = run?.run_id || ""; callId = null;
         options.storyId = new URLSearchParams(location.hash.slice(1)).get("story");
-        options.scenario = "incoming"; options.reviewer = null;
+        options.scenario = step==="environment_setup" || step==="update_map" || step==="incident_replay" ? step :
+          phase==="verify" && draft().phases.verify.settings.update_map ? "update_map" :
+          projectPath && phase==="enrich" && draft().phases.enrich.settings.ocr_agent ? "ocr_agent" : "incoming";
+        options.reviewer = null;
         view = "parts"; storyTree = null; callCount = 0;
       }
       collapse.hidden = jump.hidden = !!snapshot;

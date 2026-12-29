@@ -1,10 +1,8 @@
+import {jsonBody,markdownHeading,orderedNumber} from "./text-format.js";
+import {prose,decisionText,resultText,followUpText} from "./journal-text.js";
 import {phaseNames,roleNames} from "./transition-plan.js";
 
 const panel={panel_product_owner:"Владелец продукта",panel_engineer:"Инженер",panel_tester:"Тестировщик"};
-const decisions={accept:"Принято",reject:"Отклонено",rework:"На доработку",skip:"Пропустить",edit:"Исправлено",
-  finish_brief:"Брифинг завершён. Оставшиеся вопросы сохранены открытыми.",
-  more_questions:"Разрешён ещё один раунд брифинга",
-  answer:"Ответ",register:"Команда подтверждена",resume:"Продолжить",retry:"Повторить",stop:"Остановить"};
 function el(tag,text,cls) {
   const node=document.createElement(tag);
   if(text!=null) node.textContent=text;
@@ -17,53 +15,42 @@ function control(text,fn) {
   button.onclick=fn;
   return button;
 }
-// Model text is untrusted. Render a small set of Markdown tokens as text nodes only.
-function prose(node,text) {
-  node.replaceChildren();
-  const inline=(target,line)=>{
-    for(const chunk of line.split(/(\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60)/g)) {
-      if(chunk.startsWith("**") && chunk.endsWith("**") && chunk.length>4) {
-        const strong=el("strong");
-        inline(strong,chunk.slice(2,-2));
-        target.append(strong);
-      } else if(chunk.startsWith("\x60") && chunk.endsWith("\x60") && chunk.length>2)
-        target.append(el("code",chunk.slice(1,-1)));
-      else target.append(chunk);
-    }
-  };
-  let fence=false;
-  for(const [index,line] of text.split("\n").entries()) {
-    if(index) node.append("\n");
-    if(line.startsWith("\x60\x60\x60")) {fence=!fence;node.append(line);continue;}
-    if(fence) {node.append(line);continue;}
-    const heading=line.match(/^#{1,6}\s+(.+)/);
-    if(heading) {
-      const title=el("strong",null,"talk-heading");
-      inline(title,heading[1]);node.append(title);
-    } else inline(node,line.replace(/^- /,"• "));
-  }
-}
 function byId(text,id) {
   if(!id)return null;
   try {
-    const row=JSON.parse(text.trim().replace(/^\x60{3}json|\x60{3}$/g,"").trim())[id];
+    const row=JSON.parse(jsonBody(text))[id];
     return typeof row==="string"?row:row?.answer;
   }catch{return null;}
 }
 function questions(text) {
   try {
-    const data=JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,""));
+    const data=JSON.parse(jsonBody(text));
     if(Array.isArray(data) && data.every(q=>typeof q==="string" && q.trim())) return data;
   } catch { /* An incomplete excerpt stays visible as a regular reply. */ }
 }
 // Only attribute excerpts when the agent provided an unambiguous numbered series.
 function numbered(text,count) {
+  const all=[];
+  let index=0, fence=null;
+  for(const line of text.split("\n")) {
+    if (fence) {
+      if (line.startsWith(fence)) fence=null;
+    } else if (line.startsWith("```") || line.startsWith("~~~")) fence=line.slice(0,3);
+    else {
+      const heading=markdownHeading(line);
+      if(heading) {
+        const {depth,title}=heading;
+        const phrase=title.toLowerCase().startsWith("вопрос ") ? title.slice(7).trimStart() : title;
+        all.push({index, depth, number:orderedNumber(phrase)});
+      }
+    }
+    index+=line.length+1;
+  }
   for(const depth of [3,2,4,1]) {
-    const headings=[...text.matchAll(/^(\x23{1,6})\s+(.+)$/gm)].filter(m=>m[1].length<=depth);
-    const numbers=headings.map(m=>m[1].length===depth && m[2].match(/^(?:Вопрос\s+)?(\d+)[.):]\s+/i));
-    const indices=numbers.flatMap((m,i)=>m ? [i] : []);
-    if(indices.length===count && indices.every((i,n)=>Number(numbers[i][1])===n+1)) {
-      return indices.map(i=>text.slice(headings[i].index,headings[i+1]?.index).trim());
+    const headings=all.filter(h=>h.depth<=depth);
+    const numbered=headings.filter(h=>h.depth===depth && h.number!=null);
+    if(numbered.length===count && numbered.every((h,i)=>h.number===i+1)) {
+      return numbered.map(h=>text.slice(h.index,headings[headings.indexOf(h)+1]?.index).trim());
     }
   }
 }
@@ -96,7 +83,8 @@ export function discussionView(ctx,path,label,jump) {
     const body=el("div",null,"talk-text");
     row.append(body);parent.append(row);
     function show(text) {
-      prose(body,text || ({running:"Готовит ответ…",failed:"Ошибка вызова",interrupted:"Вызов прерван"}[call.status] || "Нет текстового ответа"));
+      const reply=resultText(text,call.stage);
+      prose(body,[reply.title,reply.body,followUpText(reply)].filter(Boolean).join("\n\n") || ({running:"Готовит ответ…",failed:"Ошибка вызова",interrupted:"Вызов прерван"}[call.status] || "Нет текстового ответа"));
     }
     const excerpt=call.fullResponse || call.excerpt || "";
     if(call.questionId){
@@ -271,7 +259,7 @@ export function discussionView(ctx,path,label,jump) {
       } else {
         const p=event.payload || {};
         const waiting=event.kind==="waiting";
-        const text=waiting ? p.prompt : [decisions[p.action] || p.action,p.args?.answer,p.args?.feedback].filter(Boolean).join("\n");
+        const text=waiting ? p.prompt : [decisionText(p.action),p.args?.answer,p.args?.feedback].filter(Boolean).join("\n");
         if(!text) continue;
         const row=el("article",null,"talk-message");
         const failed=waiting && ["operation_failed","interrupted"].includes(p.kind);

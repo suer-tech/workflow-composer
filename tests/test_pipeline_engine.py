@@ -34,9 +34,27 @@ class EngineTests(unittest.TestCase):
     def run_model(self,**kwargs):
         self.calls.append(kwargs.copy())
         prompt=kwargs['prompt']
-        if 'Assess this phase output' in prompt:
+        if 'Подготовка окружения. Ты исполнитель' in prompt:
+            text=json.dumps(dict(action="ready",reason="Test environment reviewed"))
+        elif 'Пример элемента checks' in prompt:
+            specs = json.loads(next(line for line in prompt.splitlines()
+                                    if line.startswith('[{"id":') and '"runner":' in line))
+            text = json.dumps(dict(reason="Run the configured suite again",
+                                   checks=[dict(id=s["id"], mode="full") for s in specs]))
+        elif 'Assess this phase output' in prompt:
             reply=self.gates.pop(0) if self.gates else {'verdict':'pass'}
+            if "Проверяемая попытка · " in prompt and reply.get("verdict") == "pass":
+                rows = json.loads(prompt.rsplit("Отклонённые попытки · ",1)[-1].splitlines()[0])
+                reply = dict(reply, reviewed_attempts=[row["id"] for row in rows])
+                reply.setdefault("feedback", "Known regression resolved and controls pass")
             text=json.dumps(reply)
+        elif "Verify · анализ результатов" in prompt:
+            route = getattr(self, "verify_route", "review")
+            recommendation = dict(route=route, reason="Verify fixture recommendation for " + route)
+            if "Проверяемая попытка · " in prompt:
+                rows = json.loads(prompt.rsplit("Отклонённые попытки · ",1)[-1].splitlines()[0])
+                recommendation["reviewed_attempts"] = [row["id"] for row in rows]
+            text = json.dumps(recommendation)
         elif 'Review the current story changes' in prompt or 'Review the existing project' in prompt:
             text=json.dumps({'verdict':'pass','feedback':''})
         elif 'Classify changes to DDD Core' in prompt:
@@ -119,6 +137,27 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([('executor','executor',8),('reviewer','judge',8),('reviewer','judge',8),
                           ('reviewer','correctness',8),('reviewer','correctness',8)],list(map(tuple,rows)))
 
+    def test_approval_handoff_without_owner_text_survives_restart(self):
+        self.enable("build","approve")
+        self.cfg["phases"]["approve"]["gate"].update(mode="hybrid",reviewers=["judge"])
+        self.gates=[dict(verdict="reject",feedback="Fix the return path",issues=["Check the cached branch"]),
+                    dict(verdict="pass",feedback="Cache fixed")]
+        rid=self.start(init_git=True,allow_empty_commit=True)
+        first=self.wait(rid,"waiting","approve")
+        self.engine=Engine(self.store,runner=self.run_model)
+        self.decide(rid,first,"rework",{"phase":"build","feedback":""})
+        second=self.wait(rid,"waiting","approve")
+        builds=[c["prompt"] for c in self.calls if c["writable"]]
+        self.assertEqual(len(builds),2)
+        self.assertIn("Fix the return path",builds[1])
+        self.assertIn("Check the cached branch",builds[1])
+        judges=[c["prompt"] for c in self.calls if "Assess this phase output" in c["prompt"]]
+        self.assertEqual(len(judges),2)
+        self.assertIn("implementation.md",judges[0])
+        self.assertIn("approval.json",[r["name"] for r in second["artifacts"]])
+        self.decide(rid,second,"accept")
+        self.wait(rid,"done")
+
     def test_two_stories_one_worktree_isolated_sessions_and_selective_rework(self):
         self.enable('build','verify','review','approve')
         self.cfg['phases']['verify']['settings'].update(checks=['test'],post_code=False)
@@ -140,9 +179,10 @@ class EngineTests(unittest.TestCase):
                           ('build','B'),('verify','B'),('review','B'),('review','B'),('approve',None),
                           ('build','B'),('verify','B'),('review','B'),('review','B'),('approve',None),('complete',None)],events)
         with closing(self.store.connect()) as db:
-            pairs=[tuple(r) for r in db.execute("SELECT DISTINCT story_id,session_id FROM calls WHERE role='executor'")]
-        self.assertEqual(2,len(pairs))
-        self.assertNotEqual(pairs[0][1],pairs[1][1])
+            pairs=[tuple(r) for r in db.execute("SELECT DISTINCT story_id,session_id FROM calls WHERE role='executor' AND phase='build'")]
+        self.assertEqual(3,len(pairs))
+        self.assertEqual(3,len({sid for _, sid in pairs}))
+        self.assertEqual(2,sum(story == "B" for story, _ in pairs))
         self.assertTrue((Path(s['workspace'])/'second.txt').exists())
         self.assertNotEqual(Path(self.project['path']),Path(s['workspace']))
 
@@ -229,6 +269,7 @@ class EngineTests(unittest.TestCase):
     def test_correction_allowance_counts_only_return_visits(self):
         from wf_composer.analytics import AnalyticsService
         self.enable("build", "verify")
+        self.verify_route = "build"
         self.cfg["phases"]["build"]["settings"]["max_corrections"] = 10
         self.cfg["phases"]["verify"]["settings"].update(checks=["lint"], post_code=False)
         cmd = dict(language="python", purpose="lint", argv=[sys.executable, "-c", "raise SystemExit(1)"])

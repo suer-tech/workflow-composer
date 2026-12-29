@@ -5,6 +5,7 @@ import unittest
 from importlib.resources import files
 
 from wf_composer.config import PHASES, effective_phases, factory_preset, factory_presets, normalise_config
+from wf_composer.model_context import model_parameters
 
 
 class ConfigSchemaTest(unittest.TestCase):
@@ -13,14 +14,30 @@ class ConfigSchemaTest(unittest.TestCase):
         phase = config["phases"]["review"]
         phase["model_options"] = {
             "reviewer:security":{"thinking":"xhigh","session":"fresh","disabled_tools":["ls","project_diff"]},
-            "gate:security":{"thinking":"medium","temperature":0,"max_tokens":800,"timeout":20,"iterations":8}}
+            "gate:security":{"thinking":"medium","temperature":0,"timeout":20,"iterations":8}}
         self.assertEqual(normalise_config(config), config)
         for setting in ({"thinking":"unknown"},{"temperature":math.nan},{"temperature":True},
-                        {"timeout":0},{"iterations":1.5},{"session":"all"},{"max_tokens":-1},
+                        {"timeout":0},{"iterations":1.5},{"session":"all"},
                         {"disabled_tools":["shell"]},{"disabled_tools":["edit","edit"]},{"unknown":True}):
             with self.subTest(setting=setting), self.assertRaises(ValueError):
                 phase["model_options"] = {"executor":setting}
                 normalise_config(config)
+
+    def test_import_and_pinned_runs_ignore_legacy_token_limits_for_every_recipient(self):
+        config = factory_preset("deep")
+        options = {"executor": {"thinking": "high", "disabled_tools": ["write"]},
+                   "gate:judge": {"session": "fresh", "temperature": 0},
+                   "reviewer:security": {"timeout": 30, "iterations": 9}}
+        for phase in config["phases"].values():
+            phase["model_options"] = {name: dict(value, max_tokens=800) for name, value in options.items()}
+        normalized = normalise_config(config)
+        for key, phase in normalized["phases"].items():
+            self.assertEqual(phase["model_options"], options)
+            for name, value in options.items():
+                self.assertEqual(model_parameters(config, key, name, "pi/test/model"), value)
+                self.assertNotIn("max_tokens", model_parameters(config, key, name, "codex"))
+        self.assertEqual(normalise_config(normalized), normalized)
+        self.assertEqual(config["phases"]["plan"]["model_options"]["executor"]["max_tokens"], 800)
 
     def test_browser_demo_presets_match_local_graphs(self):
         snapshot = files("wf_composer").joinpath("static", "demo-presets.json")

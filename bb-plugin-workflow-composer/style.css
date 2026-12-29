@@ -1,0 +1,294 @@
+.wc-shell {
+  --wc-muted: var(--muted-foreground, #778292);
+  --wc-line: var(--border, #b9c3cf66);
+  --wc-card: var(--card, #8791a00c);
+  --wc-accent: light-dark(#006a62, #63dfc7);
+  --wc-gold: light-dark(#915000, #ffbf69);
+  --wc-soft: color-mix(in srgb, var(--wc-accent) 9%, transparent);
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--foreground);
+  background: var(--background);
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.wc-shell main {
+  max-width: 980px;
+  margin: auto;
+  padding: 16px clamp(12px, 3vw, 30px) max(40px, env(safe-area-inset-bottom));
+}
+.wc-shell :is(button, select) {
+  color: inherit;
+  font: inherit;
+  border-radius: 10px;
+  min-height: 44px;
+  cursor: pointer;
+  padding: 6px 12px;
+}
+.wc-shell :is(button, select):focus-visible {
+  outline: 2px solid var(--wc-accent);
+  outline-offset: 2px;
+}
+.wc-shell button:hover {
+  background: var(--wc-soft);
+}
+.wc-shell button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.wc-shell h1 {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--wc-muted);
+  margin: 0 0 8px;
+}
+.wc-shell select {
+  font-size: 17px;
+  font-weight: 650;
+  max-width: 100%;
+  width: 100%;
+  background: var(--wc-card);
+  border: 1px solid var(--wc-line);
+}
+.wc-shell option {
+  background: var(--background);
+}
+.wc-shell h2 {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  margin: 18px 0 12px;
+}
+.wc-shell small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--wc-muted);
+}
+.wc-line,
+.wc-state,
+.wc-actions button,
+.wc-map span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.wc-line,
+.wc-state {
+  justify-content: space-between;
+  font-size: 13px;
+}
+.wc-line button {
+  display: flex;
+  align-items: center;
+  color: var(--wc-accent);
+}
+.wc-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--wc-muted);
+}
+.wc-live:before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: var(--wc-accent);
+  border-radius: 50%;
+}
+.wc-live[data-off="true"]:before {
+  background: var(--wc-gold);
+}
+.wc-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: var(--wc-card);
+  border: 1px solid var(--wc-line);
+  border-radius: 14px;
+  padding: 12px 0;
+  text-align: center;
+  font-size: clamp(10px, 2.9vw, 13px);
+  color: var(--wc-muted);
+}
+.wc-stats div + div {
+  border-left: 1px solid var(--wc-line);
+}
+.wc-stats b {
+  display: block;
+  letter-spacing: -0.035em;
+  color: var(--foreground);
+  font-size: 23px;
+}
+.wc-state {
+  flex-wrap: wrap;
+  margin: 15px 0 9px;
+}
+.wc-state span {
+  color: var(--wc-muted);
+}
+.wc-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.wc-actions button {
+  font-size: 13px;
+  padding: 6px;
+  justify-content: center;
+  font-weight: 600;
+  background: var(--wc-soft);
+  color: var(--wc-accent);
+  border: 1px solid color-mix(in srgb, var(--wc-accent) 25%, transparent);
+}
+.wc-actions svg {
+  flex-shrink: 0;
+}
+.wc-shell [role="alert"],
+.wc-confirm,
+.wc-detail {
+  border: 1px solid var(--wc-line);
+  border-radius: 12px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  margin-bottom: 10px;
+}
+.wc-shell [role="alert"],
+.wc-confirm {
+  background: color-mix(in srgb, var(--wc-gold) 7%, transparent);
+  color: var(--wc-gold);
+}
+.wc-confirm p,
+.wc-detail p {
+  margin: 6px 0 12px;
+  color: var(--foreground);
+}
+.wc-detail button {
+  float: right;
+  font-size: 12px;
+  color: var(--wc-accent);
+}
+.wc-map {
+  display: grid;
+  gap: 16px 21px;
+}
+.wc-map button {
+  position: relative;
+  text-align: left;
+  background: var(--wc-card);
+  border: 1px solid var(--wc-line);
+  padding: 9px 12px;
+  min-height: 64px;
+}
+.wc-map span {
+  font-weight: 620;
+  font-size: 14px;
+}
+.wc-map svg {
+  color: var(--wc-muted);
+  flex-shrink: 0;
+}
+.wc-map small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 3px;
+}
+.wc-map [data-mode="active"],
+.wc-map [data-mode="ready"] {
+  background: var(--wc-soft);
+  border-color: color-mix(in srgb, var(--wc-accent) 45%, transparent);
+}
+.wc-map [data-mode="attention"] {
+  --wc-accent: var(--wc-gold);
+  border-color: var(--wc-gold);
+  background: color-mix(in srgb, var(--wc-gold) 7%, transparent);
+}
+.wc-map button:not([data-mode=""]) :is(small, svg) {
+  color: var(--wc-accent);
+  font-weight: 650;
+}
+.wc-map [data-mode="active"]:before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  right: 9px;
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: var(--wc-accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wc-map [data-mode="active"]:before {
+    animation: wc-beat 2s infinite;
+  }
+}
+@keyframes wc-beat {
+  50% {
+    box-shadow: 0 0 0 4px var(--wc-soft);
+  }
+}
+.wc-map [data-arrow]:after {
+  position: absolute;
+  text-align: center;
+  font-size: 16px;
+  color: var(--wc-muted);
+  pointer-events: none;
+  line-height: 16px;
+}
+.wc-map [data-arrow="right"]:after {
+  content: "→";
+  width: 21px;
+  left: calc(100% + 1px);
+  top: calc(50% - 8px);
+}
+.wc-map [data-arrow="left"]:after {
+  content: "←";
+  width: 21px;
+  right: calc(100% + 1px);
+  top: calc(50% - 8px);
+}
+.wc-map [data-arrow="down"]:after {
+  content: "↓";
+  width: 100%;
+  top: calc(100% + 1px);
+  left: 0;
+}
+.wc-shell button[aria-pressed="true"] {
+  outline: 2px solid var(--wc-accent);
+  outline-offset: 1px;
+}
+.wc-shell .wc-task {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  width: 100%;
+  border: 1px solid var(--wc-line);
+  text-align: left;
+  margin-bottom: 7px;
+  gap: 4px;
+  padding: 10px 12px;
+}
+.wc-task span {
+  grid-column: 1/-1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--wc-muted);
+}
+.wc-empty {
+  padding: 18px 0;
+  color: var(--wc-muted);
+  overflow-wrap: anywhere;
+}
+.wc-shell .wc-reload {
+  display: block;
+  margin: 16px auto 0;
+  color: var(--wc-muted);
+  font-size: 13px;
+}

@@ -75,7 +75,7 @@ export function setupTheme() {
     const label=light?"Включить тему «Графит»":"Включить тему «Инженерная бумага»";
     theme.title=label;
     theme.setAttribute("aria-label",label);
-    theme.replaceChildren(icon(light?"moon":"sun"));
+    theme.replaceChildren(icon(light?"moon":"sun"),light?"Тёмная тема":"Светлая тема");
   }
   let light=false;
   try { light=localStorage.getItem("composer.theme")==="paper"; } catch {}

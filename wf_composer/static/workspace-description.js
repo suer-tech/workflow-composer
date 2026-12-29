@@ -1,49 +1,101 @@
-// Split prose at sentence boundaries, never inside code or a file name.
-const breaks = /~~~[\s\S]*?~~~|\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]+\x60|[.!?;…][»”"]?[ \t]+|\n+/gu;
-const files = /^(?:Файлы(?: и материалы)?|Files):\s*(?=\S)/iu;
-const headings = /^(?:Зависимост[ьи]|Последовательность|Проверк[аи]|Критерии при[её]мки|Риски|Результат|Условия допуска|Цель|Шаги|Ограничения|Задачи|Dependencies|Acceptance criteria|Tests?):/iu;
-const check = /^(?:Проверка |Критерии при[её]мки|Acceptance criteria)/iu;
-const decisions = /^R\d{2,}(?=[–—,: -])/u;
+import {isDigits} from "./text-format.js";
 
-function lines(text) {
-  const result = [];
-  let start = 0;
-  function push(end, gap) {
-    const value = text.slice(start, end);
-    result.push({value, gap});
-    start = end + gap.length;
+const sentences = new Intl.Segmenter("ru",{granularity:"sentence"});
+const fileHeadings = new Set(["файлы","файлы и материалы","files"]);
+const abbreviations = new Set(["ул.","им.","напр.","рис.","см.","стр.","др.","руб.","тыс.","т.е.","т.к.","т.д.","e.g.","i.e."]);
+const references = ["S","E","T","AC-","R","STR-","EPIC-"];
+
+// Protect code before segmentation. Keep UTF-16 offsets aligned so saving an edited
+// paragraph can restore every original separator, including tabs and blank lines.
+function maskCode(text) {
+  let result="", last=0;
+  for(let i=0;i<text.length;i++) {
+    const fence = text.startsWith("~~~",i) ? "~~~" : text.startsWith("```",i) ? "```" :
+      text[i]==="`" ? "`" : null;
+    if(!fence) continue;
+    const end=text.indexOf(fence,i+fence.length);
+    if(end<0 || (fence.length===1 && text.slice(i,end).includes("\n"))) continue;
+    const next=end+fence.length;
+    result+=text.slice(last,i)+"x".repeat(next-i);
+    last=next;
+    i=next-1;
   }
-  for (const match of text.matchAll(breaks)) {
-    const [part] = match;
-    if (part.startsWith("\n")) {
-      push(match.index, part);
+  return result+text.slice(last);
+}
+
+function labelOf(text) {
+  const pos=text.indexOf(":");
+  if(pos<=0 || pos>36 || !text[0].trim()) return "";
+  const label=text.slice(0,pos);
+  return label.includes("/") || label.includes("\\") || label.includes("\n") ||
+    text.startsWith("//",pos+1) ? "" : label;
+}
+function isFiles(text) {
+  return fileHeadings.has(labelOf(text.trimStart()).toLowerCase());
+}
+
+export function sentenceParts(text) {
+  const source=maskCode(text);
+  const result=[];
+  let start=0;
+  function push(end, next) {
+    result.push({value:text.slice(start,end),gap:text.slice(end,next)});
+    start=next;
+  }
+  for(const {segment,index} of sentences.segment(source)) {
+    const end=index+segment.length;
+    // Keep semicolon-separated prose readable. File lists have their own separators.
+    if(segment.includes(";") && !isFiles(segment)) {
+      for(let pos=0;pos<segment.length;pos++) {
+        if(segment[pos]!==";") continue;
+        const split=index+pos+1;
+        let next=split;
+        while(source[next]===" " || source[next]==="\t") next++;
+        if(next>split && next<end) push(split,next);
+      }
+    }
+    const clean=segment.trimEnd();
+    const at=Math.max(start,index+clean.length);
+    const gap=source.slice(at,end);
+    if (gap.includes("\n") || gap.includes("\r")) {
+      push(at,end);
       continue;
     }
-    if (!/^[.!?;…]/u.test(part)) continue;
-    const end = match.index + part.length;
-    const before = text.slice(start, match.index + 1);
-    if (part[0] === "." && (/^\s*\d+\.$/.test(before) ||
-        /(?:^|\s)(?:[A-ZА-ЯЁ]|ул|им|напр|рис|см|стр|др|руб|тыс|т\.е|т\.к|т\.д|e\.g|i\.e)\.$/iu.test(before))) continue;
-    if (part[0] === ";" && files.test(before.trimStart())) continue;
-    if (part[0] === "." && !files.test(before.trimStart()) &&
-        !/^(?:[\p{Lu}\d«"“(]|[a-z]+_)/u.test(text.slice(end,end+40))) continue;
-    const gap = part.match(/[ \t]+$/)[0];
-    push(end - gap.length, gap);
+    if(!gap || end===text.length) continue;
+    if(clean.endsWith(".") && !isFiles(segment)) {
+      const token=clean.slice(Math.max(clean.lastIndexOf(" "),clean.lastIndexOf("\t"))+1);
+      const initial=token.length===2 && token[0].toLowerCase()!==token[0].toUpperCase();
+      if(initial || abbreviations.has(token.toLowerCase()) || isDigits(clean.trimStart().slice(0,-1))) continue;
+    }
+    push(at,end);
   }
-  push(text.length, "");
+  push(text.length,text.length);
   return result;
 }
 
 function segments(text) {
-  return lines(text).flatMap(({value, gap}) => {
-    if (!files.test(value.trimStart())) return [{value, gap}];
-    const parts = value.split(/(?<=[,;])([ \t]+)/u);
-    const entries = [];
-    for (let i=0; i<parts.length; i+=2) {
-      entries.push({value:parts[i], gap:parts[i+1] ?? gap, file:true, first:i===0});
+  return sentenceParts(text).flatMap(({value, gap}) => {
+    if (!isFiles(value)) return [{value, gap}];
+    const entries=[];
+    let start=0;
+    for(let i=0;i<value.length;i++) {
+      if(value[i]!=="," && value[i]!==";") continue;
+      const end=i+1;
+      while(value[i+1]===" " || value[i+1]==="\t") i++;
+      if(i+1===end) continue;
+      entries.push({value:value.slice(start,end),gap:value.slice(end,i+1),file:true,first:!start});
+      start=i+1;
     }
+    entries.push({value:value.slice(start),gap,file:true,first:!start});
     return entries;
   });
+}
+
+// These labels only style existing paragraphs. The workflow never reads them.
+function caption(value) {
+  const first=value.split(" ",1)[0].toLowerCase();
+  if(first==="проверка" || first==="критерии" || first==="acceptance") return "Как проверить";
+  if(value.length>2 && value.startsWith("R") && isDigits(value.slice(1,3))) return "Открытые решения";
 }
 
 export function readableText(text, spaces = []) {
@@ -51,13 +103,12 @@ export function readableText(text, spaces = []) {
   let output = "";
   for (const [i, part] of parts.entries()) {
     output += part.value;
-    if (!part.gap || part.gap.includes("\n")) {
+    if (!part.gap || part.gap.includes("\n") || part.gap.includes("\r")) {
       output += part.gap;
       continue;
     }
     const next = parts[i+1];
-    const section = part.file !== next.file || headings.test(next.value) ||
-      check.test(next.value) || decisions.test(next.value);
+    const section = part.file !== next.file || labelOf(next.value) || caption(next.value);
     const separator = section ? "\n\n" : "\n";
     spaces.push({start:output.length, end:output.length + separator.length, gap:part.gap});
     output += separator;
@@ -65,32 +116,60 @@ export function readableText(text, spaces = []) {
   return output;
 }
 
-export function descriptionView(el, text) {
-  const box = el("div", undefined, "workspace-prose");
+const word = c => !!c && (c==="_" || c.toUpperCase()!==c.toLowerCase() || c>="0" && c<="9");
+function appendReferences(el,p,text) {
+  let start=0;
+  for(let i=0;i<text.length;i++) {
+    let end;
+    if(text[i]==="`") {
+      const close=text.indexOf("`",i+1);
+      if(close<=i+1 || text.slice(i,close).includes("\n")) continue;
+      end=close+1;
+    } else {
+      if(word(text[i-1])) continue;
+      const prefix=references.find(id=>text.startsWith(id,i) && isDigits(text[i+id.length]));
+      if(!prefix) continue;
+      end=i+prefix.length;
+      while(isDigits(text[end])) end++;
+      if(prefix==="S" && (text[end]==="a" || text[end]==="b")) end++;
+      if(word(text[end])) continue;
+    }
+    p.append(text.slice(start,i),el("code",text[i]==="`" ? text.slice(i+1,end-1) : text.slice(i,end)));
+    start=end;
+    i=end-1;
+  }
+  if(start<text.length) p.append(text.slice(start));
+}
+
+export function appendDescription(el,box,text,proposal=false) {
   let list;
   for (const part of segments(text)) {
     const value = part.value.trim();
     if (!value) continue;
+    const label=labelOf(value);
     if (part.file) {
       if (part.first) {
-        list = el("details", undefined, "workspace-files");
-        list.append(el("summary", value.match(files)[0].trim().slice(0,-1)));
+        list = el("details", undefined, proposal ? "proposal-files" : "workspace-files");
+        list.append(el("summary", proposal ? "Файлы и материалы" : label));
         box.append(list);
       }
-      list.append(el("div", value.replace(files,"").replace(/[,;]$/,"")));
+      const path=part.first ? value.slice(label.length+1).trimStart() : value;
+      if(path) list.append(el("div",path.endsWith(",") || path.endsWith(";") ? path.slice(0,-1) : path));
       continue;
     }
     const p = el("p");
-    const label = value.match(headings)?.[0];
-    if (label) p.append(el("strong",label));
-    else if (check.test(value) || decisions.test(value)) {
-      box.append(el("div", check.test(value) ? "Как проверить" : "Открытые решения", "workspace-prose-label"));
-    }
-    const content = value.slice(label?.length ?? 0);
-    const tokens = content.split(/(\x60[^\x60\n]+\x60|\b(?:S\d+[ab]?|E\d+|T\d+|AC-\d+|R\d+|STR-\d+|EPIC-\d+)\b)/gu);
-    for (const [i, token] of tokens.entries()) p.append(i%2 ? el("code",token.replaceAll("\x60","")) : token);
+    const title=caption(value);
+    if(title) box.append(proposal ? el("small",title.toUpperCase(),"proposal-label") :
+      el("div",title,"workspace-prose-label"));
+    if(label && !title) p.append(el("strong",label+":"));
+    appendReferences(el,p,label && !title ? value.slice(label.length+1) : value);
     box.append(p);
   }
+}
+
+export function descriptionView(el, text) {
+  const box = el("div", undefined, "workspace-prose");
+  appendDescription(el,box,text);
   return box;
 }
 

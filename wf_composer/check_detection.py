@@ -5,7 +5,8 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import re
+import configparser
+import shlex
 import tomllib
 from pathlib import Path
 
@@ -120,29 +121,65 @@ def _python_files(root, tree):
                 yield folder / name
 
 
+def package_name(requirement):
+    """Distribution name before extras, version constraints, URL or environment markers."""
+    if not isinstance(requirement, str):
+        return ""
+    requirement = requirement.strip()
+    for i, char in enumerate(requirement):
+        if not (char.isalnum() or char in "-_."):
+            return requirement[:i].lower()
+    return requirement.lower()
+
+
 def _python_tools(root, names):
     config = _manifest(root, "pyproject.toml", tomllib.loads)
     tools = config.get("tool", {})
     tools = tools if isinstance(tools, dict) else {}
-    # Only match actual dependencies and configuration sections, not README text or comments.
-    metadata = "\n".join(
-        _read(root / name)
-        for name in sorted(names)
-        if (name.startswith("requirements") and name.endswith((".txt", ".in")))
-        or name in {"setup.cfg", "Pipfile", "tox.ini"}
-    )
-    metadata = re.sub(r"(?m)#.*$", "", metadata)
-    project = config.get("project", {})
+    found = set(tools)
+
+    def dependencies(items):
+        if isinstance(items, (list, dict)):
+            found.update(package_name(item) for item in items)
+
+    def groups(items):
+        if isinstance(items, dict):
+            for group in items.values():
+                dependencies(group)
+
+    project = config.get("project")
     if isinstance(project, dict):
-        metadata += "\n" + json.dumps([project.get("dependencies"), project.get("optional-dependencies")])
-    metadata += "\n" + json.dumps([config.get("dependency-groups"), tools.get("poetry"), tools.get("uv")])
-
-    def declared(name):
-        return name in tools or bool(
-            re.search(rf"(?im)(?:^\s*|[\"'\[])(?:tool:)?{name}(?=[\s\"'=<>\[\]~!;]|$)", metadata)
-        )
-
-    return {tool for tool in ("pytest", "ruff", "flake8", "pylint") if declared(tool)}
+        dependencies(project.get("dependencies"))
+        groups(project.get("optional-dependencies"))
+    groups(config.get("dependency-groups"))
+    for name in ("poetry", "uv"):
+        tool = tools.get(name)
+        if isinstance(tool, dict):
+            dependencies(tool.get("dependencies"))
+            dependencies(tool.get("dev-dependencies"))
+            if isinstance(tool.get("group"), dict):
+                for group in tool["group"].values():
+                    if isinstance(group, dict):
+                        dependencies(group.get("dependencies"))
+    if "Pipfile" in names:
+        pipfile = _manifest(root, "Pipfile", tomllib.loads)
+        for group in ("packages", "dev-packages"):
+            dependencies(pipfile.get(group))
+    for name in names:
+        if name.startswith("requirements") and name.endswith((".txt", ".in")):
+            dependencies(_read(root / name).splitlines())
+        elif name in {"setup.cfg", "tox.ini"}:
+            parser = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                parser.read_string(_read(root / name))
+            except configparser.Error:
+                continue
+            for section in parser.sections():
+                found.add(section.lower().removeprefix("tool:"))
+                for key, value in parser.items(section):
+                    if key in {"deps", "install_requires", "tests_require"} or section == "options.extras_require":
+                        dependencies(value.splitlines())
+    return found & {"pytest", "ruff", "flake8", "pylint"}
 
 
 def _runner(root, tests, configured):
@@ -230,7 +267,18 @@ def _node(root, folder, tree, purpose):
         script = scripts.get(name)
         if not isinstance(script, str) or not script.strip():
             continue
-        if re.search(r"(?i)no test specified|--watch\b|--fix\b|--write\b|(?:^|\s)watch\b", script):
+        # Inspect commands, not the language of placeholder messages printed by npm init.
+        lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            words = [word.casefold() for word in lexer]
+        except ValueError:
+            continue
+        if not words or words[0] in {"echo", "printf", "exit", "true", "false", ":"}:
+            continue
+        # Include arguments inside quoted shell commands as well as direct executable flags.
+        if any(arg == "watch" or arg.startswith(("--watch", "--fix", "--write"))
+               for word in words for arg in word.split()):
             continue
         return [manager, "run", name], "package.json · " + name
     deps = set()
@@ -294,9 +342,28 @@ def _native(names, purpose):
         yield "java", ["gradle", "test"], "Gradle"
 
 
-def discover(workspace, purpose, language=None, commands=()):
+def discover(workspace, purpose, language=None, commands=(), *, directory=None, preferences=None):
     """Return a read-only plan. A saved command takes precedence within its language."""
     root = Path(workspace).resolve(strict=True)
+    selected=(preferences or {}).get(purpose+"_command")
+    if selected and purpose in ("test","lint"):
+        import json
+        folder=root/(directory or ".")
+        if not folder.is_relative_to(root) or folder.resolve()!=folder or not folder.is_dir():
+            raise ValueError("Недоступен каталог проверки")
+        for cmd in commands:
+            if cmd["purpose"]==purpose and [cmd["language"],cmd["argv"]]==json.loads(selected):
+                return [dict(cmd,cwd=directory or ".",detected="Выбрана команда проекта")]
+        raise ValueError("Выбранная команда "+purpose+" изменилась. Выберите команду в Verify.")
+    if directory and directory != "." and purpose in ("test", "lint"):
+        folder = root / directory
+        if not folder.is_relative_to(root) or folder.resolve() != folder or not folder.is_dir():
+            raise ValueError("Недоступен каталог проверок внутри проекта")
+        # A registered root command must never silently run in a different directory.
+        checks = discover(folder, purpose, language)
+        if not checks:
+            raise ValueError("Не найдена команда " + purpose + " в " + directory)
+        return [dict(row, cwd=(folder / row["cwd"]).relative_to(root).as_posix()) for row in checks]
     target = canonical(language)
     selected = [
         c
@@ -348,7 +415,10 @@ def discover(workspace, purpose, language=None, commands=()):
                 add(folder, lang, (argv, evidence))
         if folder == root and not selected and names & {"Makefile", "makefile"}:
             makefile = "Makefile" if "Makefile" in names else "makefile"
-            if re.search(rf"(?m)^{purpose}\s*:", _read(root / makefile)):
+            targets = (line.partition(":") for line in _read(root / makefile).splitlines()
+                       if not line.startswith("\t"))
+            if any(colon and "#" not in left and purpose in left.split()
+                   and not right.startswith("=") for left, colon, right in targets):
                 add(folder, target, (["make", purpose], makefile))
                 break
     return selected

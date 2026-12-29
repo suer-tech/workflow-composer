@@ -117,7 +117,11 @@ function telemetry(ctx,runId,hasActiveRun) {
     bar.style.right=Math.max(8,innerWidth-rect.right)+"px";
     refresh();
   });
-  return {bar,presets,actions,edit,update,editorReady(choosing=false){launch.disabled=hasActiveRun || choosing;}};
+  return {bar,presets,actions,edit,update,found(row){
+    hasActiveRun=true;
+    launch.hidden=true;
+    actions.prepend(btn(row.status==="waiting"?"К решению":"Открыть запуск",()=>ctx.selectRun(row.run_id,"graph"),"primary"));
+  },editorReady(choosing=false){launch.disabled=hasActiveRun || choosing;}};
 }
 
 function draftHierarchy(ctx,initialEdit,initialTree,onStory) {
@@ -189,10 +193,18 @@ function saveSelection(key,value){
 }
 
 export async function mountCommandCenter(root,ctx) {
-  const {el,api,project,task}=ctx, base="/tasks/"+esc(task.id);
+  const {el,api,project}=ctx, base="/tasks/"+esc(ctx.task.id);
+  let task=ctx.task;
   // Only the direct continuation of a successful task creation has no history yet.
   // Reloads and deep links always read persisted state, even in the picker.
   const runs=ctx.fresh ? [] : await api(base+"/runs");
+  // Older local servers provide intake provenance only on the factory board.
+  if(task.factory_version!=null && !task.factory_intake && !ctx.demo) {
+    const board=await api("/projects/"+esc(project.id)+"/factory-board").catch(()=>null);
+    const row=board?.tasks.find(t=>t.id===task.id);
+    if(row) task={...task,factory_intake:{started:row.started,revision:row.policy,
+      source:row.parent_task_id ? "followup" : row.notice ? "notifications" : "schedule"}};
+  }
   if(!ctx.live()) return;
   const useDraft=ctx.runId==="draft" || ctx.view==="hierarchy";
   const run=useDraft?null:runs.find(item=>item.run_id===ctx.runId) ?? runs[0];
@@ -218,7 +230,7 @@ export async function mountCommandCenter(root,ctx) {
   }
   let toggle;
   if(!run) {
-    toggle=ctx.btn("Пресеты и шаблоны",()=>{
+    toggle=ctx.btn("Шаблоны",()=>{
       editor.togglePresets();
     });
     toggle.prepend(icon("layers"));
@@ -252,7 +264,7 @@ export async function mountCommandCenter(root,ctx) {
     bar.update(snapshot);
     const name=snapshot.config?.preset_name;
     if(name) bar.presets.textContent=({fast:"Fast Track",standard:"Standard SDD",deep:"Deep Engineering",review:"Только Review"})[name] || name;
-    dispose=mountMonitor(canvas,{...ctx,jump,view:"command",projectId:project.id,run:snapshot,toolsHost:tools,deliveryHost:bar.bar,
+    dispose=mountMonitor(canvas,{...ctx,task,jump,view:"command",projectId:project.id,run:snapshot,runs,toolsHost:tools,deliveryHost:bar.bar,
       onGraph:value=>{editor=value;ctx.setGraph(value);},
       onCommands:items=>{storyCommands=items;},
       onState:state=>{
@@ -328,7 +340,22 @@ export async function mountCommandCenter(root,ctx) {
       .catch(e=>{if(ctx.live()) ctx.notice("Не удалось загрузить список моделей. "+e.message);});
     ctx.setCommands(()=>[...inSection("graph",editor.phaseCommands()),...inSection("graph",editor.presetCommands()),...inSection("log",stories.commands()),
       ...Object.entries(PANEL_NAMES).map(([id,label])=>({label:"Панель · "+label,action:()=>inspector.show(id)}))]);
-    dispose=()=>{editor.destroy();stories.dispose();};
+    let pending=false;
+    const watch=ctx.demo || runs.length?null:setInterval(async()=>{
+      if(!ctx.live() || pending)return;
+      pending=true;
+      try{
+        const [latest]=await api(base+"/runs");
+        if(!latest || !ctx.live())return;
+        clearInterval(watch);
+        bar.found(latest);
+        if(!document.querySelector("dialog[open]") && !editor.isEditing() &&
+           !root.querySelector("input:focus,textarea:focus,[contenteditable=true]") && !useDraft && ctx.section()==="graph")
+          await ctx.selectRun(latest.run_id,"graph");
+      }catch(e){if(ctx.live())ctx.notice(e.message);}
+      finally{pending=false;}
+    },2200);
+    dispose=()=>{clearInterval(watch);editor.destroy();stories.dispose();};
   }
   return dispose;
 }

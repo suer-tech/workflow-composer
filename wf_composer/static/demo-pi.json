@@ -78,7 +78,7 @@
         "properties": {
           "pattern": {
             "type": "string",
-            "description": "Search pattern (regex or literal string)"
+            "description": "Literal text to find"
           },
           "path": {
             "type": "string",
@@ -94,7 +94,7 @@
           },
           "literal": {
             "type": "boolean",
-            "description": "Treat pattern as literal string instead of regex (default: false)"
+            "description": "Always literal"
           },
           "context": {
             "type": "number",

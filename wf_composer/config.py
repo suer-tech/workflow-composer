@@ -2,23 +2,32 @@
 from copy import deepcopy
 from math import isfinite
 
+from .ocr_tools import NAMES as OCR_TOOLS
+
 
 PHASES = ("enrich", "architect", "plan", "test_first", "build", "verify", "review", "approve")
 DEPEND_ON_BUILD = {"verify", "approve"}
 REVIEW_ROLES = ("security", "correctness", "test_completeness", "architecture_compliance")
 INPUT_KEYS = ["instruction", "task", "story", "feedback", "rules", "context_pack.md",
-              "architecture.md", "plan.md", "verify.json", "test_paths.md"]
+              "architecture.md", "plan.md", "verify.json", "check-scope.json", "test_paths.md", "test_design.md", "changes.json", "implementation.md", "route.md", "diagnosis.md"]
 CHECKS = ("test", "lint", "mutation", "sast", "dast", "complexity", "coverage")
 
 
 THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
-PI_TOOLS = ("read", "ls", "find", "grep", "edit", "write", "project_diff", "read_artifact", "run_check")
+PI_TOOLS = ("read", "ls", "find", "grep", "edit", "write", "project_diff", "read_artifact", "run_check", "read_knowledge",
+            "story_overview", "story_search", "story_read", "story_note", "project_journal", *OCR_TOOLS)
+
+
+def active_model_options(value):
+    """Old templates and pinned runs can still contain the retired response cap."""
+    return {key: setting for key, setting in value.items() if key != "max_tokens"}
 
 
 def _model_options(value, path):
     if not isinstance(value, dict):
         raise ValueError(f"{path}: expected an object")
-    for key, setting in value.items():
+    options = active_model_options(value)
+    for key, setting in options.items():
         field = f"{path}.{key}"
         if key == "thinking":
             _check(THINKING, setting, field)
@@ -34,12 +43,13 @@ def _model_options(value, path):
         elif key == "temperature":
             if type(setting) not in (int,float) or not 0 <= setting <= 2:
                 raise ValueError(f"{field}: expected 0–2")
-        elif key in ("timeout", "idle_timeout", "iterations", "max_tokens"):
-            lo, hi = {"timeout":(1,86400), "idle_timeout":(1,86400), "iterations":(1,1000), "max_tokens":(16,10000000)}[key]
+        elif key in ("timeout", "idle_timeout", "iterations"):
+            lo, hi = {"timeout":(1,86400), "idle_timeout":(1,86400), "iterations":(1,1000)}[key]
             if type(setting) is not int or not lo <= setting <= hi:
                 raise ValueError(f"{field}: expected {lo}–{hi}")
         else:
             raise ValueError(f"{field}: unknown model parameter")
+    return options
 
 
 def valid_reviewer_name(name):
@@ -73,15 +83,16 @@ def _check(rule, value, path):
     elif rule in ("inputs","model_options"):
         if not isinstance(value, dict):
             raise ValueError(f"{path}: expected request settings")
+        settings = {}
         for name, exclusions in value.items():
             if name != "executor" and (not isinstance(name, str) or not name.startswith(("reviewer:", "gate:"))
                                        or not valid_reviewer_name(name.split(":", 1)[1])):
                 raise ValueError(f"{path}: invalid recipient")
             if rule == "inputs":
-                _check(INPUT_KEYS, exclusions, f"{path}.{name}")
+                settings[name] = _check(INPUT_KEYS, exclusions, f"{path}.{name}")
             else:
-                _model_options(exclusions, f"{path}.{name}")
-        return deepcopy(value)
+                settings[name] = _model_options(exclusions, f"{path}.{name}")
+        return deepcopy(settings)
     elif rule == "models":
         if not isinstance(value, dict):
             raise ValueError(f"{path}: expected role-to-model object")
@@ -135,6 +146,7 @@ _PHASE_SETTINGS = {
     "test_first": {"cfg": ("bool", False)},
     "build": {"browser_tool": ("bool", False), "max_corrections": ("count", 3)},
     "verify": {
+        "update_map": ("bool", False),
         "post_code": ("bool", False),
         "language": ("text", "auto"),
         "checks": (list(CHECKS), ["test", "lint"]),
@@ -178,6 +190,26 @@ def normalise_config(config):
         if not isinstance(value, dict) or "enabled" not in value:
             raise ValueError(f"{path}.enabled: required")
         settings = _PHASE_SETTINGS[key]
+        if key == "enrich" and isinstance(value.get("settings"), dict) and "cause_analysis" in value["settings"]:
+            settings = {**settings, "cause_analysis": (("off", "single", "independent"), "off")}
+        if key == "enrich" and isinstance(value.get("settings"), dict) and "route_decider" in value["settings"]:
+            settings = {**settings, "route_decider": (("inherit", "human", "agent", "auto"), "inherit")}
+        if key == "enrich" and isinstance(value.get("settings"), dict) and "ocr_agent" in value["settings"]:
+            from .ocr_tools import PROMPT as ocr_prompt
+            settings = {**settings, "ocr_agent": ("bool", False), "ocr_model": ("model", None),
+                        "ocr_prompt": ("text", ocr_prompt)}
+        if key == "verify" and isinstance(value.get("settings"), dict) and "directory" in value["settings"]:
+            settings = {**settings, "directory": ("text", ".")}
+            folder = value["settings"]["directory"]
+            if not isinstance(folder, str) or folder != "." and (
+                    ":" in folder or "\\" in folder or any(p in ("", ".", "..") for p in folder.split("/"))):
+                raise ValueError("Укажите относительный каталог проверок внутри проекта через /")
+        if key=="verify" and isinstance(value.get("settings"),dict):
+            if "incident_replay" in value["settings"]:
+                settings = {**settings, "incident_replay": ("bool", False)}
+            for name in ("test_command","lint_command"):
+                if name in value["settings"]:
+                    settings={**settings,name:("text","")}
         # Legacy API clients edit auto_slice directly. Preserve that representation
         # until a client explicitly selects a decomposition mode.
         if key == "plan" and isinstance(value.get("settings"), dict) and "decomposition_mode" in value["settings"]:
@@ -188,6 +220,8 @@ def normalise_config(config):
             **({"model_options": ("model_options", {})} if "model_options" in value else {}),
             **({"input_exclusions": ("inputs", {})} if "input_exclusions" in value else {}),
         }, value, path)
+        if key == "enrich" and phase["settings"].get("cause_analysis","off") != "off":
+            phase["settings"]["code_research"] = True
         if key == "plan" and "decomposition_mode" in phase["settings"]:
             phase["settings"]["auto_slice"] = phase["settings"]["decomposition_mode"] == "auto"
         gate = phase["gate"]

@@ -1,16 +1,31 @@
+import {openKnowledge} from "./knowledge.js";
 import {phaseIcons} from "./desktop.js";
 import {drawRunMarkers} from "./run-markers.js";
+import {factoryStations} from "./factory-stages.js";
+import {mountFactoryMap} from "./factory-map.js";
+import {appliedReturns, drawReturn, returnLinks, transitionSource} from "./return-links.js";
 import {icon, confirmAction} from "./shell.js";
 import {mountPhaseHelp} from "./phase-help.js";
-import {requiresBuild as dependants, isEnabled} from "./transition-plan.js";
+import {requiresBuild as dependants, isEnabled, phaseNames, roleNames} from "./transition-plan.js";
 import {mountTransitionContext} from "./transition-context.js";
 import {modelSettings} from "./model-settings.js";
 import {modelOptions} from "./connections.js";
 
+export const INTAKE_STEPS = {
+  notifications:"Уведомления", schedule:"Мониторинг", watch_fixes:"Контроль исправлений", rules:"Правила отбора",
+  formation:"Формирование задачи", intake_action:"Автозапуск",
+};
+export function enabledIntakeSteps({phase_enabled,notifications,enabled,mode,watch_fixes}) {
+  const inbox=phase_enabled && notifications;
+  const schedule=phase_enabled && enabled;
+  const formation=inbox || schedule;
+  return {notifications:inbox, schedule, watch_fixes:phase_enabled && watch_fixes, rules:inbox, formation, intake_action:formation && mode==="launch"};
+}
+
 const PHASES = [
-  ["enrich", "Enrich", "Бриф и контекст"], ["architect", "Architect", "Системный дизайн"],
-  ["plan", "Plan", "Планирование"], ["test_first", "Test-First", "Тесты до кода"],
-  ["build", "Build", "Реализация"], ["verify", "Verify", "Проверки"],
+  ["enrich", "Enrich", "Диагностика и контекст"], ["architect", "Architect", "Архитектура решения"],
+  ["plan", "Plan", "Планирование"], ["test_first", "Test-First", "Тесты до реализации"],
+  ["build", "Build", "Реализация"], ["verify", "Verify", "Проверки проекта"],
   ["review", "Review", "Ревью кода"], ["approve", "Approve", "Приёмка"],
 ];
 const GATES = {off: "Без проверки", agent: "Агент", human: "Человек", hybrid: "Агент + человек"};
@@ -20,6 +35,7 @@ const idPath = value => encodeURIComponent(value);
 function workflowDraft(config) {
   const draft = clone(config);
   draft.phases.enrich.settings.briefing ??= true;
+  draft.phases.verify.settings.update_map ??= false;
   return draft;
 }
 
@@ -107,12 +123,12 @@ function inputFor(parent, object, key, title, options, changed) {
 const labels = {
   briefing: "Брифинг", depth: "Глубина брифинга", respondent: "Кто отвечает", code_research: "Исследовать код проекта",
   use_glossary: "Сверяться с глоссарием", use_kb: "Использовать базу знаний",
-  enrichment: "Обогащение контекста", mermaid: "Создавать диаграммы Mermaid",
+  enrichment: "Сборка контекста", mermaid: "Создавать диаграммы Mermaid",
   engine: "Движок SDD", decomposition_mode: "Декомпозиция",
   cfg: "Строить карту ветвлений (CFG)", browser_tool: "Доступ к браузеру",
   max_corrections: "Лимит исправлений Build", post_code: "Создавать тесты после реализации",
-  language: "Язык команд проекта", checks: "Команды проверки", trigger: "Когда проводить ревью",
-  roles: "Роли ревью", adversarial: "Перепроверять находки агентом Adversarial",
+  directory: "Каталог тестов и линтера", language: "Язык команд проекта", checks: "Команды проверки", trigger: "Когда проводить ревью",
+  roles: "Роли ревью", adversarial: "Арбитр · перепроверка замечаний",
   adaptive_rounds: "Один раунд для небольших правок с успешными тестами",
   clean_runs_required: "Чистых раундов подряд", threshold_verdict: "При превышении порога",
   thresholds: "Пороги качества", cyclomatic: "Цикломатическая сложность", cognitive: "Когнитивная сложность",
@@ -120,9 +136,10 @@ const labels = {
   auto_commit: "Автокоммит после успешного завершения", report: "Формировать отчёт",
 };
 const choices = {
-  depth: {adaptive: "Авто · только существенные вопросы (0–3)", short: "Короткий · 1–3 вопроса", medium: "Средний · 5–7 вопросов", edge_cases: "До разбора крайних случаев"},
+  depth: {adaptive: "Авто · только существенные вопросы (0–3)", short: "Короткий · до 3 вопросов", medium: "Средний · до 7 вопросов", edge_cases: "До разбора крайних случаев"},
   respondent: {human: "Человек", ai_panel: "AI-консилиум"},
   enrichment: {auto: "Автоматически", human_edit: "Черновик с правкой человеком"},
+  cause_analysis: {off:"Без отдельного этапа",single:"Один исследователь",independent:"Два независимых разбора"},
   engine: {"plan.md": "plan.md", bmad: "BMAD", openspec: "OpenSpec", speckit: "SpecKit", superpowers: "Superpowers"},
   decomposition_mode: {existing: "Готовая иерархия или задача целиком", manual: "Вручную · подтвердить Epic и Story", auto: "Автоматически · предложить разбиение"},
   trigger: {immediate: "После реализации", pre_commit: "Перед коммитом", manual: "Вручную"},
@@ -130,27 +147,27 @@ const choices = {
   condition: {always: "Всегда", any_trigger: "При срабатывании условия"},
   human_condition: {always: "Всегда", on_findings: "При замечаниях"},
 };
-const roles = {security: "Security", correctness: "Correctness", test_completeness: "Test Completeness", architecture_compliance: "Architecture Compliance"};
+const roles = {security: roleNames.security, correctness: roleNames.correctness, test_completeness: roleNames.test_completeness, architecture_compliance: roleNames.architecture_compliance};
 const lists = {
   roles, reviewers: {judge: "Судья", ...roles},
-  triggers: {ddd_core: "Затронут DDD Core", security: "Подтверждена находка Security", contract: "Изменён внешний контракт"},
-  checks: {test: "Тесты", lint: "Линтер", mutation: "Мутационные тесты", sast: "SAST", dast: "DAST", complexity: "Метрики сложности", coverage: "Покрытие"},
+  triggers: {ddd_core: "Затронут DDD Core", security: "Подтверждено замечание по безопасности", contract: "Изменён внешний контракт"},
+  checks: {test: "Запуск тестов", lint: "Линтер", mutation: "Мутационные тесты", sast: "SAST", dast: "DAST", complexity: "Метрики сложности", coverage: "Покрытие кода"},
 };
 const presetNames = {fast: "Лёгкий · Fast Track", standard: "Средний · Standard SDD", deep: "Сложный · Deep Engineering", review: "Только Review"};
 const decompositionMode = settings => settings.decomposition_mode ?? (settings.auto_slice ? "auto" : "existing");
 const enrichComponents = [
-  ["use_glossary", "Глоссарий", 0], ["briefing", "Брифинг", 3],
-  ["use_kb", "База знаний", 6], ["code_research", "Исследование кода", 9],
-  ["enrichment", "Обогащение контекста", 12],
+  ["use_glossary", "Глоссарий", 0], ["ocr_agent", "Диагностика", 2], ["briefing", "Брифинг", 3],
+  ["use_kb", "Отбор правил", 6], ["code_research", "Исследование кода", 9],
+  ["cause_analysis", "Анализ первопричины", 12], ["enrichment", "Сборка контекста", 15],
 ];
 const usesReviewers = gate => ["agent", "hybrid"].includes(gate.mode);
 const usesHumanReview = gate => ["human", "hybrid"].includes(gate.mode);
 const phaseIndents = {
-  architect: {use_kb:0, design:6, mermaid:12},
+  architect: {design:0, mermaid:12},
   plan: {engine:0, decomposition_mode:18},
   test_first: {cfg:0, tests:12},
   build: {implementation:0, classification:12},
-  verify: {post_code:0, language:3, checks:6, results:12},
+  verify: {update_map:0, post_code:2, language:3, verify_scope:5, checks:6, incident_replay:11, verify_analysis:12},
   review: {trigger:0, roles:3, adversarial:6, thresholds:9, verdict:12, clean_runs_required:18},
   approve: {condition:0},
 };
@@ -160,9 +177,6 @@ const executionTitles = {
   build:"Изменения в коде", verify:"Проверки кода", review:"Ревью кода", approve:"Условия приёмки",
 };
 
-const compactRoles = {architecture_compliance:"Архитектура", test_completeness:"Полнота тестов"};
-const compactChecks = {mutation:"Мутации", complexity:"Сложность"};
-const compactMetrics = {cyclomatic:"Цикломатика", cognitive:"Когнитивность", duplication:"Дубли"};
 
 function positionStep(bar, key, indent) {
   bar.dataset.step = key;
@@ -194,11 +208,10 @@ export function reviewGuidance(config, run) {
   }
   const active = run?.story_id && ["running", "waiting"].includes(run.status);
   const left = run?.corrections_left ?? build.settings.max_corrections;
-  const route = verify.enabled ? "Build → Verify → Review" : "Build → Review";
   const story = active ? run.story_id + " · " : "";
   const allowance = active ? "Осталось исправлений" : "Лимит исправлений на Story";
-  let text = story + (left ? "Дефект → " + route : "Дефект → решение человека") +
-    ". " + allowance + " · " + left + (verify.enabled ? " (общий для Verify и Review)." : ".");
+  let text = story + "При замечаниях исполнитель Review проверяет заключения и выбирает маршрут. " +
+    allowance + " · " + left + (verify.enabled ? " (общий для Verify и Review)." : ".");
   if (review.gate.mode !== "off") {
     const retries = run?.review_retries_left ?? review.gate.max_retries;
     const label = active && run.phase === "review" ? "Осталось повторов" : "Лимит повторов";
@@ -206,15 +219,6 @@ export function reviewGuidance(config, run) {
       ". " + label + " · " + retries + ".";
   }
   return text;
-}
-
-function defectBar(caption, config) {
-  const limit = config.phases.build.settings.max_corrections;
-  const detail = limit ? "Дефект → Build · лимит " + limit : "Дефект → решение человека";
-  const bar = returnBar(caption, detail, limit ? "build" : null, "defect");
-  bar.dataset.limitHint = "Лимит исправлений общий для Verify и Review одной Story. После исчерпания человек может добавить попытки" +
-    (config.phases.architect.enabled ? " или вернуть Story в Architect." : ".");
-  return bar;
 }
 
 // The engine checks the phase output before Plan decomposition and Review's clean-round count.
@@ -230,65 +234,65 @@ function timelineSteps(id, config) {
   switch (id) {
     case "enrich":
       for (const [key, title, indent] of enrichComponents) {
-        if (!settings[key]) continue;
+        if (!settings[key] || settings[key]==="off") continue;
+        if (key==="cause_analysis") {
+          steps.push(positionStep(timelineBar(title,choices.cause_analysis[settings[key]]),key,indent));
+          continue;
+        }
         const bar = key === "briefing" ?
           timelineBar(title, choices.respondent[settings.respondent] + " · " + choices.depth[settings.depth]) :
-          key === "enrichment" ? timelineBar("Контекст", choices.enrichment[settings.enrichment]) :
-          timelineBar(key === "code_research" ? "Исследование" : title);
+          key === "enrichment" ? timelineBar(title, choices.enrichment[settings.enrichment]) :
+          timelineBar(title);
         steps.push(positionStep(bar, key, indent));
       }
       break;
     case "architect":
-      if (settings.use_kb) add("use_kb", "База знаний");
-      add("design", "Дизайн");
-      if (settings.mermaid) add("mermaid", "Диаграмма");
+      add("design", "Проектирование");
+      if (settings.mermaid) add("mermaid", "Диаграмма Mermaid");
       break;
     case "plan":
-      add("engine", timelineBar("План", choices.engine[settings.engine] ?? settings.engine));
+      add("engine", timelineBar("План реализации", choices.engine[settings.engine] ?? settings.engine));
       break;
     case "test_first":
-      if (settings.cfg) add("cfg", "Сценарии");
-      if (settings.cfg && judge) add("scope_graph", timelineBar("Границы тестов", "Судья · границы тестов"), "cfg");
+      if (settings.cfg) add("cfg", "Карта ветвлений");
+      if (settings.cfg && judge) add("scope_graph", timelineBar("Проверка карты ветвлений", "Судья · проверка карты ветвлений"), "cfg");
       add("tests", "Написание тестов");
       break;
     case "build":
       add("implementation", timelineBar("Реализация", settings.browser_tool ? "С доступом к браузеру" : null));
-      add("classification", timelineBar("Тип правок", "Классификация изменений при наличии правок"));
+      add("classification", timelineBar("Классификация изменений", "Классификация изменений при наличии правок"));
       break;
     case "verify":
+      if (settings.update_map) add("update_map","Обновление карты ветвлений");
       if (settings.post_code && !config.phases.test_first.enabled) add("post_code", "Написание тестов");
+      if (settings.checks.length) add("verify_scope","Охват проверок");
       for (const check of settings.checks) {
-        const title = compactChecks[check];
-        add("check:" + check, title ? timelineBar(title, lists.checks[check]) : lists.checks[check], "checks");
+        add("check:" + check, lists.checks[check], "checks");
       }
-      add("results", settings.checks.length ? defectBar("Итоги", config) : "Итоги");
+      if (settings.incident_replay) add("incident_replay", "Воспроизведение инцидента");
+      add("verify_analysis", "Анализ результатов");
       break;
     case "review": {
       for (const role of settings.roles) {
-        const title = compactRoles[role];
-        add("role:" + role, title ? timelineBar(title, roles[role]) : roles[role], "roles");
+        add("role:" + role, roles[role], "roles");
       }
-      if (settings.adversarial && (settings.roles.length || config.phases.build.enabled)) add("adversarial", timelineBar("Арбитр", "Adversarial при наличии заключений"));
+      if (settings.adversarial && (settings.roles.length || config.phases.build.enabled)) add("adversarial", timelineBar("Арбитр", "Арбитр при наличии заключений"));
       if (!config.phases.build.enabled) {
-        add("verdict", timelineBar("Вердикт", "Замечания → отчёт"));
+        add("verdict", timelineBar("Заключение по проекту", "Замечания → отчёт"));
         break;
       }
       for (const [metric, threshold] of Object.entries(settings.thresholds)) {
         if (threshold == null) continue;
-        add("threshold:" + metric, timelineBar(compactMetrics[metric] ?? labels[metric],
+        add("threshold:" + metric, timelineBar(labels[metric],
           labels[metric] + " · порог " + threshold), "thresholds");
       }
-      const verify = config.phases.verify;
-      const scans = verify.enabled && verify.settings.checks.some(key => ["sast", "dast"].includes(key));
-      const thresholdCanReject = Object.values(settings.thresholds).some(value => value != null) &&
-        (settings.threshold_verdict === "reject" || ["human", "hybrid"].includes(gate.mode));
-      add("verdict", settings.roles.length || scans || thresholdCanReject ? defectBar("Вердикт", config) : "Вердикт");
+      add("verdict", "Вердикт ревью");
       break;
     }
     case "approve":
       if (settings.condition === "any_trigger") {
         const triggers = settings.triggers.map(key => lists.triggers[key]);
-        add("condition", timelineBar("Условия", triggers.join(", ") || "Условия не выбраны"));
+        add("condition", timelineBar("Условия приёмки", triggers.join(", ") || "Условия не выбраны"));
       }
       break;
   }
@@ -299,31 +303,33 @@ function timelineSteps(id, config) {
     return returnBar(caption, detail + "\n" + retry, limit ? id : null, "gate");
   }
   if (usesReviewers(gate)) {
-    const action = id === "approve" ? "Заключение" : "Проверка";
+    const action = id === "approve" ? "Рекомендация" : "Проверка";
     for (const role of gate.reviewers) {
       const name = Object.hasOwn(lists.reviewers, role) ? lists.reviewers[role] : role;
-      const title = Object.hasOwn(compactRoles, role) ? compactRoles[role] : name;
-      add("reviewer:" + role, gateStep(title, action + " · " + name), "reviewers");
+      const routes = id==="build" && role==="judge" ? ["enrich","architect"].filter(p=>config.phases[p].enabled) : [];
+      const hint = routes.length ? "\nПри повторном отклонении судья может обосновать возврат в " +
+        routes.map(p=>phaseNames[p]).join(" или ") + (gate.mode==="hybrid"?" с подтверждением человека.":".") : "";
+      add("reviewer:" + role, gateStep(name, action + " · " + name + hint), "reviewers");
     }
   }
   if (id === "approve") {
-    add("human", timelineBar("Решение", settings.condition === "always" ? "Решение человека" : "Решение при эскалации"));
+    add("human", timelineBar("Решение человека", settings.condition === "always" ? "Решение человека" : "Решение при эскалации"));
   } else if (usesHumanReview(gate)) {
-    add("human", gateStep("Решение", id === "architect" && gate.mode === "hybrid" && gate.human_condition === "on_findings" ?
+    add("human", gateStep("Решение человека", id === "architect" && gate.mode === "hybrid" && gate.human_condition === "on_findings" ?
       "Решение при замечаниях" : "Решение человека"));
   }
   if (id === "plan") {
     const mode = decompositionMode(settings);
-    if (mode === "manual") add("decomposition_mode", timelineBar("Epic и Story", "Утверждение иерархии при необходимости"));
+    if (mode === "manual") add("decomposition_mode", timelineBar("Разбиение на Epic и Story", "Утверждение иерархии при необходимости"));
     if (mode === "auto") {
-      add("decomposition_mode", timelineBar("Epic и Story", "Предложение Epic и Story при необходимости"));
-      if (judge) add("scope_hierarchy", timelineBar("Объём Story", "Судья · объём Story"), "decomposition_mode");
-      add("decomposition_approval", "Согласование", "decomposition_mode");
+      add("decomposition_mode", timelineBar("Разбиение на Epic и Story", "Предложение Epic и Story при необходимости"));
+      if (judge) add("scope_hierarchy", timelineBar("Проверка объёма Story", "Судья · проверка объёма Story"), "decomposition_mode");
+      add("decomposition_approval", "Согласование разбиения", "decomposition_mode");
     }
   }
   if (id === "review" && settings.clean_runs_required > 1) {
     const adaptive = settings.adaptive_rounds && config.phases.build.enabled && config.phases.verify.enabled;
-    add("clean_runs_required", returnBar("Раунды", "Чистых раундов подряд · " + settings.clean_runs_required + "\n" +
+    add("clean_runs_required", returnBar("Чистые раунды", "Чистых раундов подряд · " + settings.clean_runs_required + "\n" +
       (adaptive ? "Для небольшой проверенной правки · 1" : "Повтор до набора серии"), id, "clean"));
   }
   return steps;
@@ -359,12 +365,22 @@ function modelChoices(models) {
 }
 
 export function mountGraph(container, {task, config, api, onSave, projectId, run = null, runs = [], models = [], preview = false, demo = false,
-  storiesPanel = null, onChoosing = null, libraryHost = null, completionHost = null, onSelectPhase = null,
-  onSelectStory = null, onEditHierarchy = null, toolsHost = null, deliveryHost = null}) {
+  monitoring = null, factory = null, decorate = null, storiesPanel = null, onChoosing = null, libraryHost = null, completionHost = null, onSelectPhase = null,
+  onSelectStory = null, onEditHierarchy = null, toolsHost = null, deliveryHost = null, showZoomReset = true,
+  factoryTasks = () => [], factoryView = {}, boardData = () => null, openTask = null}) {
   let draft = workflowDraft(config);
   let currentRun = run, runEvents = [];
-  let returned = null;
+  // A task keeps its own admission record even after project Intake changes.
+  const admission = monitoring?.admission ?? (!monitoring && (task?.factory_version!=null || run?.factory)
+    ? task?.factory_intake ?? {} : null);
+  if (admission) monitoring={phase_enabled:true,admission};
+  const hasRoute = () => (factory || currentRun?.factory) &&
+    ["architect","plan","test_first","build","verify","review"].some(key=>draft.phases[key]?.enabled);
+  const routeHint = "Исполнитель обосновывает маршрут. Судья оценивает достаточность фактов и объясняет, какие пробелы влияют на решение.";
+  let returned = null, links = [], returnHistory = [];
   const repeated = new Set();
+  const internalReturns = new Set();
+  let activeInternalReturn = null;
   const passed = new Map();
   const completedStories = new Map();
   const pendingRework = new Map();
@@ -376,8 +392,10 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   const openReviewerSettings = new Set();
   const openPhaseSettings = new Set();
   const taskId = typeof task === "string" ? task : task?.id;
-  const path = "/tasks/" + idPath(taskId) + "/config";
   const projectPath = "/projects/" + idPath(projectId ?? task?.project_id);
+  const projectMap = !taskId && projectId && !run && !preview;
+  const path = projectMap ? projectPath + "/workflow" : "/tasks/" + idPath(taskId) + "/config";
+  const promptPath=task?.factory_version ? "/tasks/"+idPath(taskId)+"/pinned-prompts" : projectPath+"/prompts";
   const templatePath = "/templates?project_id=" + idPath(projectId ?? task?.project_id);
   let selected = PHASES.some(([id]) => id === run?.phase) ? run.phase : effectivePhases()[0]?.[0] ?? "enrich";
   let revision = 0;
@@ -429,6 +447,19 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   function queueLinks() {
     if (!linkFrame) linkFrame = requestAnimationFrame(updateReturnLinks);
   }
+  // Only the first card sets the next column's start. All other cards
+  // size independently, even when a neighbouring caption wraps.
+  function positionLanes() {
+    if (getComputedStyle(route).display !== "grid") return;
+    const columns = [...route.querySelectorAll(".lane-content")];
+    const heights = columns.map(column =>
+      column.querySelector(".workflow-steps > li")?.getBoundingClientRect().height / zoom || 38);
+    let offset = 0;
+    columns.forEach((column, i) => {
+      column.style.setProperty("--lane-offset",offset+"px");
+      offset += heights[i] + 6;
+    });
+  }
   const layoutObserver = new ResizeObserver(queueLinks);
   const storyFlow = deliveryHost || el("div", null, "fanout-info");
   const diagram = el("section", null, "workflow-diagram");
@@ -436,14 +467,15 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   const timelineViewport = el("div", null, "timeline-viewport");
   const canvas = el("div", null, "workflow-canvas");
   const route = el("ol", null, "workflow-route");
-  const phaseHelp = mountPhaseHelp(route);
+  const phaseHelp = mountPhaseHelp(canvas);
   route.setAttribute("aria-label", "Порядок выполнения");
   const returns = svg("svg");
   returns.classList.add("workflow-returns");
-  returns.setAttribute("aria-hidden", "true");
+  returns.setAttribute("aria-label", "Возвраты между фазами");
   returns.setAttribute("preserveAspectRatio", "none");
   function updateReturnLinks() {
     linkFrame = 0;
+    positionLanes();
     const box = returns.getBoundingClientRect();
     if (!box.width || !box.height) return;
     returns.setAttribute("viewBox", [0, 0, box.width, box.height].join(" "));
@@ -459,24 +491,38 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       const endX = to.left - box.left;
       const endY = to.top + to.height / 2 - box.top + (kind === "clean" ? 4 * zoom : 0);
       const path = svg("path");
-      // Separate the two defect returns alongside Build, keeping each exit horizontal.
-      const offset = kind === "defect"
-        ? (source.closest("[data-lane]").dataset.lane === "review" ? -4 : 0)
-        : (kind === "gate" ? 4 : -3);
+      const offset = kind === "gate" ? 4 : -3;
       const rail = targetLeft + offset * zoom;
-      path.setAttribute("d", `M ${startX} ${startY} H ${rail} V ${endY} H ${endX}`);
+      const d = "M "+startX+" "+startY;
+      path.setAttribute("d", d+" H "+rail+" V "+endY+" H "+endX);
+      path.setAttribute("stroke-dashoffset",-(startX+startY)%8);
       path.setAttribute("marker-end", "url(#" + returnArrowId + ")");
       path.dataset.kind = kind;
+      const key = source.dataset.returnTo + "/" + source.dataset.step;
+      path.dataset.state = !currentRun ? "possible" : key === activeInternalReturn ? "active" : "past";
       paths.push(path);
     }
-    returns.replaceChildren(returnDefs, ...paths);
+    const obstacles=[...route.querySelectorAll(".lane-content [data-step], .lane-markers")].map(node=>node.getBoundingClientRect());
+    const ink=svg("g"), arrows=[];
+    for (const link of links) {
+      const {path,group}=drawReturn(link,box,zoom,returnArrowId,obstacles);
+      ink.append(path);
+      arrows.push(group);
+    }
+    // Keep counters above every line. Preserve hover, focus and animation
+    // across polls when neither the geometry nor the history changed.
+    const layers=[returnDefs,...paths,ink,...arrows];
+    if (layers.length===returns.childElementCount && layers.every((node,i)=>node.isEqualNode(returns.children[i]))) return;
+    const focused=returns.contains(document.activeElement) && document.activeElement.dataset;
+    returns.replaceChildren(...layers);
+    if (focused) arrows.find(node=>node.dataset.from===focused.from && node.dataset.to===focused.to)?.focus({preventScroll:true});
   }
   route.addEventListener("toggle", queueLinks, true);
   const emptyRoute = el("p", "Нет участвующих фаз", "graph-note");
   const omitted = el("p", null, "workflow-omitted graph-note");
   canvas.append(route, returns, emptyRoute);
   timelineViewport.append(canvas);
-  const transition = mountTransitionContext({api,taskId,demo,runs,onSelectStory,draft:()=>draft,
+  const transition = mountTransitionContext({api,taskId,hasRoute,projectPath:projectMap ? projectPath : null,demo,runs,onSelectStory,draft:()=>draft,
     modelWindow:id=>(Array.isArray(modelData) ? modelData : modelData?.models || []).find(m=>m.id===id)?.context_window,
     onChange:()=>markChanged(true,true), onClose:()=>setContextOpen(false),
     pending:()=>Array.from(pendingPrompts.values())});
@@ -503,7 +549,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     if (open) {
       editorScrollTop = scroll.scrollTop;
       side.append(context);
-      transition.open(editingPhase, currentRun);
+      transition.open(editingPhase, currentRun, sourceStep);
     } else transition.close();
     side.hidden = !open;
     modal.classList.toggle("with-context",open);
@@ -538,6 +584,25 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   const mapTools = el("div", null, "graph-map-tools");
   let zoom = 1;
   const resetZoom = button("100%", () => scaleMap(1));
+  const factoryHost = el("div", null, "factory-viewport");
+  factoryHost.hidden = true;
+  const scope = (demo ? "demo:" : "local:") + (projectId ?? task?.project_id ?? taskId);
+  let factoryMap = null, factoryLanes = [];
+  if (!preview) {
+    factoryHost.setAttribute("role","region");
+    factoryHost.setAttribute("aria-label","Фабрика");
+    diagram.prepend(factoryHost);
+  }
+  function syncFactoryView() {
+    if (preview) return;
+    factoryHost.hidden = !factoryLanes.length;
+    if (factoryHost.hidden) return;
+    factoryMap ??= mountFactoryMap(factoryHost, scope, id => id === "monitoring" ? openMonitoring() : selectPhase(id), factoryView);
+    const tasks = factoryTasks();
+    factoryMap.update(factoryStations(factoryLanes, draft, currentRun, tasks), {
+      board:boardData(), tasks, openTask, run:currentRun, events:runEvents, returns:returnHistory, demo
+    });
+  }
   resetZoom.dataset.unscaled="";
   resetZoom.setAttribute("aria-label", "Сбросить масштаб карты");
   resetZoom.title = "Ctrl/⌘ + колесо — масштаб. Нажмите для возврата к 100%.";
@@ -564,12 +629,14 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     scaleMap(next, event.clientX - rect.left, event.clientY - rect.top);
   }, {passive:false});
   if (!toolsHost) mapTools.append(phaseCount);
-  mapTools.append(resetZoom);
+  if (showZoomReset) mapTools.append(resetZoom);
   if (run) {
     inspectContext = button("Контекст перехода", () => {
       if (context.hidden) transition.open(selected,currentRun);
       else transition.close();
       positionContext();
+      if (!context.hidden && context.getBoundingClientRect().top >= innerHeight)
+        context.scrollIntoView({block:"start"});
       inspectContext.setAttribute("aria-expanded",String(!context.hidden));
     });
     inspectContext.setAttribute("aria-expanded","false");
@@ -653,14 +720,16 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         const version = revision;
         const submitted = clone(draft);
         const prompts = Array.from(pendingPrompts.entries());
-        for (const [key, record] of prompts) {
-          const saved = await api(projectPath + "/prompts", record);
+        const bundle=projectMap && !demo && prompts.length
+          ? await api(path,{config:submitted,prompts:prompts.map(([,record])=>record)}) : null;
+        for (const [index,[key, record]] of prompts.entries()) {
+          const saved = bundle ? bundle.records[index] : await api(projectPath + "/prompts", record);
           snapshotPrompts[record.phase] ??= {};
           snapshotPrompts[record.phase][record.role] = saved;
           if (pendingPrompts.get(key) === record) pendingPrompts.delete(key);
           syncPrompts(record.phase);
         }
-        const saved = await api(path, {config: submitted});
+        const saved = bundle ? bundle.config : await api(path, {config: submitted});
         written = version;
         if (written === revision) onSave?.(clone(saved ?? submitted));
       }
@@ -728,20 +797,31 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   function renderEditor() {
     const id = editingPhase;
     const commit = id === "commit";
-    const title = commit ? "Commit" : PHASES.find(([key])=>key===id)[1];
-    const enabled = commit ? draft.completion.auto_commit : isEnabled(draft.phases,id);
+    const intake = id==="monitoring";
+    const title = intake ? "Intake" : commit ? "Commit" : PHASES.find(([key])=>key===id)[1];
+    const enabled = intake || (commit ? draft.completion.auto_commit : isEnabled(draft.phases,id));
     const caption = el("h2", title);
-    if (!commit) caption.prepend(icon(phaseIcons[id]));
+    if (!commit) caption.prepend(icon(intake ? "activity" : phaseIcons[id]));
     form.dataset.lane = id;
     form.dataset.editing = "";
     form.dataset.active = String(enabled);
     form.toggleAttribute("data-project-review",id==="review" && !draft.phases.build.enabled);
-    modal.setAttribute("aria-label",(readOnly ? "Просмотр " : "Настройки ") + title);
-    closeEditor.title = (readOnly ? "Закрыть настройки " : "Сохранить и закрыть настройки ") + title;
+    modal.setAttribute("aria-label",(readOnly || intake ? "Просмотр " : "Настройки ") + title);
+    closeEditor.title = (readOnly || intake ? "Закрыть настройки " : "Сохранить и закрыть настройки ") + title;
     closeEditor.setAttribute("aria-label",closeEditor.title);
     heading.replaceChildren(caption);
     body.replaceChildren();
-    if (commit) {
+    if (intake) {
+      const facts=[task?.number ? "Задача №"+task.number : "Приём задачи", admission.revision && "Intake v"+admission.revision,
+        admission.started && new Date(admission.started*1000).toLocaleString("ru-RU")];
+      body.append(el("p",facts.filter(Boolean).join(" · "),"graph-note"));
+      for(const row of admissionSteps()) {
+        const item=el("section",null,"timeline-editor");
+        item.dataset.step=row.dataset.step;
+        item.append(el("strong",row.textContent),el("p",row.dataset.detail,"graph-note"));
+        body.append(item);
+      }
+    } else if (commit) {
       const fields = el("fieldset",null,"timeline-editor");
       fields.disabled = readOnly;
       checkboxField(fields,"Итоговый коммит",enabled,checked=>{
@@ -760,17 +840,18 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     return target;
   }
   function openPhaseEditor(id, step = null) {
+    if (id === "monitoring" && !admission) return openMonitoring(step);
     if (modal.open || !valid()) return;
     transition.close();
     inspectContext?.setAttribute("aria-expanded","false");
-    if (id !== "commit") selectPhase(id,false);
+    if (id !== "commit" && id !== "monitoring") selectPhase(id,false);
     editingPhase = id;
     sourceStep = step;
     modalError.textContent = "";
     setContextOpen(false);
     scroll.replaceChildren(heading,modalError,body);
     form.replaceChildren(scroll);
-    if (!preview && id !== "commit") form.prepend(contextToggle);
+    if (!preview && id !== "commit" && id !== "monitoring") form.prepend(contextToggle);
     modal.append(form);
     diagram.append(modal);
     const target = renderEditor();
@@ -909,10 +990,21 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     if (id === "review" || id === "approve") {
       const note = id === "approve" ? "Решение принимает человек. Промпты для рекомендаций доступны в проверке результата." :
         projectReview ? "Проверка текущих файлов проекта без изменения кода. Промпт и модель выбираются для каждого ревьюера." :
-        "Промпт и модель выбираются для каждого ревьюера.";
+        "У каждого ревьюера свои настройки. Модель для разбора замечаний выбирается в разделе «Вердикт ревью».";
       execution.append(el("p", note, "graph-note"));
     } else {
       executorModel(execution,id,update,true);
+      if (id === "enrich") {
+        const mode = {session:phase.model_options?.executor?.session ?? "fresh"};
+        inputFor(execution,mode,"session","Сессии Enrich",
+          {choices:{continue:"Совместная",fresh:"Раздельные"}},ok=>{
+            ((phase.model_options ??= {}).executor ??= {}).session = mode.session;
+            update(ok,true);
+          });
+        execution.append(el("small",mode.session==="continue"
+          ? "Сбор OCR, брифинг и исследование используют модель Enrich и общую историю. Участники консилиума и ревьюеры работают отдельно."
+          : "Каждый этап начинает новую сессию. Результаты передаются через сводку и материалы фазы.","graph-note"));
+      }
       const executor = disclosure(execution, "executor", "Промпт");
       executor.previousElementSibling.dataset.help = "Определяет работу агента на этой фазе. Общие правила проекта загружаются отдельно из AGENTS.md.";
       promptField(executor, id, "executor");
@@ -939,6 +1031,14 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         bar.dataset.active = String(enabled && effective && settings[key]);
         update(ok);
       });
+      if(key==="use_kb" && !readOnly) {
+        const kb=button("Правила",()=>openKnowledge({host:modal,api,base:projectPath,demo,
+          refresh:()=>transition.refresh()}));
+        kb.className="kb-open";
+        kb.setAttribute("aria-label","Открыть базу знаний проекта");
+        kb.prepend(icon("bookmark"));
+        bar.append(kb);
+      }
     }
     function settingOrder(key, catalog) {
       const stateKey = id + "/" + key;
@@ -959,9 +1059,40 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     switch (id) {
       case "enrich":
         for (const [key, title, indent] of enrichComponents) {
-          if (key === "enrichment") {
+          if (key === "ocr_agent") {
+            const bar = add(key, null, Boolean(settings[key]), key, indent);
+            const toggle = {[key]:Boolean(settings[key])};
+            inputFor(bar, toggle, key, title, {}, ok => {
+              settings[key] = toggle[key];
+              settings.ocr_prompt ??= "Сопоставь текст документа, поля модели, валидацию и итог. Найди первую доказанную ошибку. При каждом разборе OCR проверь по недавним обработкам гипотезу о серийном сбое, даже если повтор успешен или уже найден другой дефект.";
+              settings.ocr_model ??= null;
+              if (settings[key]) openPhaseSettings.add(id + "/" + key);
+              update(ok, true);
+            });
+            if (settings[key]) {
+              const body = disclosure(bar, key, "Агент диагностики");
+              body.append(el("small","Агент и судья проверяют недавние ошибки и успешные обработки на признаки серии. При доступной истории обращения видны в Logs."));
+              if (phase.model_options?.executor?.session === "continue") {
+                body.append(el("small","Используется модель Enrich. В исследовании кода доступны те же инструменты OCR и общий лимит запросов."));
+              } else inputFor(body, settings, "ocr_model", "Модель агента диагностики", {choices:{...activeCatalog,"":"Как в Enrich"},nullable:true}, update);
+              const prompt=inputFor(body, settings, "ocr_prompt", "Задание агенту диагностики", {long:true}, update);
+              prompt.required=true;
+              prompt.rows=6;
+            }
+          } else if (key === "cause_analysis") {
+            const value = {cause_analysis:settings.cause_analysis ?? "off"};
+            const bar = add(key, null, value.cause_analysis!=="off", key, indent);
+            inputFor(bar, value, key, title, {choices:choices.cause_analysis}, ok => {
+              settings.cause_analysis=value.cause_analysis;
+              if (value.cause_analysis!=="off") settings.code_research=true;
+              update(ok, true);
+            });
+          } else if (key === "code_research" && settings.cause_analysis && settings.cause_analysis!=="off") {
             const bar = add(key, null, true, key, indent);
-            inputFor(disclosure(bar, key, title), settings, key, "Режим обогащения", {choices:choices.enrichment}, update);
+            bar.append(el("small","Исследование кода включено для анализа первопричины"));
+          } else if (key === "enrichment") {
+            const bar = add(key, null, true, key, indent);
+            inputFor(disclosure(bar, key, title), settings, key, "Режим сборки контекста", {choices:choices.enrichment}, update);
           } else if (key === "briefing") {
             const bar = add(key, null, settings.briefing, key, indent);
             inputFor(bar, settings, key, title, {}, ok => {
@@ -976,32 +1107,43 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
           } else optional(key, title, indent);
         }
         break;
-      case "architect":
-        optional("use_kb", "База знаний");
-        add("design", "Технический дизайн");
-        optional("mermaid", "Построение диаграммы Mermaid");
+      case "architect": {
+        const design = disclosure(add("design", null), "design", "Проектирование");
+        inputFor(design, settings, "use_kb", "Уточнять правила по запросу", {}, update);
+        design.append(el("small","Архитектор и его ревьюеры получают контекст Enrich. При необходимости они могут сами запросить недостающие правила."));
+        optional("mermaid", "Диаграмма Mermaid");
         break;
+      }
       case "plan":
-        settingsStep("engine", "План");
+        settingsStep("engine", "План реализации");
         break;
       case "test_first":
         optional("cfg", "Карта ветвлений");
-        if (usesReviewers(gate) && gate.reviewers.includes("judge")) add("scope_graph", "Судья · границы тестов", settings.cfg, "cfg");
+        if (usesReviewers(gate) && gate.reviewers.includes("judge")) add("scope_graph", "Судья · проверка карты ветвлений", settings.cfg, "cfg");
         add("tests", "Написание тестов");
         break;
       case "build":
         settingsStep("implementation", "Реализация", ["browser_tool", "max_corrections"]);
-        add("classification", "Классификация изменений при наличии правок");
+        add("classification", "Классификация изменений");
         break;
       case "verify": {
-        optional("post_code", "Тесты после реализации", undefined, !draft.phases.test_first.enabled);
-        settingsStep("language", "Команды проверки");
+        optional("update_map", "Обновление карты ветвлений");
+        optional("post_code", "Написание тестов после реализации", undefined, !draft.phases.test_first.enabled);
+        settingsStep("language", "Команды проверки", ["language","directory"]);
+        if (settings.checks.length) add("verify_scope","Охват проверок");
         const checks = settingOrder("checks", lists.checks);
         for (const check of checks) {
           const bar = add("check:" + check, null, settings.checks.includes(check), "checks");
           settingCheckbox(bar, "checks", check, lists.checks[check], checks);
         }
-        add("results", "Итоги проверок");
+        const replay = add("incident_replay", null, !!settings.incident_replay);
+        const toggle = {incident_replay: !!settings.incident_replay};
+        inputFor(replay, toggle, "incident_replay", "Воспроизведение инцидента", {}, ok => {
+          settings.incident_replay = toggle.incident_replay;
+          replay.dataset.active = String(enabled && settings.incident_replay);
+          update(ok);
+        });
+        add("verify_analysis", "Анализ результатов");
         break;
       }
       case "review": {
@@ -1029,7 +1171,12 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
           }
         }
         if (!projectReview) settingsStep("thresholds", "Пороги качества", ["thresholds", "threshold_verdict"]);
-        add("verdict", projectReview ? "Замечания → отчёт" : "Вердикт ревью");
+        if (projectReview) add("verdict","Заключение по проекту");
+        else {
+          const verdict=disclosure(add("verdict",null),"verdict","Вердикт ревью");
+          executorModel(verdict,id,update);
+          promptField(verdict,id,"executor");
+        }
         break;
       }
       case "approve":
@@ -1038,7 +1185,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         break;
     }
 
-    startStage("gate", id === "approve" ? "Заключения агентов" : "Проверка результата");
+    startStage("gate", id === "approve" ? "Рекомендации агентов" : "Проверка результата");
     if (gate.mode !== "off" || id === "review" || id === "approve") {
       const gateBar = add("gate", null, gate.mode !== "off");
       const caption = id === "approve" ? "Порядок приёмки" : usesReviewers(gate) || id === "review" ?
@@ -1063,9 +1210,9 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     if (id === "plan") {
       const mode = decompositionMode(settings);
       startStage("finish", "Разбиение задачи");
-      const body = disclosure(add("decomposition_mode", null, mode !== "existing"), "decomposition_mode", "Декомпозиция");
+      const body = disclosure(add("decomposition_mode", null, mode !== "existing"), "decomposition_mode", "Разбиение на Epic и Story");
       renderDecomposition(body, settings, update);
-      if (usesReviewers(gate) && gate.reviewers.includes("judge")) add("scope_hierarchy", "Судья · объём Story", mode === "auto", "decomposition_mode");
+      if (usesReviewers(gate) && gate.reviewers.includes("judge")) add("scope_hierarchy", "Судья · проверка объёма Story", mode === "auto", "decomposition_mode");
       add("decomposition_approval", "Согласование разбиения", mode === "auto", "decomposition_mode");
     }
     if (id === "review") {
@@ -1073,8 +1220,31 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       const body = settingsStep("clean_runs_required", "Чистые раунды");
       if (draft.phases.build.enabled && draft.phases.verify.enabled && "adaptive_rounds" in settings) {
         renderSetting(body, id, "adaptive_rounds", update);
-        body.append(el("small","Для одной Story с заменой одной строки кода и без сигналов риска. Все выбранные роли сохраняются.", "graph-note"));
+        body.append(el("small","Для одной Story без сигналов риска, если все проверяющие явно сочли один раунд достаточным. Все выбранные роли сохраняются.", "graph-note"));
       }
+    }
+    if (id==="enrich" && hasRoute()) {
+      startStage("finish", "Решение фабрики");
+      const body=disclosure(add("route",null,true,"human"),"route","Выбор маршрута");
+      const baseMode=monitoring?.automation ?? currentRun?.factory?.automation;
+      const guidance={
+        inherit:usesHumanReview(gate) ? "В Enrich включено ручное согласование. Маршрут выбираете вы." : ({manual:"В Intake выбран ручной режим. Маршрут выбираете вы.",
+          guarded:"В Intake выбран авторазбор. Composer закрывает подтверждённые штатные случаи, остальные решения за вами.",
+          auto:"В Intake выбран автоматический режим. Composer применяет проверенный маршрут."})[baseMode] ||
+          "Используется режим согласований фабрики из Intake.",
+        human:"Вы выбираете следующий шаг после заключения судьи.",
+        agent:"Судья решает, принять ли маршрут, запросить уточнение существенного пробела или передать выбор вам.",
+        auto:"Composer применяет проверенный маршрут без возражений судьи. Возможен один дополнительный раунд Enrich."
+      };
+      const mode=el("small",null,"graph-note");
+      const choice=inputFor(body,settings,"route_decider","Кто выбирает маршрут",
+        {choices:{inherit:"Как в Intake",human:"Человек",agent:"Агент",auto:"Автоматически"}},update);
+      choice.value=settings.route_decider || "inherit";
+      const describe=()=>{mode.textContent=guidance[choice.value];};
+      describe();
+      choice.addEventListener("change",describe);
+      body.append(mode,el("p",routeHint,"graph-note"),
+        el("p","При споре решение остаётся за человеком. Режим действует для новых задач и не меняет согласование других этапов.","graph-note"));
     }
     refreshSteps();
   }
@@ -1092,7 +1262,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     if (progress?.currentPassed && !current) heading.dataset.storyPassed = "";
     heading.dataset.phase = id;
     heading.dataset.state = state;
-    heading.dataset.selected = String(selected === id);
+    heading.dataset.selected = String(!decorate && selected === id);
     const inspect = button(title, () => selectPhase(id));
     inspect.setAttribute("aria-haspopup","dialog");
     inspect.className = "phase-title";
@@ -1127,6 +1297,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         const rework = state === "running" && progress?.repeated;
         const indicator = el("small", paused ? "На паузе" : rework ? "Повтор · "+currentRun.story_id : status[state], "phase-status");
         if (paused) indicator.dataset.paused = "";
+        if (rework) indicator.dataset.rework = "";
         heading.append(indicator);
       }
       if (returned?.from[0] === id) {
@@ -1139,11 +1310,79 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     }
     return heading;
   }
+  // Project channels remain live. A single task shows only its own receipt.
+  function admissionSteps() {
+    const rows=[];
+    if(admission.source==="notifications") {
+      rows.push(["notifications","Уведомления","Фабрика получила уведомление."],
+        ["rules","Правила отбора","Уведомление прошло отбор для создания задачи."]);
+    } else if(admission.source==="schedule") {
+      rows.push(["schedule","Мониторинг","Задача поступила по результатам проверки источника."]);
+    }
+    const origin={followup:"Задача создана по сопутствующему дефекту.",replay:"Задача создана для повторной проверки."};
+    rows.push(["formation","Формирование задачи",origin[admission.source] || "Фабрика сформировала задание для Enrich."]);
+    if(currentRun) rows.push(["intake_action","Запуск задачи","Задача передана в работу."]);
+    return rows.map(([key,label,detail],index)=>{
+      const bar=positionStep(timelineBar(label,detail),key,index*5);
+      bar.dataset.progress="passed";
+      bar.setAttribute("aria-description","Этап пройден");
+      return bar;
+    });
+  }
+  async function openMonitoring(step) {
+    if(admission) return openPhaseEditor("monitoring",step);
+    try {
+      await factory?.(step);
+    } catch (e) { error.textContent=e.message; }
+  }
+  function monitorTitle(omitted=false) {
+    const node=el(omitted ? "span" : "h4",null,omitted ? "intake-off" : "graph-node");
+    node.dataset.phase="monitoring";
+    node.dataset.state=omitted ? "off" : "on";
+    const open=button("Intake",()=>openMonitoring());
+    open.className=omitted ? "intake-add" : "phase-title";
+    open.title=admission ? "Как задача поступила в работу" : omitted ? "Настроить первую фазу проекта" : "Настроить условия запуска задач в проекте";
+    open.setAttribute("aria-haspopup","dialog");
+    if (projectMap) open.setAttribute("aria-label","Открыть настройки Intake");
+    open.prepend(icon("activity"));
+    node.append(open);
+    if(admission) node.dataset.progress="passed";
+    if(!omitted && monitoring.status) {
+      node.dataset.intake=monitoring.status;
+      const status=el("span",({closed:"✓",filled:"✓",paused:"Ⅱ",error:"!",full:"Ⅱ"})[monitoring.status] || "","intake-lamp");
+      status.title=monitoring.error || ({open:"Приём открыт",working:"Обработка",closed:"Приём завершён",idle:"Ожидает запуска",paused:"Пауза",filled:"Пакет заполнен",full:"Очередь заполнена"})[monitoring.status] || "";
+      node.append(status);
+    }
+    return node;
+  }
+  function monitorSteps() {
+    if(admission) return admissionSteps();
+    const {notifications,interval,source,intake,queue_paused,active_steps=[]}=monitoring;
+    const visible=enabledIntakeSteps(monitoring);
+    const help={
+      watch_fixes:"Наблюдение по планам Journal без запуска новых задач",
+      notifications:intake==="single" ? "Ожидать уведомления до первой новой задачи" : "Принимать входящие сообщения",
+      schedule:"Каждые "+interval+" мин · "+
+        (source==="ocr" ? "Проверка новых обработок OCR на сервере" : "Проверка файлов проекта"),
+      rules:"Настроить отбор уведомлений по фразам и действие при совпадении",
+      formation:notifications ? "Настроить название и задание для Enrich. Проверить результат на примере." :
+        "Посмотреть, как из находки агента формируется задача",
+      intake_action:queue_paused ? "Очередь на паузе" : "Запускать задачи по очереди. Одновременно в работе до "+(monitoring.parallel || 1),
+    };
+    return Object.entries(INTAKE_STEPS).filter(([key])=>visible[key]).map(([key,label],index)=>{
+      const bar=positionStep(timelineBar(label,help[key]),key,index*5);
+      if(active_steps.includes(key)) bar.dataset.runState="running";
+      else if(monitoring.status) bar.dataset.intake=monitoring.status;
+      return bar;
+    });
+  }
   function drawDiagram(enabledPhases) {
     layoutObserver.disconnect();
     layoutObserver.observe(canvas);
     const focused = route.contains(document.activeElement) && document.activeElement.closest(".run-marker,.queue-toggle");
     const lanes = [...enabledPhases];
+    factoryLanes = [];
+    if (monitoring?.phase_enabled) lanes.unshift(["monitoring","Intake"]);
     if (draft.phases.build.enabled && draft.completion.auto_commit) lanes.push(["commit", "Commit"]);
     canvas.style.setProperty("--lane-count", Math.max(1, lanes.length));
     route.style.setProperty("--lane-columns", "repeat(" + Math.max(1,lanes.length) + ",minmax(0,1fr))");
@@ -1152,7 +1391,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       lane.dataset.lane = id;
       if (id === "review" && !draft.phases.build.enabled) lane.dataset.projectReview = "";
       lane.style.setProperty("--column", index + 1);
-      const heading = id === "commit" ? el("h4", title) : phaseHeading(id, title);
+      const heading = id === "monitoring" ? monitorTitle() : id === "commit" ? el("h4", title) : phaseHeading(id, title);
       lane.append(heading);
       if (id === "review") {
         const trigger = draft.phases.review.settings.trigger;
@@ -1162,20 +1401,34 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       }
       const steps = el("ol", null, "workflow-steps");
       steps.setAttribute("aria-label", "Этапы " + title);
-      const visibleSteps = timelineSteps(id, draft);
+      const visibleSteps = id === "monitoring" ? monitorSteps() : timelineSteps(id, draft);
+      if (currentRun) {
+        for (const step of visibleSteps) {
+          if (!step.dataset.returnTo || internalReturns.has(id+"/"+step.dataset.step)) continue;
+          delete step.dataset.returnTo;
+          delete step.dataset.returnKind;
+        }
+      }
+      if (id==="enrich" && hasRoute()) visibleSteps.push(positionStep(timelineBar("Выбор маршрута",routeHint),"route",19));
+      // Share the enabled steps before the timeline adds markers and task-specific links.
+      if (!preview) factoryLanes.push({id, title, steps:visibleSteps.map(step=>({
+        key:step.dataset.step, label:step.textContent, detail:step.dataset.detail,
+        running:step.dataset.runState==="running"
+      }))});
       steps.style.setProperty("--step-intervals", Math.max(0, visibleSteps.length - 1));
       visibleSteps.forEach((step, index) => step.style.setProperty("--step-index", index));
       steps.append(...visibleSteps);
       const content = el("div", null, "lane-content");
       content.append(steps);
       layoutObserver.observe(content);
+      if (steps.firstElementChild) layoutObserver.observe(steps.firstElementChild);
       lane.append(content);
       return lane;
     }));
-    if (currentRun) {
-      drawRunMarkers(route,currentRun,runEvents,expandedQueues,queueLinks);
-      for (const markers of route.querySelectorAll(".lane-markers")) layoutObserver.observe(markers);
-    }
+    if (decorate) decorate(route);
+    syncFactoryView();
+    links=returnLinks(route,draft.phases,currentRun ? returnHistory : null);
+    if (currentRun) drawRunMarkers(route,currentRun,runEvents,expandedQueues,queueLinks);
     phaseHelp.refresh();
     if (focused) {
       const match = [...route.querySelectorAll(".run-marker,.queue-toggle")].find(node =>
@@ -1186,8 +1439,10 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     route.hidden = !lanes.length;
     emptyRoute.hidden = Boolean(lanes.length);
     const skipped = PHASES.filter(phase => !lanes.includes(phase));
-    omitted.hidden = !skipped.length;
+    const offerMonitoring = factory && !monitoring?.phase_enabled;
+    omitted.hidden = !skipped.length && !offerMonitoring;
     omitted.replaceChildren(el("span", "Вне маршрута"),
+      ...(offerMonitoring ? [monitorTitle(true)] : []),
       ...skipped.map(([id, title]) => phaseHeading(id, title, true)));
     queueLinks();
   }
@@ -1217,12 +1472,14 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         back && "Возврат · "+back.title,
       ].filter(Boolean).join("\n");
     }
-    phaseCount.textContent = "Включено фаз · " + enabledPhases.length + " / " + PHASES.length;
+    phaseCount.textContent = "Включено фаз · " + (enabledPhases.length + Number(!!monitoring?.phase_enabled)) +
+      " / " + (PHASES.length + Number(!!factory || !!monitoring?.phase_enabled));
   }
   function focusPhase(id) {
     diagram.querySelector('[data-phase="' + id + '"] .phase-title')?.focus();
   }
   async function handleMapKey(event) {
+    if (factoryHost.contains(event.target)) return;
     if (modal.contains(event.target) && !["j","k","g","arrowup","arrowdown"].includes(event.key.toLowerCase())) return;
     if (previewGraph || context.contains(event.target) || event.target.closest(".phase-side")) return;
     if (event.altKey || event.ctrlKey || event.metaKey ||
@@ -1235,7 +1492,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     const zone = event.target === container || event.target === map || event.target === timelineViewport;
     const node = event.target.closest("[data-phase],[data-lane]");
     const id = zone ? selected : node?.dataset.phase || node?.dataset.lane;
-    if (!id || id === "commit") return;
+    if (!id || id === "commit" || id === "monitoring") return;
     const key = event.key.toLowerCase();
     if (["h","l","arrowleft","arrowright"].includes(key)) {
       event.preventDefault();
@@ -1336,6 +1593,25 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       const input = inputFor(parent, object, key, labels[key] ?? key, {choices:options}, onChange);
       if (id === "enrich" && ["depth", "respondent"].includes(key)) input.disabled = !object.briefing;
       if (key === "language") input.required = true;
+      if (key === "directory") {
+        input.placeholder="Весь проект";
+        if(!demo && !readOnly) api(projectPath+"/commands").then(commands=>{
+          for(const purpose of ["test","lint"]){
+            const available=commands.filter(c=>c.purpose===purpose);
+            const name=purpose+"_command";
+            if(!available.length && !object[name])continue;
+            const label=el("label",purpose==="test"?"Команда тестов":"Команда линтера","graph-field");
+            const select=el("select");
+            select.add(new Option("Определить автоматически",""));
+            for(const cmd of available)select.add(new Option(cmd.argv.join(" "),JSON.stringify([cmd.language,cmd.argv])));
+            select.value=object[name] || "";
+            if(select.selectedIndex<0)select.add(new Option("Команда недоступна",object[name],true,true));
+            select.onchange=()=>{if(select.value)object[name]=select.value;else delete object[name];onChange();};
+            label.append(select);parent.append(label);
+          }
+        }).catch(()=>{});
+        input.addEventListener("input",()=>{if(!input.value) delete object.directory;});
+      }
       if (typeof value === "number") {
         input.min = key === "clean_runs_required" ? "1" : "0";
         input.step = "1";
@@ -1359,7 +1635,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   }
   function reviewerName(role) {
     if (Object.hasOwn(lists.reviewers, role)) return lists.reviewers[role];
-    return role === "adversarial" ? "Adversarial" : role;
+    return role === "adversarial" ? roleNames.adversarial : role;
   }
   function reviewerModel(parent, id, role, update, atGate = false, fallback = "Наследовать общую модель") {
     const gate = draft.phases[id].gate;
@@ -1414,7 +1690,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   }
   function promptInfo(box, phase, role, record) {
     const pending = pendingPrompts.has(phase + "/" + role);
-    const info = readOnly ? "Инструкция на момент старта" :
+    const info = task?.factory_version && !readOnly ? "Инструкция фабрики v"+task.factory_version : readOnly ? "Инструкция на момент старта" :
       pending ? "Изменения для следующих запусков" :
       record?.inherited ? "Общая инструкция ревьюеров" :
       record?.version === 0 ? "Встроенная инструкция" : "Инструкция проекта для следующих запусков";
@@ -1434,6 +1710,9 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     box.replaceChildren();
     const input = el("textarea");
     input.rows = 7;
+    if(task?.factory_version) input.readOnly=true;
+    box.append(el("small",task?.factory_version?"Снимок фабрики v"+task.factory_version:
+      readOnly?"Снимок запуска":"Инструкция проекта · применяется к новым запускам и задачам фабрики","graph-note"));
     input.dataset.focusKey = "prompt/" + key;
     input.value = pendingPrompts.get(key)?.text ?? record?.text ?? "";
     const hint = el("small", null, "graph-note");
@@ -1569,7 +1848,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   const saved = el("div",null,"preset-saved");
   const choiceStatus = el("span",null,"preset-status");
   const savePanel = el("details",null,"preset-save");
-  const apply = button("Применить к задаче", acceptSource);
+  const apply = button(projectMap ? "Применить к проекту" : "Применить к задаче", acceptSource);
   const close = button("Закрыть", closePicker);
   const router = el("section",null,"graph-extra preset-actions");
   function sourceError(e) { error.textContent = e.message; }
@@ -1647,7 +1926,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     syncPicker();
     try {
       const key = source.slice(2);
-      const value = initialConfig ?? (source.startsWith("p/") ? presets[key] :
+      const value = initialConfig ?? (source==="w/Карта проекта" ? await api(projectPath+"/workflow") : source.startsWith("p/") ? presets[key] :
         await api(templatePath + "&name=" + idPath(key)));
       if (generation !== sourceGeneration) return;
       if (revision !== before) throw Error("Настройки изменились. Выберите шаблон ещё раз.");
@@ -1655,10 +1934,10 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       stopPreview();
       layout.replaceWith(previewHost);
       mapTools.hidden = true;
-      previewGraph = mountGraph(previewHost,{config:value, api, preview:true, models:modelData,
-        toolsHost, completionHost:el("div")});
+      previewGraph = mountGraph(previewHost,{config:value, api, preview:true, models:modelData, monitoring, factory,
+        toolsHost, showZoomReset, completionHost:el("div")});
       candidate = value;
-      const title = source.startsWith("p/") ? presetNames[key]?.split(" · ").at(-1) : key;
+      const title = source.startsWith("p/") ? presetNames[key]?.split(" · ").at(-1) || "Карта проекта" : key;
       choiceStatus.textContent = "Предпросмотр · " + (title || key);
     } catch (e) {
       if (generation !== sourceGeneration) return;
@@ -1683,7 +1962,12 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   async function loadTemplates() {
     templates = await api(templatePath);
     saved.replaceChildren(el("strong","Шаблоны проекта"));
-    saved.hidden = !templates.length;
+    saved.hidden = !templates.length && !taskId;
+    if (taskId) {
+      const current = pick("w/Карта проекта");
+      current.textContent = "Карта проекта";
+      saved.append(current);
+    }
     for (const name of templates) {
       const chip = pick("t/"+name);
       chip.textContent = name;
@@ -1798,7 +2082,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
     api("/presets").then(result => { presets = result; renderGallery(); })
       .catch(e=>{ gallery.textContent=e.message; sourceError(e); });
     loadTemplates().catch(sourceError);
-    api(projectPath + "/prompts").then(result => { snapshotPrompts = result; })
+    api(promptPath).then(result => { snapshotPrompts = result; })
       .catch(e => { promptError = e.message; })
       .finally(() => {
         map.querySelectorAll(".prompt-record").forEach(renderPrompt);
@@ -1807,8 +2091,20 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   }
   return {
     flush, phaseCommands, presetCommands, togglePresets, selectPhase, selectContextStory:transition.selectStory,
+    refreshFactoryView:syncFactoryView,
+    updateMonitoring(value) {
+      monitoring = value;
+      previewGraph?.updateMonitoring(value);
+      drawMap();
+    },
+    async refreshPrompts() {
+      if (readOnly) return;
+      snapshotPrompts=await api(promptPath);
+      map.querySelectorAll(".prompt-record").forEach(renderPrompt);
+      transition.refresh();
+    },
     updatePrompt(phase, role, record) {
-      if (readOnly || !snapshotPrompts) return;
+      if (readOnly || !snapshotPrompts || task?.factory_version) return;
       snapshotPrompts[phase] ??= {};
       snapshotPrompts[phase][role] = record;
       syncPrompts(phase);
@@ -1827,6 +2123,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       transition.refresh();
     },
     destroy() {
+      factoryMap?.destroy();
       previewGraph?.destroy();
       if (preview && toolsHost) mapTools.remove();
       cancelAnimationFrame(linkFrame);
@@ -1843,20 +2140,28 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       container.removeEventListener("keydown", handleMapKey);
       map.removeEventListener("change", guardChoice, true);
     },
+    isEditing:()=>!!editingPhase || !!previewGraph || written!==revision,
     getConfig: () => clone(draft),
     updateRun(value, events = []) {
       const deliveryChanged = JSON.stringify(currentRun?.delivery) !== JSON.stringify(value?.delivery);
       currentRun = value;
       runEvents = events;
+      returnHistory=appliedReturns(value,events);
       transition.refreshRun(events);
       if (deliveryChanged) drawCompletion();
-      let previousPhase;
+      let previousPhase, gateStep;
       returned = null;
       repeated.clear();
+      internalReturns.clear();
+      activeInternalReturn = null;
       passed.clear();
       completedStories.clear();
       pendingRework.clear();
       for (const [index,event] of events.entries()) {
+        if (event.kind==="phase_started") gateStep=null;
+        if (event.kind==="call_started" && event.call?.stage==="gate")
+          gateStep="reviewer:"+event.call.agent;
+        if (event.kind==="decision" && event.payload?.action==="reject") gateStep="human";
         if (event.phase === "approve" && event.kind === "decision" && event.payload?.action === "rework") {
           const args = event.payload.args ?? {};
           for (const storyId of args.story_ids ?? currentRun.stories.map(story => story.id)) {
@@ -1894,12 +2199,24 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
         }
         if (["transition","phase_started","phase_rejected"].includes(event.kind))
           passed.get(event.phase)?.delete(event.story_id ?? null);
-        if (event.kind !== "transition" || !previousPhase) continue;
-        const sameStory = event.story_id === previousPhase.story_id;
-        const approvalRework = previousPhase.phase === "approve" && previousPhase.story_id == null;
-        const from = PHASES.findIndex(([id]) => id === previousPhase.phase);
+        if (event.kind !== "transition") continue;
+        const source = transitionSource(event,previousPhase);
+        const from = PHASES.findIndex(([id]) => id === source);
+        // Only the latest confirmed transition can animate a return inside a phase.
+        activeInternalReturn = null;
+        if (source===event.phase && previousPhase) {
+          const step = previousPhase.kind==="phase_rejected" ? gateStep :
+            source==="review" ? "clean_runs_required" : null;
+          if (step) {
+            const key = source+"/"+step;
+            internalReturns.add(key);
+            if (value?.status==="running" && value.phase===source &&
+                (value.story_id==null || value.story_id===event.story_id)) activeInternalReturn=key;
+          }
+        }
+        gateStep=null;
         previousPhase = null;
-        if (!sameStory && !approvalRework) continue;
+        if (from<0) continue;
         const to = PHASES.findIndex(([id]) => id === event.phase);
         if (to >= 0 && to === from) repeated.add(event.phase);
         if (to >= 0 && to < from) {

@@ -113,5 +113,8 @@ class JavaScriptVerifyTests(unittest.TestCase):
         done = case.wait(rid, "done")
         artifact = next(a for a in done["artifacts"] if a["name"] == "verify.json")
         report = json.loads((Path(done["workspace"]) / artifact["path"]).read_text(encoding="utf-8"))
-        self.assertEqual(report["scanner_signals"], [{"path": "app.js", "line": 1, "rule": "dynamic-eval"}])
+        signals = report["scanner_signals"]
+        self.assertEqual(signals["count"], 1)
+        saved = json.loads((Path(done["workspace"]) / signals["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(saved, [{"path": "app.js", "line": 1, "rule": "dynamic-eval"}])
         self.assertEqual(len(list_commands(case.store, case.project["id"])), 1)

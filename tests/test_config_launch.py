@@ -111,7 +111,7 @@ def test_router_proposal_remains_editable_through_normal_launch(tmp_path, monkey
             assert len(calls) == 9
             submit.click()
             expect(page.locator(".mon-meta")).to_contain_text("Завершён", timeout=15000)
-            page.get_by_role("button", name="Отчёты", exact=True).click()
+            page.get_by_role("button", name="Results", exact=True).click()
             page.get_by_role("button", name="Открыть отчёт").click()
             expect(page.locator(".mon-report")).to_contain_text("Save changes")
             browser.close()

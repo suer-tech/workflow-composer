@@ -73,7 +73,8 @@ def test_bad_recovery_content_rejected(reply):
 
 
 @pytest.mark.parametrize("complete", [True, False])
-def test_timeout_resumes_partial_build_without_replaying(tmp_path, monkeypatch, complete):
+@pytest.mark.parametrize("reason", ["timeout","context","length"])
+def test_timeout_resumes_partial_build_without_replaying(tmp_path, monkeypatch, complete, reason):
     c = support.EngineTests()
     c.setUp()
     try:
@@ -91,6 +92,9 @@ def test_timeout_resumes_partial_build_without_replaying(tmp_path, monkeypatch, 
                 path.write_text("answer=42")
                 for elapsed in ((None, 5) if complete else (None,)):
                     on_event("agent_message", {"text":"Pi · write","file":"work.py","duration":elapsed})
+                if reason != "timeout":
+                    return dict(status="failed",error=reason,diagnostic={"kind":reason},write_started=True,
+                                pi={"diagnostics":[{"kind":reason}]})
                 return dict(status="failed",error="deadline",deadline="total",write_started=True,
                             pi={"diagnostics":[{"kind":"timeout"}]})
             if len(calls)==2:
@@ -108,7 +112,8 @@ def test_timeout_resumes_partial_build_without_replaying(tmp_path, monkeypatch, 
             return
         c.wait(rid,"done")
         assert len(calls)==3
-        assert any(e["kind"]=="timeout_resumed" for e in c.engine.events(rid))
+        event="timeout_resumed" if reason=="timeout" else "context_resumed"
+        assert any(e["kind"]==event for e in c.engine.events(rid))
     finally:
         c.doCleanups()
 

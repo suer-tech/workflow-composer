@@ -30,6 +30,7 @@ def test_launch_roles_resolve_actual_reviewer_defaults(tmp_path, monkeypatch):
     review["model_options"] = {"reviewer:adversarial": {"thinking": "low"}, "gate:judge":{"thinking":"minimal"}}
     rows = [r for r in launch_roles(cfg, SimpleNamespace()) if r["phase"] == "review"]
     assert [(r["role"], r["runtime"], r["model"], r["thinking"]) for r in rows] == [
+        ("executor", "Codex CLI", "cli-model", "high"),
         ("correctness", "Codex CLI", "cli-model", "high"),
         ("adversarial", "Pi", "pi/fixture/test", "low"),
         ("judge", "Codex CLI", "cli-model", "minimal")]
@@ -74,8 +75,11 @@ def test_preparation_reports_start_and_failure(tmp_path):
     assert "ошибка" in events[1][1]["text"]
 
 
-@pytest.mark.parametrize("risk,adaptive,expected", [(True,True,2), (False,False,2), (False,True,1)])
-def test_review_count_uses_checked_git_change(case, risk, adaptive, expected):
+@pytest.mark.parametrize("risk,adaptive,sensitive,expected", [
+    (True, True, False, 2), (False, False, False, 2), (False, True, False, 1),
+    (False, True, True, 2), (False, True, None, 2),
+])
+def test_review_count_uses_checked_git_change(case, risk, adaptive, sensitive, expected):
     root = Path(case.project["path"])
     for args in (["init"], ["config","user.name","Test"], ["config","user.email","test@example.org"]):
         subprocess.run(["git",*args],cwd=root,check=True)
@@ -89,8 +93,15 @@ def test_review_count_uses_checked_git_change(case, risk, adaptive, expected):
         if kwargs["writable"]:
             (Path(kwargs["workspace"])/"threshold.py").write_text("def below(a,b): return a < b\n")
             return dict(text="fixed", status="ok")
+        if "Review the current story changes" in kwargs["prompt"] and adaptive:
+            assert "one_round_sufficient" in kwargs["prompt"]
+            return dict(text=json.dumps(dict(verdict="pass", feedback="Fully covered", one_round_sufficient=True)), status="ok")
         if "Classify changes" in kwargs["prompt"]:
-            return dict(text=json.dumps(dict(core_changed=risk,contract_changed=False)), status="ok")
+            assert "sensitive_change" in kwargs["prompt"]
+            classification = dict(core_changed=risk, contract_changed=False)
+            if sensitive is not None:
+                classification["sensitive_change"] = sensitive
+            return dict(text=json.dumps(classification), status="ok")
         return case.run_model(**kwargs)
     case.engine.runner = run
     rid = case.start(commands=[dict(language="python",purpose="test",argv=[sys.executable,"-B","-c",
@@ -99,7 +110,8 @@ def test_review_count_uses_checked_git_change(case, risk, adaptive, expected):
     assert calls(case,rid).count("review") == expected
 
 
-def test_pi_verify_reuses_documents_but_command_is_isolated(case, tmp_path, monkeypatch):
+@pytest.mark.parametrize("continue_story", [False, True])
+def test_pi_verify_reuses_documents_but_command_is_isolated(case, tmp_path, monkeypatch, continue_story):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     runner = PiRunner(tmp_path)
     runner.catalog = {"fixture":["demo"]}
@@ -107,6 +119,8 @@ def test_pi_verify_reuses_documents_but_command_is_isolated(case, tmp_path, monk
     case.engine.runner = runner
     case.enable("plan","build","verify")
     case.cfg["phases"]["verify"]["settings"].update(post_code=True, checks=["mutation"])
+    if continue_story:
+        case.cfg["phases"]["verify"]["model_options"]={"executor":{"session":"continue"}}
     plan = "Approved requirement. " * 80
     received = []
     def invoke(body, on_event):
@@ -135,8 +149,10 @@ def test_pi_verify_reuses_documents_but_command_is_isolated(case, tmp_path, monk
     rid = case.start(init_git=True,allow_empty_commit=True)
     case.wait(rid,"waiting","register_mutation")
     tests, command = received[-2:]
-    assert tests["session_id"] and "Write runnable tests" in tests["prompt"]
-    assert plan.strip() not in tests["prompt"] and "SHA-256" in tests["prompt"]
+    assert "Write runnable tests" in tests["prompt"]
+    assert bool(tests["session_id"]) == continue_story
+    assert (plan.strip() not in tests["prompt"]) == continue_story
+    assert ("SHA-256" in tests["prompt"]) == continue_story
     assert command["session_id"] is None and not command["artifacts"] and not command["liveDiff"]
     assert "executables_on_path" in command["prompt"]
     case.engine.request_control(rid, "stop")

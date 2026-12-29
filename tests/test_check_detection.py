@@ -43,7 +43,7 @@ def test_mixed_suite_addition_is_rediscovered_and_failing_function_blocks_review
     (record,) = result["checks"]
     assert record["argv"][1:] == ["-m", "pytest"]
     assert "1 failed, 5 passed" in record["output"]
-    assert result["defect"] and "test_does_not_create_state" in result["feedback"]
+    assert result["observations"] and "test_does_not_create_state" in record["output"]
     assert "pytest" in json.loads(ctx.files["verify.json"])["checks"][0]["detected"]
     assert ctx.calls == ctx.questions == []
 
@@ -78,8 +78,9 @@ def test_nonstandard_unittest_names_still_collected(tmp_path):
 
 def test_zero_unittest_cases_cannot_pass(tmp_path):
     write(tmp_path, "tests/test_empty.py", "import unittest\nclass Empty(unittest.TestCase): pass")
-    with pytest.raises(RuntimeError, match="не обнаружил тестов"):
-        _execute_check(Context(tmp_path), "test", None)
+    (check,) = _execute_check(Context(tmp_path), "test", None)
+    assert check["exit_code"] != 0
+    assert "не обнаружил тестов" in check["measurement_warning"]
 
 
 @pytest.mark.parametrize(

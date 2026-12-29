@@ -3,7 +3,6 @@ import ast
 import hashlib
 import json
 import os
-import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,7 +16,14 @@ def offer(state, db):
     d = state.get("decision")
     if not d or not state.get("queue"):
         return d
+    if d["kind"] == "check_scope" and state.get("factory"):
+        from .factory_route import legacy_offer
+        return legacy_offer(state, db, d)
     step = state["queue"][0]
+    if (d["kind"] == "ocr_decision" and step["phase"] == "enrich"
+            and step.get("data", {}).get("ocr_gate", {}).get("accepted")
+            and step["data"].get("ocr_report") and step["data"].get("ocr_limits")):
+        return {**d, "actions": [*d["actions"], "recheck_ocr"]}
     if state.get("answer_key") == "recovery" and d["kind"] == "operation_failed" and step["phase"] == "verify":
         from .measurement_recovery import offer as measurement_offer
         return measurement_offer(state, d)
@@ -33,7 +39,7 @@ def offer(state, db):
                FROM events e JOIN calls c ON c.run_id=e.run_id AND c.call_id=json_extract(e.payload,'$.call_id')
                WHERE e.kind='call_started' AND c.call_id=? AND c.attempt_id=? AND c.status='failed'""",
                (step["pending_write"],step["id"])).fetchone()
-        if event and any(x.get("kind")=="timeout" for x in json.loads(event[0] or "[]")):
+        if event and any(x.get("kind") in ("timeout","length","context") for x in json.loads(event[0] or "[]")):
             return {**d,"actions":["inspect_build","stop"]}
     return d
 
@@ -104,9 +110,11 @@ def inspect_build(ctx, db, automatic=False):
                 note=ctx.item.get("build_recovery",{}).get("note",""), unlogged=sorted(changed - paths - prior))
 
 
-def resume_timeout(ctx, db):
+def resume_interrupted(ctx, db, reason):
     step = ctx.item
-    count = step.get("timeout_resumes", 0)
+    if reason == "context" and not step.get("pending_write"):
+        return False
+    count = step.get(reason + "_resumes", 0)
     if count >= 2 or step.get("browser_actions") or step.get("active_stage") == "command":
         return False
     if step.get("pending_write"):
@@ -126,9 +134,28 @@ def resume_timeout(ctx, db):
         else:
             return False
         step.pop("pending_write")
-    step["timeout_resumes"] = count + 1
-    step["fresh_after_timeout"] = True
+    step[reason + "_resumes"] = count + 1
+    step["fresh_after_" + reason] = True
     return True
+
+
+def _test_selectors(graph):
+    """Read pytest node IDs embedded in Mermaid labels without interpreting surrounding prose."""
+    fragments = graph.split("::")
+    for left, right in zip(fragments, fragments[1:]):
+        if not right.startswith("test_") or not left.endswith(".py"):
+            continue
+        start = len(left)
+        while start and (left[start - 1].isalnum() or left[start - 1] in "_./-"):
+            start -= 1
+        path = left[start:]
+        if "tests" not in path.split("/") or path.startswith("/"):
+            continue
+        end = 5
+        while end < len(right) and (right[end].isalnum() or right[end] == "_"):
+            end += 1
+        if end > 5:
+            yield path, right[:end]
 
 
 def inspect_tests(ctx, db):
@@ -148,7 +175,7 @@ def inspect_tests(ctx, db):
             compile(tree, name, "exec")
             functions[name] = {node.name for node in tree.body
                                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    selectors = re.findall(r"(?<![\w./-])((?:[\w.-]+/)*tests/[\w./-]+\.py)::(test_\w+)", graph)
+    selectors = list(_test_selectors(graph))
     if not selectors:
         raise ValueError("В графе нет точных пар tests/файл.py::test_имя.")
     missing, total = [], set()
@@ -180,8 +207,8 @@ def inspect_tests(ctx, db):
 
 
 def _additions(response, missing):
-    text = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", response.strip())
-    items = json.loads(text)
+    from .text_formats import json_body
+    items = json.loads(json_body(response))
     if not isinstance(items, list) or len(items) != len(missing):
         raise ValueError("Ожидался JSON-массив только с недостающими тестами.")
     additions = {}

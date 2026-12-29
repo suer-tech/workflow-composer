@@ -8,7 +8,7 @@
   --background:#18191a; --foreground:#f3f4f4; --sidebar:#202123; --card:#242527;
   --popover:#242627; --secondary:#242527; --column-bg:#1e1f21; --surface-raised:#2b2c2f;
   --surface-deep:#191a1b; --border:#343639; --input:#414347; --line-soft:#303235; --meter:#393b3e;
-  --muted-foreground:#a4a7ac; --success:#69e3b1; --accent:#223c32; --epic-fill:#202d29;
+  --muted-foreground:#a4a7ac; --success:var(--graphite-mint); --accent:#223c32; --epic-fill:#202d29;
   --epic-border:#344941; --subtle:#c0c2c6; --stage-finish:#c0a5f5; --info:#90baff;
 }
 :root.paper-theme { --sidebar:#ecefed; --subtle:#425754; --info:#356c9d; --stage-finish:#7854ab }
@@ -18,19 +18,34 @@
 .desktop-brand,.projects-heading,.folder-heading,.desktop-tabs,.board-stats,.board-completion,.board-state,.phase-dock header,.dock-story,.workspace-card-meta,.desktop-tab { display:flex; align-items:center }
 .desktop-brand { flex:none; height:67px; padding:0 4px 0 11px; gap:10px; font-size:18px; font-weight:600; letter-spacing:-.55px }
 .composer-mark { width:25px; height:25px }
-.composer :is(.sidebar,.topbar,.phase-dock) .icon-button,.topbar #open-help {
+.composer :is(.sidebar,.topbar,.phase-dock) .icon-button {
   display:inline-grid; place-content:center; width:30px; height:30px; min-height:0; flex:none;
   color:var(--muted-foreground); padding:0; background:none; border:0; border-radius:8px;
 }
-.desktop-brand button,.projects-heading button,.side-link kbd,.phase-dock header button:first-of-type { margin-left:auto }
+.desktop-brand #open-commands,.projects-heading button,.phase-dock header button:first-of-type { margin-left:auto }
 .composer .sidebar button { border:none; background:none; border-radius:8px }
-#sidebar .side-link,#nav .rail-button {
+#sidebar .side-link {
   display:flex; justify-content:flex-start; align-items:center; flex:none; gap:11px; height:37px; width:100%;
   padding:0 12px; color:var(--foreground); font:450 14px/1.35 var(--font-sans); letter-spacing:-.1px;
 }
-#sidebar .side-link .ui-icon,#nav .rail-button .ui-icon { width:18px; height:18px; color:var(--subtle) }
-.side-link kbd { font:11.5px var(--font-sans); color:var(--muted-foreground); border:1px solid var(--input); border-radius:5px; padding:1px 5px }
-.projects-heading { margin:18px 3px 6px 12px; font-size:12px; font-weight:500; color:var(--muted-foreground) }
+#sidebar .side-link .ui-icon { width:18px; height:18px; color:var(--subtle) }
+#sidebar-resize { display:none }
+@media(min-width:981px) {
+  #sidebar-resize {
+    display:block; position:fixed; top:0; bottom:0; left:calc(var(--side-width) - 5px);
+    width:10px; cursor:col-resize; touch-action:none; z-index:1;
+  }
+  #sidebar-resize::after {
+    content:""; position:absolute; inset:0 4px; background:var(--success); opacity:0;
+    transition:opacity .15s;
+  }
+  #sidebar-resize:is(:hover,:focus-visible,[data-dragging])::after { opacity:.72 }
+  .composer:has(#sidebar-resize[data-dragging]) { cursor:col-resize; user-select:none }
+}
+#sidebar .desktop-brand { gap:3px }
+.desktop-brand .composer-mark { margin-right:6px; flex:none }
+#sidebar :is(#open-settings,#open-commands) .ui-icon { width:18px; height:18px }
+.projects-heading { margin:2px 3px 6px 12px; font-size:12px; font-weight:500; color:var(--muted-foreground) }
 #project-tree { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--scroll-thumb) transparent }
 .project-group { margin-bottom:13px }
 .folder-heading { gap:3px; margin-right:3px }
@@ -46,26 +61,53 @@
   font:400 13.5px var(--font-sans); color:var(--subtle); text-align:left; justify-content:flex-start;
 }
 .sidebar :is(.project-task-select,.side-task) strong { font:inherit; letter-spacing:-.12px }
-#sidebar button[aria-pressed=true],#nav button.active { background:var(--desk-select); font-weight:500; color:var(--foreground) }
+#sidebar button[aria-pressed=true],#sidebar :is(#open-settings,.project-menu-trigger):has(+ :popover-open) { background:var(--desk-select); font-weight:500; color:var(--foreground) }
 .task-age { font-size:11.5px; margin-left:auto; color:var(--muted-foreground); white-space:nowrap }
 .side-dot { width:6px; height:6px; border-radius:50%; flex:none; background:var(--muted-foreground) }
 [data-state=running] .side-dot { background:var(--success); box-shadow:0 0 0 3px color-mix(in srgb,var(--success) 10%,transparent) }
-[data-state=waiting] .side-dot { background:var(--stage-finish) }
+[data-state=waiting] .side-dot { background:var(--warning) }
 [data-state=failed] .side-dot { background:var(--danger) }
 [data-state=done] .side-dot { background:transparent }
 .side-bottom { padding-top:9px; border-top:1px solid var(--border); margin:7px 0 0 }
-#nav { margin:0; display:grid; grid-template-columns:1fr 36px 36px; gap:0 }
-#nav .rail-button:nth-child(-n+2) { width:36px; padding:0; justify-content:center; grid-row:1 }
-#nav .rail-button:nth-child(3) { grid-area:1/1; min-width:0 }
-#nav .rail-button:last-child { grid-column:1/-1 }
-#sidebar button:hover:enabled,#sidebar #open-connections:hover,.topbar .icon-button:hover,.topbar #open-help:hover,.phase-dock .icon-button:hover { background:var(--desk-hover); color:var(--foreground) }
+#settings-menu,.project-menu {
+  position:fixed; inset:auto auto 62px 12px; margin:0; width:calc(var(--side-width) - 24px);
+  max-height:calc(100dvh - 74px); overflow:auto; overscroll-behavior:contain;
+  background:var(--popover); color:var(--foreground); padding:6px; border:1px solid var(--input);
+  border-radius:14px; box-shadow:0 10px 32px #0003,0 2px 6px #0002;
+}
+#sidebar :is(#settings-menu,.project-menu) .side-link { padding:0 10px; font-size:13.5px; height:37px }
+#sidebar :is(#settings-menu,.project-menu) .side-link .ui-icon { width:16px; height:16px }
+#sidebar :is(#settings-menu,.project-menu) [aria-current] .ui-icon:last-child { margin-left:auto; color:var(--success) }
+.project-menu { inset:auto; width:min(240px,calc(100vw - 16px)); max-height:calc(100dvh - 16px); }
+#sidebar .folder-heading:has(:popover-open) .project-menu-trigger { opacity:1 }
+#sidebar button:hover:enabled,.topbar .icon-button:hover,.phase-dock .icon-button:hover { background:var(--desk-hover); color:var(--foreground) }
 .drawer-shade,.composer #expand-sidebar,.composer #compact-settings { display:none }
 .topbar { min-height:59px; gap:12px; padding:0 var(--gutter); border:0; font:13px var(--font-sans) }
 .top-right { gap:9px; flex:none }
 .local i { border-radius:50%; background:var(--success) }
-.topbar #open-help { font:500 15px var(--font-sans) }
+.side-session {
+  display:flex; align-items:center; justify-content:space-between; gap:6px; padding:12px 10px 7px;
+  margin-top:5px; border-top:1px solid var(--border); flex-wrap:wrap;
+}
+@media(max-height:500px) {
+  .composer .sidebar { overflow-y:auto; overscroll-behavior:contain }
+  #project-tree { min-height:130px }
+  .side-bottom { flex:none }
+}
+.side-session #switch-session { position:static; font-size:11.5px }
+.side-session #session-label { font-size:11.5px; gap:6px }
+.composer #open-help {
+  position:fixed; bottom:calc(14px + env(safe-area-inset-bottom)); right:14px; z-index:5;
+  display:grid; place-items:center; width:30px; height:30px; min-height:0;
+  border-radius:50%; padding:0; color:var(--muted-foreground); background:var(--card);
+  border:1px solid var(--input); font:500 15px var(--font-sans);
+}
+.composer #open-help:hover { color:var(--foreground); border-color:var(--muted-foreground) }
+.composer main { padding-bottom:54px }
 main,main:has(.project-workspace) { padding:0 var(--gutter) 22px }
 @media(min-width:981px){
+  .composer:not(.side-closed) .topbar:not(:has(.project-metrics)) { display:none }
+  .composer:not(.side-closed) .topbar:not(:has(.project-metrics)) + main { padding-top:16px }
   .composer.side-closed { grid-template-columns:minmax(0,1fr) }
   .side-closed .sidebar { display:none }
   .composer.side-closed #expand-sidebar { display:grid }
@@ -257,13 +299,15 @@ main,main:has(.project-workspace) { padding:0 var(--gutter) 22px }
   .composer { grid-template-columns:minmax(0,1fr) }
   .sidebar { display:none; position:fixed; inset:0 auto 0 0; width:min(315px,86vw); flex-direction:column; border:0; z-index:20 }
   .composer.drawer-open .sidebar { display:flex }
+  #settings-menu { width:calc(min(315px,86vw) - 24px) }
+  #sidebar :is(#open-settings,#open-commands,#collapse-sidebar) { width:38px; height:38px }
+  #sidebar :is(#settings-menu,.project-menu) .side-link { height:42px }
   .drawer-open .drawer-shade { display:block; position:fixed; inset:0; z-index:19; background:var(--backdrop); border:none; border-radius:0 }
   .composer #expand-sidebar,.composer #compact-settings { display:grid }
   body:has(.drawer-open) { overflow:hidden }
   .desktop-brand { height:52px }
   .project-metrics .project-intro { left:var(--gutter) }
   .topbar { gap:7px }
-  .topbar #switch-session { position:static; font-size:11px }
   .top-right { gap:4px }
   .workspace-kanban[data-group=status] { grid-auto-columns:minmax(161px,1fr) }
 }
@@ -273,7 +317,6 @@ main,main:has(.project-workspace) { padding:0 var(--gutter) 22px }
   :root { --gutter:14px }
   .project-metrics { display:none }
   .topbar { min-height:52px }
-  .topbar #open-help { display:none }
   .project-detail { min-height:0 }
   .detail-heading { gap:8px }
   .detail-heading-copy { flex-basis:100% }
@@ -333,3 +376,23 @@ main,main:has(.project-workspace) { padding:0 var(--gutter) 22px }
   .command-center .mon-command-stories,.command-center .task-stories { max-height:33vh }
   .command-center .task-stories:has(.wf-monitor) { max-height:none }
 }
+
+/* Row actions stay accessible by keyboard and on touchscreens. */
+@media (hover:hover) and (pointer:fine) {
+  #sidebar :is(.projects-heading,.folder-heading,.factory-nav,.side-task,.project-task-select):not(:hover,:focus-within)
+    > :is(.icon-button,.factory-fold,.task-age) { opacity:0 }
+  #sidebar .factory-nav:not(:hover,:focus-within) .factory-link small { opacity:0 }
+}
+.create-kind {
+  display:flex; padding:3px; gap:4px; background:var(--surface-deep);
+  border:1px solid var(--border); border-radius:11px; margin-bottom:18px;
+}
+.create-kind button {
+  flex:1; display:flex; align-items:center; justify-content:center; gap:8px;
+  color:var(--subtle); border:1px solid transparent; background:transparent; border-radius:8px;
+}
+.create-kind button[aria-pressed=true] {
+  background:color-mix(in srgb,var(--success) 11%,var(--card));
+  border-color:color-mix(in srgb,var(--success) 40%,transparent); color:var(--success);
+}
+.create-hint { font:13px/1.5 var(--font-sans); color:var(--subtle); overflow-wrap:anywhere; }

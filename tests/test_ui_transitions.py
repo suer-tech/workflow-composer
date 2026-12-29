@@ -22,6 +22,25 @@ class CorrectionRunner(flow.ScriptedCodex):
 
     def __call__(self, *, prompt, **kwargs):
         result = super().__call__(prompt=prompt, **kwargs)
+        if "Inspect the frozen diff, source and test design." in prompt:
+            result["text"] = json.dumps({"reason":"Single fixed verification command",
+                                         "checks":[{"id":"test:1","mode":"full"}]})
+        if "Verify · анализ результатов." in prompt:
+            failed = self.builds[-1] == "second" and self.builds.count("second") == 1
+            result["text"] = json.dumps({"route": "build" if failed else "review",
+                                         "reason": "Файл second.txt неполный" if failed else "Обе проверки пройдены"})
+        if "Review · анализ заключений." in prompt:
+            fixed = self.builds[-1] == "first" or self.builds.count("second") >= 3
+            result["text"] = json.dumps({
+                "route": "approve" if fixed else "build",
+                "reason": ("Замечание устранено, обе проверки прошли" if fixed
+                           else "После исправления файла осталось независимое замечание ревьюера"),
+            })
+        if "Проверяемая попытка · " in prompt and (
+            "Verify · анализ результатов." in prompt or "Review · анализ заключений." in prompt
+        ):
+            rows = json.loads(prompt.rsplit("Отклонённые попытки · ", 1)[1].splitlines()[0])
+            result["text"] = json.dumps(dict(json.loads(result["text"]), reviewed_attempts=[r["id"] for r in rows]))
         if "Assess this phase output as judge." in prompt:
             self.advisory_models.append(kwargs["model"])
             result["text"] = json.dumps({
@@ -79,16 +98,21 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                 trace = page.locator(".graph-actual-return")
                 expect(page.locator(".command-telemetry")).to_be_hidden()
                 expect(page.locator(".graph-map .marker-legend, .graph-map .review-guidance, .command-sections")).to_have_count(0)
-                expect(trace).to_have_attribute("title", f"{return_phase} → Build · S2", timeout=35000)
+                # This includes the first Story and up to two complete return cycles.
+                expect(trace).to_have_attribute("title", f"{return_phase} → Build · S2", timeout=120000)
+                edge = page.locator(f'.return-link[data-from="{return_phase.lower()}"][data-to="build"]')
+                expect(edge).to_have_attribute("data-state", "active")
+                expect(edge).to_have_attribute("data-count", "1")
                 expect(page.locator(".graph-node[data-phase=build]")).to_have_attribute("data-state", "running")
                 if return_phase == "Review":
                     left = config["phases"]["build"]["settings"]["max_corrections"] - 2
                     note = page.locator(".graph-map [data-phase=review] .phase-title")
-                    expect(note).to_have_attribute("title", re.compile("S2 · Дефект → Build → Verify → Review"))
+                    expect(note).to_have_attribute("title", re.compile("S2 · При замечаниях исполнитель Review"))
                     expect(note).to_have_attribute("title", re.compile(f"Осталось исправлений · {left}"))
                 runner.release_build.set()
                 waiting = page.locator('.graph-node[data-phase="approve"]')
                 expect(waiting).to_have_attribute("data-state", "waiting", timeout=45000)
+                expect(edge).to_have_attribute("data-state", "past")
                 expect(trace).to_have_attribute("title", f"{return_phase} → Build · S2")
                 expect(page.locator(f".graph-node[data-phase={return_phase.lower()}] .graph-actual-return")).to_be_visible()
                 expect(waiting).to_contain_text("Ожидает решения")
@@ -127,13 +151,16 @@ def test_quality_return_and_approval_pause(tmp_path, return_phase):
                     page.get_by_label("S1", exact=True).uncheck()
                     page.get_by_role("button", name="Подтвердить решение").click()
                     expect(trace).to_have_attribute("title", "Approve → Build · S2", timeout=20000)
-                    expect(waiting).to_have_attribute("data-state", "waiting", timeout=15000)
+                    expect(waiting).to_have_attribute("data-state", "waiting", timeout=60000)
+                    expect(page.locator('.return-link[data-from="approve"][data-to="build"]')).to_have_attribute("data-count","1")
+                    expect(edge).to_have_attribute("data-count","1")
                 page.get_by_label("Действие", exact=True).select_option("accept")
                 page.get_by_role("button", name="Подтвердить решение").click()
                 expect(waiting).to_have_attribute("data-state", "past", timeout=15000)
                 expect(waiting.locator(".phase-check")).to_have_accessible_name("Фаза пройдена")
                 assert runner.builds == ["first", "second", "second", "second"]
                 assert runner.advisory_models == ["acceptance-judge"] * (2 if return_phase == "Verify" else 1)
+                page.get_by_role("button", name="Настройки", exact=True).click()
                 page.get_by_role("button", name="Аналитика", exact=True).click()
                 expect(page.locator('[data-chart=returns] strong')).to_have_text("2")
                 expect(page.locator('[data-chart=returns] li b')).to_have_text(

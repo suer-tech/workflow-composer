@@ -12,6 +12,37 @@ from wf_composer.build_checks import run_check
 from wf_composer.config import factory_preset
 
 
+def test_cli_reviewer_can_draft_and_check_the_original_only(case):
+    import json
+    case.enable("build","verify")
+    case.cfg["phases"]["build"]["gate"].update(mode="agent",reviewers=["judge"])
+    case.cfg["phases"]["verify"]["settings"].update(checks=["test"],post_code=False)
+    command = [sys.executable,"-c","from pathlib import Path; assert Path('first.txt').read_text()=='applied'"]
+    requests = iter([
+        {"draft":{"op":"write","name":"first.txt","text":"draft"}},
+        {"draft":{"op":"edit","name":"first.txt","old":"draft","new":"changed"}},
+        {"draft":{"op":"read","name":"first.txt"}},
+        {"run_check":{"purpose":"test"}},
+        {"verdict":"pass","feedback":"checked"},
+    ])
+    review=[]
+    def run(**kwargs):
+        body=kwargs["prompt"]
+        if "Verify · анализ результатов" in body:
+            return case.run_model(**kwargs)
+        if "Assess this phase output" in body or review:
+            assert not kwargs["writable"]
+            review.append(str(body))
+            return dict(text=json.dumps(next(requests)),status="ok",session_id="judge")
+        return case.run_model(**kwargs)
+    case.engine.runner=run
+    rid=case.start(init_git=True,allow_empty_commit=True,
+                   commands=[dict(language="python",purpose="test",argv=command)])
+    result=case.wait(rid,"done")
+    assert len(review)==5 and "changed" in review[3] and "passed" in review[4]
+    assert (Path(result["workspace"])/"first.txt").read_text()=="applied"
+
+
 def test_build_feedback_and_independent_verify(case, tmp_path, monkeypatch):
     pi = pi_runner.PiRunner(tmp_path)
     pi.catalog = {"openai-codex": ["fixture"]}
@@ -34,21 +65,27 @@ def test_build_feedback_and_independent_verify(case, tmp_path, monkeypatch):
             assert "first.txt" in on_event.project_diff()
             got.append(on_event.run_check({"purpose":"test"}))
             return result
-        assert not hasattr(on_event, "run_check") and not body["checks"]
+        if "run_check" in body["prompt"]:
+            assert body["checks"] == ("test",)
+            assert on_event.run_check({"purpose":"test"})["status"] == "passed"
+        else:
+            assert not hasattr(on_event, "run_check") and not body["checks"]
         return case.run_model(**body)
     monkeypatch.setattr(pi, "_invoke", invoke)
     rid = case.start(init_git=True, allow_empty_commit=True,
                      commands=[dict(language="python",purpose="test",argv=command)])
     case.wait(rid, "done", timeout=60)
     assert [r["status"] for r in got] == ["failed", "passed"]
-    assert log.read_text() == "xxx"
+    reviewers = [c for c in case.calls if c.get("checks") and not c["writable"]]
+    assert len(reviewers) >= 2 and reviewers[0]["scratch"]
+    assert log.read_text() == "x" * (3+len(reviewers))
     review = case.calls[-1]["prompt"]
     assert "build_evidence" in review and "verified_snapshot" in review
     assert '"status": "failed"' in review and '"status": "passed"' in review
     assert "hidden" not in review
     assert all("hidden" not in r["output"] for r in got)
     events = case.engine.events(rid)
-    assert len([e for e in events if e["kind"]=="agent_message" and "check" in e["payload"]]) == 2
+    assert len([e for e in events if e["kind"]=="agent_message" and "check" in e["payload"]]) == 2 + len(reviewers)
 
 
 def context(root):
@@ -73,6 +110,9 @@ def test_scoped_python_checks_and_scope_change(tmp_path, monkeypatch):
     monkeypatch.setattr("wf_composer.phase_quality._python_tool", lambda *a:sys.executable)
     r = run_check(ctx, args)
     assert r["status"] == "passed", r
+    r = run_check(ctx, dict(args, files=["tests/test_ok.py::test_ok"]))
+    assert r["status"] == "passed" and "1 passed" in r["output"]
+    assert run_check(ctx, dict(args, files=["tests/test_ok.py::test_missing"]))["status"] == "unavailable"
     (test.parent / "test_other.py").write_text("import requests\nrequests.get('http://invalid')\n")
     assert run_check(ctx, args)["status"] == "unavailable"
     ctx.phase = "verify"

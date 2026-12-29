@@ -64,15 +64,17 @@ class QualityTests(unittest.TestCase):
         ctx.register("test", "raise SystemExit(4)", "other")
         v = execute_quality(ctx, "Verify")
         self.assertEqual(v["coverage"], {"code": 0, "branch": 51})
-        self.assertFalse(v["defect"])
+        self.assertFalse(v["observations"])
         self.assertEqual(len(v["checks"]), 1)
 
-    def test_failed_lint_blocks_review_even_with_measured_metrics(self):
+    def test_failed_lint_preserves_observations_without_deciding_a_route(self):
         ctx = self.ctx
         ctx.config["phases"]["verify"]["settings"]["checks"] = ["lint"]
         ctx.register("lint", """print('{"metrics":{"crap":1}}'); raise SystemExit(3)""")
-        self.assertTrue(execute_quality(ctx, "Verify")["defect"])
-        self.assertIn("exit=3", execute_quality(ctx, "Review")["feedback"])
+        result = execute_quality(ctx, "Verify")
+        self.assertIn("lint exit=3", result["observations"])
+        self.assertNotIn("defect", result)
+        self.assertEqual(result["metrics"]["crap"], 1)
         self.assertEqual(ctx.calls, [])
 
     def test_missing_registered_command_is_prepared_and_really_executed(self):
@@ -83,7 +85,7 @@ class QualityTests(unittest.TestCase):
                                                "    def test_real(self): self.assertEqual(4, 2+2)\n")
         result = execute_quality(ctx, "Verify")
         self.assertIn("Ran 1 test", result["checks"][0]["output"])
-        self.assertFalse(result["defect"])
+        self.assertFalse(result["observations"])
         self.assertFalse(ctx.calls)
 
     def test_unknown_command_needs_explicit_registration(self):
@@ -136,7 +138,7 @@ class QualityTests(unittest.TestCase):
             "headers": [{"name": "Content-Type", "value": "text/html"}]}}
         path.write_text(json.dumps({"log": {"entries": [entry]}}))
         result = execute_quality(ctx, "Verify")
-        self.assertFalse(result["defect"])
+        self.assertFalse(result["observations"])
         self.assertEqual(result["scanner_signals"][0]["rule"], "html-response-nosniff")
         self.assertNotIn("SECRET", result["checks"][0]["output"])
         entry["response"]["headers"].append({"name": "X-Content-Type-Options", "value": "nosniff"})
@@ -174,11 +176,11 @@ class QualityTests(unittest.TestCase):
         ctx.config["phases"]["verify"]["settings"]["checks"] = ["sast"]
         ctx.register("sast", """print('{"findings":["x"]}');raise SystemExit(1)""")
         result = execute_quality(ctx, "Verify")
-        self.assertFalse(result["defect"])
+        self.assertFalse(result["observations"])
         self.assertEqual(result["scanner_signals"], ["x"])
         ctx.commands.clear()
         ctx.register("sast", "raise SystemExit(2)")
-        self.assertTrue(execute_quality(ctx, "Verify")["defect"])
+        self.assertTrue(execute_quality(ctx, "Verify")["observations"])
 
     def test_post_code_tests_run_only_without_test_first_and_cfg_precedes_tests(self):
         ctx = self.ctx
@@ -214,14 +216,18 @@ class QualityTests(unittest.TestCase):
         self.assertIn("timed out", _run(self.ctx.workspace, [sys.executable, "-c", "import time; time.sleep(2)"], .05)["error"])
         self.assertIsNone(_run(self.ctx.workspace, ["nonexistent-composer-test-executable"])["exit_code"])
 
-    def test_timeout_does_not_cache_a_defect(self):
+    def test_timeout_is_an_observation_and_never_a_defect_decision(self):
         ctx = self.ctx
         ctx.register("test", "import time; time.sleep(2)")
         ctx.commands[0]["timeout"] = .05
-        with self.assertRaisesRegex(RuntimeError, "timed out"):
-            execute_quality(ctx, "Verify")
-        self.assertEqual(ctx.data["quality_checks"], {})
-        self.assertNotIn("verify.json", ctx.files)
+        measurements = execute_quality(ctx, "Verify")
+        self.assertNotIn("defect", measurements)
+        self.assertNotIn("decision", measurements)
+        check, = measurements["checks"]
+        self.assertIsNone(check["exit_code"])
+        self.assertIn("timed out", check["error"])
+        self.assertIn("measurement_warning", check)
+        self.assertIn("verify.json", ctx.files)
 
     def test_recheck_reuses_only_test_code_still_present(self):
         ctx = self.ctx

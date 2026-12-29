@@ -1,3 +1,6 @@
+import {inline,markdownHeading,tableCells,tableDivider} from "./text-format.js";
+import {findingPanel} from "./findings.js";
+
 function el(tag,text,cls) {
   const item=document.createElement(tag);
   if(text!=null) item.textContent=text;
@@ -16,7 +19,7 @@ function button(name,action) {
 function reportBody(text) {
   const view=el("div",null,"report-reading");
   let table,code;
-  for(const line of text.split(/\r?\n/)) {
+  for(const line of text.replaceAll("\r\n","\n").split("\n")) {
     if(line.startsWith('~~~') || line.startsWith(String.fromCharCode(96).repeat(3))) {
       if(code) code=null;
       else {code=el("pre"); view.append(code);}
@@ -24,27 +27,23 @@ function reportBody(text) {
     }
     if(code) {code.append(line+"\n");continue;}
     if(line.startsWith("| ") && line.endsWith(" |")) {
-      if(/^\|[ :|-]+$/.test(line)) continue;
+      if(tableDivider(line)) continue;
       const isHeading=!table;
       if(!table) {
         const scroller=el("div",null,"report-table");
         table=el("table");scroller.append(table);view.append(scroller);
       }
       const row=el("tr");
-      for(const cell of line.slice(1,-1).split(/(?<!\\)\|/)) row.append(el(isHeading?"th":"td",cell.trim().replaceAll("\\|","|")));
+      for(const cell of tableCells(line)) row.append(el(isHeading?"th":"td",cell));
       table.append(row);
       continue;
     }
     table=null;
-    const heading=line.match(/^(#{1,4}) (.+)/);
-    if(heading) view.append(el("h"+(heading[1].length+2),heading[2]));
+    const heading=markdownHeading(line);
+    if(heading && heading.depth<=4) view.append(el("h"+(heading.depth+2),heading.title));
     else if(line.trim()) {
       const row=el("p");
-      for(const token of line.split(/(\*\*[^*]+\*\*|\x60[^\x60]+\x60)/g)) {
-        if(token.startsWith("**") && token.endsWith("**") && token.length>4) row.append(el("strong",token.slice(2,-2)));
-        else if(token.charCodeAt(0)===96 && token.charCodeAt(token.length-1)===96 && token.length>2) row.append(el("code",token.slice(1,-1)));
-        else row.append(token);
-      }
+      inline(row,line);
       view.append(row);
     }
   }
@@ -69,6 +68,9 @@ export function runReports(ctx,path,live) {
   const view=el("div"), filter=el("input"), files=el("div"), report=button("Открыть отчёт",()=>open());
   filter.type="search";filter.placeholder="Найти файл или Story";filter.setAttribute("aria-label","Поиск артефактов");
   let data="",name="",key="",sequence=0,signature,revision,source=false;
+  let selectedMap;
+  const label=file=>file.name==="test_paths.md"?"Карта ветвлений":
+    file.name==="branch-report.json"?"Замеры pytest":file.name;
   const raw=button("Исходник",()=>{source=!source;render();});
   const copy=button("Копировать",async()=>{
     try {await navigator.clipboard.writeText(data);copy.textContent="Скопировано";}
@@ -93,8 +95,9 @@ export function runReports(ctx,path,live) {
   async function open(file) {
     const current=++sequence;
     key=file?.path || "report";name=file?.name || "summary_report.md";
+    selectedMap=name==="test_paths.md"?{...file}:undefined;
     mark();source=false;
-    title.textContent=file?[file.story_id,file.name].filter(Boolean).join(" · "):"Итоговый отчёт";
+    title.textContent=file?[file.story_id,label(file),label(file)!==file.name && file.name].filter(Boolean).join(" · "):"Итоговый отчёт";
     raw.hidden=copy.hidden=save.hidden=true;copy.textContent="Копировать";
     view.replaceChildren(el("p","Загрузка…"));
     try {
@@ -108,7 +111,7 @@ export function runReports(ctx,path,live) {
   }
   if(!ctx.demo) head.append(button("История версий",async()=>{
     const current=++sequence;
-    key="history";mark();title.textContent="Решения и версии";
+    selectedMap=undefined;key="history";mark();title.textContent="Решения и версии";
     raw.hidden=copy.hidden=save.hidden=true;
     view.replaceChildren(el("p","Загрузка…"));
     try {
@@ -131,12 +134,14 @@ export function runReports(ctx,path,live) {
     const needle=filter.value.trim().toLowerCase();
     let matches=0;
     for(const item of files.querySelectorAll("button")) {
-      item.hidden=!item.textContent.toLowerCase().includes(needle);
+      item.hidden=![item.textContent,item.title].some(value=>value.toLowerCase().includes(needle));
       if(!item.hidden) matches++;
     }
     files.lastChild.hidden=matches>0;
   };
+  const findings=findingPanel(el);
   function update(state) {
+    findings.update(state.findings);
     const artifacts=state.artifacts || [];
     const next=JSON.stringify([artifacts,state.status]);
     if(signature===next) return;
@@ -149,16 +154,19 @@ export function runReports(ctx,path,live) {
     files.replaceChildren(...items.map(file=>{
       const item=button("",()=>open(file));
       item.dataset.path=file.path;
-      item.append(el("span",file.name));
+      item.title=file.name;
+      item.append(el("span",label(file)));
       if(file.story_id) item.append(el("small",file.story_id));
       return item;
     }),el("p",items.length?"Ничего не найдено":"Файлов пока нет.","mon-muted"));
     filter.hidden=!items.length;
     filter.oninput();
-    if(!key || key==="report" && (revision!==state.revision || !wasAvailable) || key!=="report" && !items.some(a=>a.path===key)) {
+    const latest=selectedMap && items.find(a=>a.name===selectedMap.name && a.story_id===selectedMap.story_id);
+    if(latest && (latest.path!==key || latest.version!==selectedMap.version)) open(latest);
+    else if(!key || key==="report" && (revision!==state.revision || !wasAvailable) || key!=="report" && !items.some(a=>a.path===key)) {
       if(available) open();
       else {
-        key="";sequence++;title.textContent="Итоговый отчёт";copy.hidden=raw.hidden=save.hidden=true;
+        selectedMap=undefined;key="";sequence++;title.textContent="Итоговый отчёт";copy.hidden=raw.hidden=save.hidden=true;
         view.replaceChildren(el("p",["failed","stopped","done"].includes(state.status) ?
           "Для этого запуска итоговый отчёт не создан." : "Отчёт будет доступен после выполнения фаз.","mon-muted"));
       }
@@ -166,6 +174,6 @@ export function runReports(ctx,path,live) {
     revision=state.revision;mark();
   }
   top.append(title,raw,copy,save);reader.append(top,view);
-  list.append(report,filter,files);layout.append(list,reader);section.append(layout);
+  list.append(report,filter,files);layout.append(list,reader);section.append(findings.panel,layout);
   return {section,completion,update};
 }

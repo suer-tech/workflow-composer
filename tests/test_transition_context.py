@@ -120,11 +120,22 @@ def test_verify_review_preview_has_ordered_evidence_and_selected_story(case):
     through_checks = preview(c.app, c.task, dict(body, source="build"))
     assert "Verification evidence:\n⟨Результаты Verify" in text(through_checks)
     returned = preview(c.app,c.task,dict(body,target="build",scenario="defect",reviewer=None))
-    assert returned["resumed"]
+    assert not returned["resumed"]  # New Build attempt, same Story.
     assert "Замечания Verify" in text(returned)
     assert "Verification evidence:" not in text(returned)
     assert "verify.json" in returned["excluded"]
     assert c.app.settings.prompt_snapshot(c.project["id"]) == {}
+
+
+def test_build_judge_preview_explains_conditional_routes_and_history(case):
+    case.enable("enrich", "architect", "build")
+    case.cfg["phases"]["build"]["gate"].update(mode="agent", reviewers=["judge"])
+    planned = preview(case.app, case.task, dict(config=case.cfg, source="build", target="build",
+                                                scenario="gate", gate=True, reviewer="judge"))
+    assert "build, enrich, architect" in text(planned)
+    assert text(planned).count("менее 10%") == 1
+    assert any("reviewed_attempts" in note for note in planned["notes"])
+    assert any("принятый контекст" in note for note in planned["notes"])
 
 
 def test_gate_receives_actual_enrichment_in_preview_and_snapshot(case):
@@ -262,3 +273,22 @@ def test_test_first_second_request_uses_paths_and_shared_executor_settings(case)
     assert "Test paths:" in text(writing) and writing["resumed"]
     phase["input_exclusions"] = {"executor":["test_paths.md"]}
     assert "Test paths:" not in text(preview(c.app,c.task,dict(body,step="tests")))
+
+
+@pytest.mark.parametrize("phase", ["architect", "plan", "test_first", "build", "verify", "review", "approve"])
+@pytest.mark.parametrize("reviewer", [None, "judge"])
+def test_route_handoff_reaches_each_recipient_once(phase, reviewer):
+    from wf_composer.model_context import compose
+    config = {"phases": {phase: {"model": None, "gate": {"model": None}}}}
+    task = {"prompt": "Source incident"}
+    outcome = "Different wording should not affect the route. Use the reviewed case."
+    files = {"route.md": outcome}
+    args = (config, {}, phase, task, None, files, "Read the artifacts")
+    prompt, _ = compose(*args, reviewer=reviewer)
+    assert prompt.count(outcome) == 1
+    assert next(p for p in prompt.parts if p["text"] == outcome)["artifact"] == "route.md"
+    config["phases"][phase]["input_exclusions"] = {prompt.assembly["recipient"]: ["route.md"]}
+    assert outcome not in compose(*args, reviewer=reviewer)[0]
+    config["phases"][phase]["input_exclusions"] = {}
+    files.clear()
+    assert "route.md" not in [p["artifact"] for p in compose(*args, reviewer=reviewer)[0].parts]

@@ -1,12 +1,18 @@
 """Bounded panel interview. Stable IDs are local to the task's briefing."""
 import json
-import re
 from difflib import SequenceMatcher
+from .text_formats import numbered_line, json_body
+
+FOLLOW_UP = (
+    "Assess all edge cases supported by the incident, approved requirements or proven regressions "
+    "against the answers. Do not invent scenarios or repeat earlier questions. Return ONLY a JSON array "
+    "of new, essential unresolved questions. Return [] when there are none.\n"
+)
 
 
 def _object(raw):
     try:
-        result = json.loads(raw.strip().removeprefix("\x60\x60\x60json").removesuffix("\x60\x60\x60").strip())
+        result = json.loads(json_body(raw))
         return result if isinstance(result, dict) else {}
     except ValueError:
         return {}
@@ -31,10 +37,19 @@ def _positions(raw, agenda):
         return {k:v.strip() for k,v in values.items() if k in agenda and isinstance(v,str) and v.strip()}
     if len(agenda) == 1 and not raw.lstrip().startswith(("{", "[")):
         return {next(iter(agenda)):raw.strip()}
-    blocks = re.split(r"(?m)^[ \t]*(?:#{1,6}[ \t]*)?(\d+)[.)][ \t]+",raw)
-    if blocks[1::2] == [str(i+1) for i in range(len(agenda))]:
-        return {k:v.strip() for k,v in zip(agenda,blocks[2::2])}
-    return {}
+    # Compatibility with older saved panel responses that use a numbered list.
+    blocks = []
+    for line in raw.splitlines():
+        index, body = numbered_line(line)
+        if index:
+            if index != str(len(blocks) + 1):
+                return {}
+            blocks.append([body])
+        elif blocks:
+            blocks[-1].append(body)
+    if len(blocks) != len(agenda):
+        return {}
+    return {key:"\n".join(lines).strip() for key, lines in zip(agenda, blocks)}
 
 
 def panel(ctx, settings, source, first, deep):
@@ -120,8 +135,7 @@ def panel(ctx, settings, source, first, deep):
             checkpoint()
         ctx.item.pop("summary_ids",None)
         if deep and not pending and number < ctx.state["brief_policy"]["rounds"]:
-            raw=ask("Assess all edge cases against the answers. Return ONLY a JSON array of new essential "
-                    "unresolved questions. Skip previous questions, return [] if complete.\n"+source+"\n"+"\n".join(transcript),
+            raw=ask(FOLLOW_UP+source+"\n"+"\n".join(transcript),
                     "briefing")
             pending=list(unique(_questions(raw)))
     if pending:

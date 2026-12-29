@@ -69,28 +69,46 @@
   background-color: var(--surface-deep);
 }
 .workflow-returns { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.workflow-returns > path { fill: none; stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: 4 3; }
-.workflow-returns > [data-kind=gate] { stroke: var(--primary); }
-.workflow-returns > [data-kind=clean] { stroke: var(--info); stroke-dasharray: 2 3; }
+.return-link { color:var(--warning); outline:none; }
+.workflow-returns > path, .return-ink {
+  fill:none; stroke:color-mix(in srgb,var(--warning) 80%,var(--muted-foreground));
+  stroke-width:1.55; stroke-dasharray:5 4;
+}
+.workflow-returns path[data-state=possible] {
+  fill:none; stroke:color-mix(in srgb,var(--warning) 54%,var(--surface-deep));
+  stroke-width:1.25; stroke-dasharray:4 4; /* 8px period shared with the SVG dash offsets */
+}
+.workflow-returns path[data-state=past] { opacity:.74; }
+.workflow-returns path[data-state=active] { stroke:var(--warning); stroke-dasharray:6 4; stroke-width:2; }
+@media (prefers-reduced-motion:no-preference) {
+  .workflow-returns path[data-state=active] { animation:return-flow .65s linear infinite; }
+}
+@keyframes return-flow { to { stroke-dashoffset:-10; } }
+.return-hit { fill:none; stroke:transparent; stroke-width:6; pointer-events:stroke; cursor:help; }
+.return-link > g { pointer-events:all; cursor:help; }
+.return-link rect { fill:var(--surface-deep); stroke:currentColor; }
+.return-link text { fill:currentColor; font:600 10px var(--font-mono); pointer-events:none; }
+.return-link[data-state=active] rect { fill:var(--warning); }
+.return-link[data-state=active] text { fill:var(--surface-deep); }
+.workflow-returns path[data-highlight] { opacity:1; stroke:var(--warning); stroke-width:2.1; }
+.return-link:focus-visible rect { stroke:var(--foreground); stroke-width:2; }
+.phase-tooltip.return-tip { --marker-color:var(--warning); }
+.workflow-lane[data-has-returns] .lane-content { padding-inline-start:9px; }
 .lane-content, .lane-markers { min-width:0; }
 @container (min-width:791px) {
-  /* Each phase gets one row sized to its visible steps. A long queue can
-     extend into the final flexible row without pushing later steps down. */
   .workflow-route:not([hidden]) {
-    grid-template-rows:auto repeat(var(--lane-count),max-content) minmax(0,1fr);
+    grid-template-rows:auto auto;
+    row-gap:6px;
   }
   .workflow-canvas .lane-content {
-    grid-column:var(--column); grid-row:calc(var(--column) + 1);
-    margin-top:6px;
-  }
-  .workflow-canvas .lane-markers {
-    grid-column:var(--column); grid-row:calc(var(--column) + 2) / -1;
-    align-self:start;
+    grid-column:var(--column); grid-row:2; align-self:start;
+    margin-top:var(--lane-offset,0px);
   }
 }
 .workflow-canvas .lane-content .workflow-steps {
   display:grid; grid-template-columns:minmax(0,1fr); gap:6px;
 }
+.workflow-canvas .lane-markers { margin-top:6px; }
 .workflow-canvas .lane-content [data-step] {
   --lane-size:calc(100cqi / var(--lane-count));
   grid-area:auto; display:flex; align-items:center; min-height:38px;
@@ -118,11 +136,16 @@
   transform:translateY(-1px) rotate(-45deg); border-radius:0; opacity:1;
 }
 .workflow-canvas .lane-content [data-step][data-progress=passed] {
-  color:color-mix(in srgb,var(--success) 80%,var(--foreground));
-  background:color-mix(in srgb,var(--success) 10%,var(--surface-deep));
+  color:var(--success);
+  background:color-mix(in srgb,var(--success) 12%,var(--surface-deep));
+  border-color:color-mix(in srgb,var(--success) 38%,var(--border));
 }
 .workflow-canvas .lane-content [data-step][data-run-state=running] {
   color:var(--foreground); font-weight:600; border-color:var(--success); box-shadow:none;
+}
+.workflow-canvas .lane-content [data-step]:is([data-run-state=waiting],[data-run-state=rework]) {
+  color:var(--warning); border-color:currentColor;
+  background:color-mix(in srgb,var(--warning) 9%,var(--surface-deep));
 }
 .lane-content [data-step][data-run-state=running]::before {
   width:14px; height:14px; border:none; opacity:1; border-radius:0;
@@ -133,11 +156,21 @@
     linear-gradient(currentColor 0 0) 12px center / 2px 5px;
   background-repeat:no-repeat;
 }
+@media (prefers-reduced-motion:no-preference) {
+  .lane-content [data-step][data-run-state=running]::before {
+    animation:step-wave 1.15s ease-in-out infinite;
+  }
+}
+@keyframes step-wave {
+  0%,100% { background-size:2px 6px, 2px 14px, 2px 9px, 2px 5px; }
+  25% { background-size:2px 4px, 2px 8px, 2px 14px, 2px 9px; }
+  50% { background-size:2px 8px, 2px 4px, 2px 8px, 2px 13px; }
+  75% { background-size:2px 13px, 2px 8px, 2px 4px, 2px 8px; }
+}
 .workflow-route, .workflow-steps { margin: 0; padding: 0; list-style: none; }
 .workflow-route:not([hidden]) {
   display: grid;
   grid-template-columns: var(--lane-columns);
-  row-gap: 3px;
   padding-bottom: 6px;
 }
 @container (min-width: 791px) {
@@ -212,8 +245,11 @@
 .workflow-lane .graph-node[data-selected=true] { border-bottom-color: var(--primary); }
 .graph-node > small { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; }
 .graph-node[data-state=running] .phase-status { color: var(--success); }
-.graph-node .graph-actual-return { color:var(--danger); }
-.graph-node[data-state=waiting] .phase-status { color:var(--info); }
+.graph-node .graph-actual-return { color:var(--warning); }
+.workflow-lane .graph-node:is([data-occupied=waiting],[data-state=waiting]):not(:has([data-paused])) {
+  color:var(--warning); border-bottom-color:currentColor;
+}
+.graph-node[data-state=waiting] .phase-status, .graph-node .phase-status[data-rework] { color:var(--warning); }
 .graph-node[data-state=waiting] .phase-status[data-paused] { color:var(--stage-finish); }
 .workflow-lane .graph-node[data-progress=passed] { border-bottom-color: var(--success); }
 .graph-node[data-progress=passed] :is(.phase-title,.phase-status) { color: var(--success); }
@@ -451,7 +487,6 @@ dialog.phase-dialog:has(.phase-context-toggle) {
   .workflow-canvas .lane-content [data-step] { --lane-size:100cqi; }
   .workflow-lane h4 { position: relative; }
   .workflow-lane + .workflow-lane { margin-top: 10px; }
-  .workflow-steps { display: grid; gap: 3px; }
   .workflow-steps > li { grid-area: auto; }
 }
 .graph-map-tools { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: 8px; }
@@ -540,9 +575,9 @@ fieldset.timeline-editor { margin:0; padding:0; border:0; }
   border-radius:12px; cursor:help; overflow-wrap:anywhere; touch-action:manipulation;
 }
 :is(.run-marker,.marker-tip)[data-status=running] { --marker-color:var(--primary); --symbol:"●"; }
-:is(.run-marker,.marker-tip)[data-status=waiting] { --marker-color:var(--info); --symbol:"?"; }
+:is(.run-marker,.marker-tip)[data-status=waiting] { --marker-color:var(--warning); --symbol:"?"; }
 :is(.run-marker,.marker-tip)[data-status=paused] { --marker-color:var(--stage-finish); --symbol:"Ⅱ"; }
-:is(.run-marker,.marker-tip)[data-status=rework] { --marker-color:var(--danger); --symbol:"↩"; }
+:is(.run-marker,.marker-tip)[data-status=rework] { --marker-color:var(--warning); --symbol:"↩"; }
 :is(.run-marker,.marker-tip)[data-status=done] {
   --marker-color:color-mix(in srgb,var(--success) 55%,var(--muted-foreground)); --symbol:"✓";
 }
@@ -580,8 +615,10 @@ fieldset.timeline-editor { margin:0; padding:0; border:0; }
   background:color-mix(in srgb,var(--success) 18%,var(--surface-deep));
 }
 .run-marker[data-executing]::before { content:none; }
-.run-marker[data-kind=epic][data-status=waiting] { color:var(--info); --marker-color:var(--info); }
-.run-marker[data-kind=epic][data-status=rework] { color:var(--danger); --marker-color:var(--danger); }
+.run-marker[data-kind=epic]:is([data-status=waiting],[data-status=rework]) {
+  --marker-color:var(--warning); color:var(--marker-color);
+  background:color-mix(in srgb,var(--marker-color) 12%,var(--surface-deep));
+}
 .story-queue { color:var(--muted-foreground); font:600 11px/1.35 var(--font-mono); }
 .story-queue .queue-toggle {
   display:inline-flex; align-items:center; gap:6px; min-height:28px; min-width:0;
@@ -609,3 +646,11 @@ fieldset.timeline-editor { margin:0; padding:0; border:0; }
   max-height:calc(100dvh - 24px); overflow:auto;
 }
 .phase-tooltip.marker-tip::first-line { color:var(--marker-color,var(--muted-foreground)); font:600 12px/1.9 var(--font-mono); }
+
+.workflow-omitted .intake-add {
+  display:inline-flex; gap:5px; align-items:center; padding:2px 6px;
+  color:inherit; font:inherit; background:var(--surface-deep); border:1px dashed var(--border);
+}
+.workflow-omitted .intake-add:hover { color:var(--success); border-color:currentColor; }
+.intake-add .ui-icon { width:13px; height:13px; }
+.workflow-lane[data-lane=monitoring] .phase-title .ui-icon { color:var(--success); }

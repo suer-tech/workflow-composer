@@ -10,6 +10,11 @@
   <link rel="stylesheet" href="/static/monitor.css">
   <link rel="stylesheet" href="/static/project-workspace.css">
   <link rel="stylesheet" href="/static/desktop.css">
+  <link rel="stylesheet" href="/static/factory.css">
+  <link rel="stylesheet" href="/static/factory-map.css">
+  <link rel="stylesheet" href="/static/knowledge.css">
+  <link rel="stylesheet" href="/static/journal.css">
+  <link rel="stylesheet" href="/static/factory-journal.css">
 </head>
 <body>
 <a class="skip" href="#main">К содержимому</a>
@@ -19,32 +24,38 @@
     <div class="desktop-brand">
       <svg class="composer-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M3 9 16 2l13 7-13 7z" fill="#99efd0"/><path d="M3 13v5l13 7v-5l-13-7Z" fill="#6bdcb0"/><path d="M29 13v5l-13 7v-5l13-7Z" fill="#43ac87"/><path d="m3 22 13 7 13-7" stroke="#77deb6" stroke-width="2.7" stroke-linejoin="round"/></svg>
       Composer
+      <button id="open-commands" class="icon-button" aria-label="Поиск задач и команд" aria-keyshortcuts="Control+k Meta+k" title="Поиск задач и команд"></button>
       <button id="collapse-sidebar" class="icon-button" aria-label="Свернуть панель" title="Свернуть панель"></button>
     </div>
-    <button id="new-task" class="side-link">Новая задача</button>
-    <button id="open-commands" class="side-link" title="Поиск задач и команд">Поиск<kbd>Ctrl K</kbd></button>
-    <div class="projects-heading">Проекты<button id="open-project" class="icon-button" aria-label="Добавить проект" title="Добавить проект"></button></div>
+    <div class="projects-heading" lang="en">Projects<button id="open-project" lang="ru" class="icon-button" aria-label="Добавить проект" title="Добавить проект"></button></div>
     <nav id="project-tree" aria-label="Проекты и задачи"></nav>
     <div class="side-bottom">
-      <button type="button" id="open-connections" class="side-link" title="Подключения Pi SDK и выбор модели">Модели</button>
-      <nav id="nav" aria-label="Разделы проекта"></nav>
+      <button type="button" class="icon-button" id="open-settings" aria-label="Настройки" title="Настройки" popovertarget="settings-menu"></button>
+      <div id="settings-menu" popover="auto" role="group" aria-label="Настройки приложения">
+        <nav id="nav" aria-label="Инструменты проекта"></nav>
+        <button type="button" id="open-connections" class="side-link" title="Подключения Pi SDK и выбор модели">Модели</button>
+        <button id="theme" class="side-link" type="button" aria-label="Сменить тему"></button>
+        <div class="side-session">
+          <span class="local" id="session-label"><i></i><span></span></span>
+          <a id="switch-session" href="/" hidden>Мои проекты</a>
+        </div>
+      </div>
     </div>
+    <div id="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="Ширина боковой панели"
+      aria-controls="sidebar" tabindex="0" title="Перетащите для изменения ширины · двойной щелчок для сброса"></div>
   </aside>
   <div class="app-main">
     <header class="topbar">
       <button class="icon-button" id="expand-sidebar" aria-controls="sidebar" aria-label="Список задач и проектов"></button>
       <div class="top-right">
-        <span class="local" id="session-label"><i></i><span></span></span>
-        <a id="switch-session" href="/?demo=1" hidden>Открыть демо</a>
         <button id="compact-settings" type="button" class="icon-button" aria-label="Настройки проекта" title="Настройки проекта" hidden></button>
-        <button id="theme" class="icon-button" type="button" aria-label="Сменить тему"></button>
-        <button type="button" id="open-help" aria-label="Горячие клавиши" title="Горячие клавиши">?</button>
       </div>
     </header>
     <main id="main" tabindex="-1">
       <div id="notice" role="status" hidden></div>
       <div id="content"><p>Загрузка проектов…</p></div>
     </main>
+    <button type="button" id="open-help" aria-label="Горячие клавиши" title="Горячие клавиши">?</button>
   </div>
 </div>
 <dialog id="dialog" aria-labelledby="dialog-title"><form id="dialog-form"><h2 id="dialog-title"></h2><div id="fields"></div><p id="dialog-error" role="alert"></p><footer><button type="button" id="cancel">Отмена</button><button type="submit" class="primary" id="submit">Сохранить</button></footer></form></dialog>

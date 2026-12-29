@@ -144,20 +144,37 @@ def test_failed_verify_only_reaches_correction(case,monkeypatch):
     case.cfg["phases"]["review"]["settings"].update(
         roles=["correctness","security","test_completeness"],adversarial=True,clean_runs_required=1)
     results=iter([(1,"OLD_MARKER"),(0,"NEW_MARKER")])
+    decisions = iter([
+        {"route": "build", "reason": "Correct the broken comparator"},
+        {"route": "review", "reason": "Comparator now meets the requirement"},
+    ])
     def check(cwd,argv,timeout):
         code,msg=next(results)
         return dict(argv=argv,exit_code=code,output=msg,error="")
     def run(**kw):
+        if "Verify · анализ результатов" in kw["prompt"]:
+            case.calls.append(kw)
+            return dict(status="ok", text=json.dumps(next(decisions)))
         if "Challenge these findings" in kw["prompt"]:
             case.calls.append(kw)
-            return dict(status="ok",text=json.dumps(PASS))
+            return dict(status="ok", text=json.dumps(dict(PASS, route="approve")))
         return case.run_model(**kw)
     case.engine.runner=run
     monkeypatch.setattr(phase_quality,"_run",check)
     command=dict(purpose="test",language="python",argv=[sys.executable,"-c","pass"])
     rid=case.start(init_git=True,allow_empty_commit=True,commands=[command])
     case.wait(rid,"done",timeout=60)
-    assert "OLD_MARKER" in case.calls[2]["prompt"]
-    assert calls(case,rid)[-4:]==["review"]*4
+    issue, = case.engine.state(rid)["findings"]
+    assert issue["phase"] == "verify" and issue["reviewer"] == "Verify" and issue["target"] == "build"
+    assert issue["text"] == "Correct the broken comparator"
+    assert [(h["phase"],h["status"]) for h in issue["history"]]==[
+        ("verify","open"),("build","fixed"),("verify","confirmed")]
+    stages = calls(case, rid)
+    assert stages.count("verify_analysis") == 2 and stages[-4:] == ["review"] * 4
+    first, second = [i for i, stage in enumerate(stages) if stage == "verify_analysis"]
+    assert "OLD_MARKER" in case.calls[first]["prompt"]
+    assert "Correct the broken comparator" in case.calls[first + 1]["prompt"]
+    assert "OLD_MARKER" not in case.calls[first + 1]["prompt"]
+    assert "OLD_MARKER" not in case.calls[second]["prompt"] and "NEW_MARKER" in case.calls[second]["prompt"]
     for call in case.calls[-4:]:
         assert "OLD_MARKER" not in call["prompt"] and "NEW_MARKER" in call["prompt"]

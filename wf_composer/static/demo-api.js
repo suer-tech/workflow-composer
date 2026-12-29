@@ -1,3 +1,5 @@
+import {isDigits} from "./text-format.js";
+import kbSchema from "./knowledge-categories.json" with {type:"json"};
 import {effectivePrompts} from "./default-prompts.js";
 import projects from "./demo-projects.json" with {type: "json"};
 import presets from "./demo-presets.json" with {type: "json"};
@@ -136,7 +138,8 @@ function tariffRecords(tariffs, body) {
   const row = {...body, cached_input_usd_per_1k: body.cached_input_usd_per_1k ?? body.input_usd_per_1k};
   requiredText(row.model, "Модель");
   for (const field of ["input_usd_per_1k", "output_usd_per_1k", "cached_input_usd_per_1k"]) {
-    if (!/^\d+(\.\d+)?$/.test(row[field])) fail("Укажите неотрицательный тариф.");
+    const amount = String(row[field]).split(".");
+    if (amount.length > 2 || !amount.every(isDigits)) fail("Укажите неотрицательный тариф.");
   }
   const key = JSON.stringify([row.model, row.effective_from]);
   const prev = tariffs.get(key);
@@ -192,11 +195,48 @@ export async function createDemoApi() {
         return [...projectRecords.values()].map(project => project.info);
       }
       const project = projectFor(id);
+      if (endpoint === "knowledge") {
+        project.knowledge ??= {format:kbSchema.format,revision:0,skipped:{},rules:[]};
+        if(body) {
+          if(body.revision!==project.knowledge.revision) fail("База изменилась. Откройте её заново.",409);
+          if(!Array.isArray(body.rules) || body.rules.some(r=>!r || !Object.hasOwn(kbSchema.categories,r.category)))
+            fail("Выберите категорию записи базы знаний");
+          project.knowledge.rules=structuredClone(body.rules);
+          project.knowledge.revision++;
+        }
+        return project.knowledge;
+      }
+      if(endpoint==="knowledge-proposal") localOnly();
+      if(endpoint==="context" && body) return demoContext({factory:true,task:{prompt:"⟨Задача фабрики после Intake⟩"},
+        hierarchy:{accepted:[]}},project.prompts,body,project.knowledge);
+      if (endpoint === "workflow") {
+        if (body) project.workflow = structuredClone(body.config);
+        return project.workflow ?? presets.fast;
+      }
+      if (endpoint === "factory-board") return {tasks:[],other:project.tasks.map(workspaceRow),versions:[],occupied:0,
+        options:project.factory || {phase_enabled:false},config:project.workflow ?? presets.fast,runtime:{status:project.factory?.phase_enabled?"idle":"off"}};
+      if (endpoint === "factory-control") localOnly();
+      if (endpoint === "factory-phase") return project.factory || {phase_enabled:false};
+      if (endpoint === "factory-preview") localOnly();
+      if (endpoint === "factory") {
+        const defaults={phase_enabled:false,notifications:false,rules:[],unmatched:"inherit",enabled:false,mode:"create",interval:30,limit:10,source:"project",
+          model:"",branch:"",location:"",instructions:"Проверь выбранные источники и найди подтверждённые дефекты."};
+        if(body) {
+          if(body.create_only && project.factory) fail("Фабрика уже создана.",409);
+          project.factory = {...defaults,...project.factory,...body.options};
+          project.info.factory_enabled=project.factory.phase_enabled;
+          project.info.factory_name=project.factory.name;
+        }
+        return {options:project.factory ?? defaults,
+          config:project.workflow ?? presets.fast,checks:[],tasks:[],connected:false};
+      }
+      if (endpoint === "factory-check" || endpoint === "factory-notify" || endpoint === "factory-template") localOnly();
       if (endpoint === "tasks") {
         if (!body) return project.tasks.map(record => record.task);
         const prompt = requiredText(body.prompt, "Название задачи");
         const taskId = "TSK-" + String(nextNumber++).padStart(3, "0");
         const record = taskRecord(id, taskId, prompt);
+        if(project.workflow) record.config=structuredClone(project.workflow);
         project.tasks.push(record);
         taskRecords.set(taskId, record);
         return record.task;
@@ -209,7 +249,7 @@ export async function createDemoApi() {
       const record = taskRecords.get(id) ?? fail("Демонстрационная задача не найдена.", 404);
       if (!endpoint && !body) return record.task;
       if (endpoint === "runs" && !body) return [];
-      if (endpoint === "context" && body) return demoContext(record, projectFor(record.task.project_id).prompts, body);
+      if (endpoint === "context" && body) return demoContext(record, projectFor(record.task.project_id).prompts, body, projectFor(record.task.project_id).knowledge);
       if (endpoint === "hierarchy") return body ? updateHierarchy(record, body) : record.hierarchy;
       if (endpoint === "config") {
         if (body) record.config = body.config;

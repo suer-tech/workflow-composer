@@ -112,9 +112,10 @@ def test_enrich_plan_report_matches_dashboard(tmp_path):
             page.get_by_label("Ответ", exact=True).fill("Save")
             page.get_by_role("button", name="Подтвердить решение").click()
             expect(page.locator(".mon-meta")).to_contain_text("Завершён")
-            page.get_by_role("button", name="Отчёты", exact=True).click()
+            page.get_by_role("button", name="Results", exact=True).click()
             page.get_by_role("button", name="Открыть отчёт").click()
             expect(page.locator(".mon-report")).to_contain_text("0.030")
+            page.get_by_role("button", name="Настройки", exact=True).click()
             page.get_by_role("button", name="Аналитика", exact=True).click()
             for scope in ("", task["id"]):
                 page.get_by_label("Область", exact=True).select_option(scope)

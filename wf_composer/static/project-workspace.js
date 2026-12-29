@@ -2,7 +2,7 @@ import {icon} from "./shell.js";
 import {openWorkspaceDetails} from "./workspace-details.js";
 import {readableText} from "./workspace-description.js";
 
-import {desktopTabs, indexTasks, closeDrawer, sideTask, taskStatus, phaseDock} from "./desktop.js";
+import {groupTasks, desktopTabs, indexTasks, closeDrawer, sideTask, taskStatus, phaseDock} from "./desktop.js";
 
 const statusStages = [["backlog","В очереди"],["build","В работе"],["review","На проверке"],["done","Готово"]];
 function statusStage(stage) {
@@ -38,7 +38,7 @@ function taskGroups(hierarchy, run, phases) {
   return groups;
 }
 
-export async function mountProjectWorkspace(root, project, {el, btn, api, openTask, createTask, onSelect, field, slot, demo}) {
+export async function mountProjectWorkspace(root, project, {el, btn, api, openTask, openFactoryBoard, openFactoryTools, createTask, onSelect, field, slot, demo}) {
   const loadTasks = () => api("/projects/" + encodeURIComponent(project.id) + "/workspace");
   let tasks = await loadTasks();
   const state = new URLSearchParams(location.hash.slice(1));
@@ -484,16 +484,15 @@ export async function mountProjectWorkspace(root, project, {el, btn, api, openTa
     const matches = tasks.filter(task => (task.id + " " + task.prompt).toLocaleLowerCase().includes(query));
     const next = matches.find(task => task.id === preferredId) || matches[0];
     indexTasks(project.id,tasks);
-    items.replaceChildren();
-    for (const task of matches) {
+    groupTasks(items,matches,task=>{
       const select = sideTask(task,task===next,()=>{
         if(selected?.id!==task.id) selection(task);
         closeDrawer();
         updateAddress();
         window.scrollTo(0,0);
       },{el,btn},true);
-      items.append(select);
-    }
+      return select;
+    },{el,btn,selected:next?.id,project,open:openFactoryBoard,tools:openFactoryTools});
     if(!matches.length) items.append(el("small",tasks.length?"Ничего не найдено":"Пока нет задач","muted"));
     if (next?.id !== selected?.id || !detail.firstChild) selection(next);
     else selected = next;

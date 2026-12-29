@@ -157,11 +157,19 @@ def test_missing_dependency_waits_without_corrupting_build_budget(case):
     case.cfg["phases"]["verify"]["settings"].update(checks=["test"],post_code=False)
     cmd = {"purpose":"test","language":"python","argv":[sys.executable,"-c",
         "print('ModuleNotFoundError: No module named sample');raise SystemExit(2)"]}
+    def runner(**kwargs):
+        if "Разберись, почему проверка" in kwargs["prompt"]:
+            return dict(status="ok", text=json.dumps(dict(action="report", reason="No declaration")))
+        if "Verify · анализ результатов" in kwargs["prompt"]:
+            assert "ModuleNotFoundError" in kwargs["prompt"]
+            return dict(status="ok", text=json.dumps(dict(route="human", reason="Недостаточно данных окружения")))
+        return case.run_model(**kwargs)
+    case.engine.runner = runner
     rid=case.start(init_git=True,allow_empty_commit=True,commands=[cmd])
-    paused=case.wait(rid,"waiting","operation_failed")
+    paused=case.wait(rid,"waiting","quality_intervention")
     assert "окружения" in paused["decision"]["prompt"]
-    assert calls(case,rid)==["build","classification"]
-    case.decide(rid,paused,"stop")
+    assert calls(case,rid)==["build","classification","verify_analysis"]
+    case.engine.request_control(rid,"stop")
 
 
 def test_isolated_python_imports_from_worktree(tmp_path,monkeypatch):

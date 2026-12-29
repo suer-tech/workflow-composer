@@ -8,15 +8,16 @@ from pathlib import Path
 from . import projects
 from .story_order import ordered as flatten
 from .attempts import current_outputs, decide_output
+from . import build_routing, route_reasoning
 from .codex import run_codex
 from .engine_context import RunContext, Suspend
 from .engine_storage import SCHEMA, dump, load_run, now, record, tx, uid
 from .git_ops import WorkspaceChanged
 from .model_context import Prompt, part
 from .revision import OUTPUTS, prepare_revision, previous_output
-from .test_recovery import offer, inspect_tests, inspect_build, resume_timeout
-from .pi_runner import PiTimeout
-from . import scope_review
+from .test_recovery import offer, inspect_tests, inspect_build, resume_interrupted
+from .pi_runner import PiTimeout, PiContextInterrupted
+from . import findings as issues, review_findings, scope_review
 
 class DecisionConflict(ValueError):
     pass
@@ -65,19 +66,41 @@ def _map_progress(state):
                 returns=returns, return_from=current.get("return_from"),
                 stage=current.get("active_stage"), reviewer=current.get("active_reviewer"),
                 check=current.get("active_check"), failed_checks=failed_checks, output="result" in current,
+                knowledge_reads=len(state.get("knowledge_reads", ())),
+                has_rules=any(state.get("knowledge", {}).get(k) for k in ("rules", "legacy")),
                 task_text=state.get("task", {}).get("prompt", ""))
 
 
-def output_prompt(ctx, reviewer, result_text):
-    from .phase_content import architecture_rules
+def output_prompt(ctx, reviewer, result_text, *, allow_scope=True, build_routes=()):
+    from . import knowledge
     instruction = ('Assess this phase output as ' + reviewer + '. Return only JSON '
                    '{"verdict":"pass" or "reject","feedback":"...","findings":true or false}.')
     artifact = {"enrich": "context_pack.md", "architect": "architecture.md", "plan": "plan.md",
                 "verify": "verify.json", "review": "review.json"}.get(ctx.phase)
+    if ctx.phase == "verify":
+        from .verify_routing import REVIEW_GUIDE
+        instruction += " " + REVIEW_GUIDE
+    instruction += " " + review_findings.GUIDE
     parts = [part("Задание ревьюеру", reviewer, instruction),
              part("Результат фазы", ctx.phase, result_text, "\n", artifact)]
-    if ctx.phase == "enrich" and reviewer == "judge" and ctx.config["phases"]["enrich"]["settings"].get("scope_decider"):
-        parts.insert(1, part("Спорные требования", "Enrich", scope_review.ENRICH_SCOPE))
+    if build_routes:
+        parts[1:1] = build_routing.instructions(build_routes)
+    if ctx.phase == "enrich":
+        from .causal_analysis import JUDGE
+        parts.insert(-1, part("Проверка первопричины", "Enrich", JUDGE))
+    if ctx.phase in ("architect", "plan"):
+        parts.insert(-1, part("Граница решения", ctx.phase,
+            "Сопоставь предложенный объём с исходным инцидентом. Если нужное различие теряется "
+            "при передаче данных, проверен ли более простой способ сохранить его у источника? "
+            "Отличи доказанное ограничение от непроверенной возможности."))
+    if (allow_scope and ctx.phase in scope_review.DOCUMENTS and reviewer == "judge"
+            and ctx.config["phases"]["enrich"]["settings"].get("scope_decider")):
+        parts.insert(1, part("Спорные требования", ctx.phase, scope_review.ENRICH_SCOPE))
+    if (reviewer == "judge" and ctx.phase == "enrich" and ctx.config["phases"]["enrich"]["settings"].get("use_kb")
+            and (knowledge.current(ctx)["rules"] or knowledge.current(ctx).get("legacy"))):
+        parts.insert(-1, part("Проверка оснований", "Судья",
+            "Если единственное основание обязательного требования — текущее поведение кода или совет из базы, "
+            "верни reject и попроси отделить наблюдаемое поведение от ожидаемого."))
     if reviewer == "judge" and ctx.phase in ("enrich", "architect", "plan", "test_first"):
         parts.insert(-1, part("Соразмерность", "Судья",
             "Проверь, соразмерны ли документ, Story или граф задаче и рискам. Выяви повтор ТЗ, плана, "
@@ -85,11 +108,19 @@ def output_prompt(ctx, reviewer, result_text):
             "без потери требований, решений, ограничений и проверок. Если повторы скрывают обязательный "
             "результат или расширяют объём, верни reject. Для безвредных повторов дай рекомендацию "
             "с findings=true без нового цикла. Не отклоняй за длину или необходимую детализацию."))
+    if ctx.phase in ("test_first","build","verify","review") and getattr(ctx,"story",None):
+        from .impact_scope import BOUNDARY
+        parts.insert(-1, part("Охват Story", "Composer", BOUNDARY))
+    if ctx.phase == "review":
+        from .route_reasoning import JUDGE
+        parts.insert(-1, part("Проверка решения", "Review",
+                          "Проверь выводы и маршрут Review. Если возврат обоснован, подтверди его через pass. "
+                          "Если выводы или маршрут требуют доработки, верни reject с причиной. " + JUDGE))
     if ctx.phase == "approve":
         parts.append(part("Рекомендация", "Approve",
                           "Give an advisory verdict on all stories with a reason in feedback for the human decision.", "\n"))
-    if ctx.phase == "architect" and ctx.config["phases"]["architect"]["settings"]["use_kb"]:
-        parts.append(part("Правила проекта", "База знаний", "Architecture rules:\n" + architecture_rules(ctx), "\n"))
+    if ctx.phase == "architect":
+        parts.append(part(knowledge.LOOKUP_LABEL, "Composer", knowledge.lookup_instructions(ctx)))
     return Prompt(parts)
 
 
@@ -100,6 +131,7 @@ class Engine:
         self.runner = runner or run_codex
         self.browser = browser
         self.lock = threading.Lock()
+        self._start_locks={}
         with tx(store) as db:
             for stmt in SCHEMA:
                 db.execute(stmt)
@@ -123,7 +155,10 @@ class Engine:
               base_branch=None,init_git=False,allow_empty_commit=False,merge=False,brief_policy=None):
         # A concurrent HTTP request must observe the active run before it
         # can allocate a second worktree or change the task's Git binding.
+        pid=projects.get_task(self.store,task_id)["project_id"]
         with self.lock:
+            launch=self._start_locks.setdefault(pid,threading.Lock())
+        with launch:
             return self._start(task_id,config,workspace=workspace,base_sha=base_sha,stories=stories,
                                commands=commands,base_branch=base_branch,init_git=init_git,
                                allow_empty_commit=allow_empty_commit,merge=merge,brief_policy=brief_policy)
@@ -133,22 +168,84 @@ class Engine:
         from .config import effective_phases, normalise_config
         from .settings import SettingsService
         from .git_ops import prepare_worktree
-        limits=dict(rounds=3,questions=24,seconds=1200,tokens=500000)
+        limits=dict(rounds=3,questions=24)
         if brief_policy is not None:
             if not isinstance(brief_policy,dict):
                 raise ValueError("Ожидались лимиты брифинга")
             for key, value in brief_policy.items():
-                if key not in limits or type(value) is not int or not 1<=value<={"rounds":10,"questions":100,"seconds":86400,"tokens":100000000}[key]:
+                # Older open clients still submit these two obsolete budget fields.
+                if key in ("seconds", "tokens"):
+                    continue
+                if key not in limits or type(value) is not int or not 1<=value<={"rounds":10,"questions":100}[key]:
                     raise ValueError("Недопустимый лимит брифинга")
                 limits[key]=value
         cfg = normalise_config(config)
         phases = list(effective_phases(cfg))
         run_id = uid()
         task = projects.get_task(self.store, task_id)
+        pinned = None
+        policy,prior_fixes = {},[]
+        accepted=None
         project = projects.get_project(self.store,task['project_id'])
         with closing(self.store.connect()) as db:
             if db.execute("SELECT 1 FROM runs WHERE task_id=? AND status IN ('waiting','running')",(task_id,)).fetchone():
                 raise DecisionConflict('This task already has an active run')
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='factory_tasks'").fetchone():
+                source = db.execute("SELECT fingerprint FROM factory_tasks WHERE task_id=?", (task_id,)).fetchone()
+                if source:
+                    from .factory_flow import free_slots, pinned_prompts
+                    pid = task["project_id"]
+                    settings = db.execute("SELECT options FROM factory_settings WHERE project_id=?", (pid,)).fetchone()
+                    if settings and free_slots(db, pid, json.loads(settings[0])) <= 0:
+                        raise ValueError("Все места фабрики заняты. Дождитесь завершения активной задачи.")
+                    from . import factory_ledger as ledger
+                    previous=db.execute("""SELECT json_extract(state_json,'$.delivery.commit') FROM runs
+                        WHERE task_id=? AND status='stopped' AND json_extract(state_json,'$.delivery.commit') IS NOT NULL
+                        ORDER BY created_at DESC LIMIT 1""",(task_id,)).fetchone()
+                    if previous:
+                        task["prompt"]+="\n\nЕсть сохранённый кандидат "+previous[0]+". База изменилась. Сначала проверь актуальность исправления в новой рабочей копии. Проведи проверки заново."
+                    from .factory_flow import validate_map
+                    policy = ledger.policy(db,task_id)
+                    validate_map(policy,cfg)
+                    pinned = pinned_prompts(db, task_id)
+                    if policy.get("sequence"):
+                        if source and db.execute("SELECT state FROM factory_tasks WHERE task_id=?",(task_id,)).fetchone()[0]=="cancelled":
+                            raise ValueError("Задача снята с очереди")
+                        ordering=db.execute("""SELECT f.task_id FROM factory_tasks f JOIN tasks t ON t.id=f.task_id
+                            JOIN factory_index i ON i.task_id=f.task_id
+                            WHERE f.project_id=? AND t.number<? AND i.status IN ('queued','failed','waiting','running')
+                            ORDER BY t.number LIMIT 1""",(pid,task["number"])).fetchone()
+                        if ordering:
+                            raise ValueError("Сначала завершите предыдущую задачу "+ordering[0])
+                        if "build" in phases and not cfg["completion"]["auto_commit"]:
+                            raise ValueError("Для передачи изменений следующей задаче включите локальный коммит")
+                    merge=bool(policy.get("integrate"))
+                    if "build" in phases:
+                        from .git_ops import repo_status
+                        saved_branch=db.execute("SELECT branch FROM factory_tasks WHERE task_id=?",(task_id,)).fetchone()[0]
+                        if saved_branch and policy.get("sequence") and base_branch and saved_branch!=base_branch:
+                            raise ValueError("Последовательная обработка требует ветку "+saved_branch)
+                        base_branch=saved_branch or base_branch or repo_status(project["path"])["branch"]
+                        prior_fixes=ledger.history(db,pid,base_branch)
+                        if policy.get("sequence") and prior_fixes:
+                            accepted=prior_fixes[0]["sha"]
+                    if source[0].startswith("followup:"):
+                        from .factory_followups import attach_source
+                        attach_source(db, task, source[0])
+                        if task.get("ocr_run_id") and ("enrich" not in phases or not cfg["phases"]["enrich"]["settings"].get("ocr_agent")):
+                            raise ValueError("Для связанной задачи нужен агент сбора данных OCR в Enrich")
+                    elif cfg["phases"]["enrich"]["settings"].get("ocr_agent") and not source[0].startswith("ocr:"):
+                        linked=db.execute("""SELECT evidence FROM factory_events WHERE task_id=? AND status='finding'
+                            ORDER BY id LIMIT 1""",(task_id,)).fetchone()
+                        if linked and linked[0]:
+                            task["ocr_run_id"]=linked[0]
+                if source and source[0].startswith("ocr:"):
+                    if "enrich" not in phases or not cfg["phases"]["enrich"]["settings"].get("ocr_agent"):
+                        raise ValueError("Для задачи из уведомления нужен агент сбора данных OCR в Enrich")
+                    task["ocr_run_id"] = source[0][4:]
+            if not policy:
+                from .factory_followups import attach_project_source
+                attach_project_source(db, task)
         from .check_safety import validate_args
         if commands is None:
             commands=projects.list_commands(self.store, task["project_id"])
@@ -163,9 +260,22 @@ class Engine:
         ids = [s.get('id') for s in stories]
         if any(not isinstance(i,str) or not i.strip() for i in ids) or len(set(ids)) != len(ids):
             raise ValueError('Story IDs must be unique non-empty strings')
-        if 'build' in phases:
+        isolated_tests = False
+        if "test_first" in phases and "build" not in phases:
+            from .git_ops import repo_status
+            isolated_tests = bool(not workspace and repo_status(project["path"])["head"])
+            if not isolated_tests:
+                with closing(self.store.connect()) as db:
+                    if db.execute("""SELECT 1 FROM runs WHERE project_id=? AND workspace=?
+                            AND status IN ('waiting','running')""",(task["project_id"],str(Path(project["path"]).resolve()))).fetchone():
+                        raise ValueError("Корневая папка уже используется. Для параллельной записи подготовьте базовый коммит.")
+        if 'build' in phases or isolated_tests:
+            if allow_empty_commit:
+                from .git_ops import initial_files,repo_status,GitDecisionRequired
+                if not repo_status(project["path"])["head"] and any(initial_files(project)):
+                    raise GitDecisionRequired("initial_files","Выберите исходные файлы первого коммита")
             binding = prepare_worktree(self.store,task_id,base_branch,init_git=init_git,
-                allow_empty_commit=allow_empty_commit,run_id=run_id)
+                allow_empty_commit=allow_empty_commit,run_id=run_id,accepted=accepted)
             if workspace and Path(workspace).resolve() != Path(binding['worktree']).resolve():
                 raise ValueError('Build requires the worktree allocated to this run')
             workspace,base_sha = binding['worktree'],binding['base_sha']
@@ -189,18 +299,31 @@ class Engine:
         state = dict(status='running',task=task,project_root=project['path'],queue=queue,
             default_model=getattr(self.runner, 'default_model', None),
             stories=stories,epics=_epic_index(hierarchy),hierarchical=hierarchical,phases=phases,sessions={},results=[],artifacts={},
-            prompts=SettingsService(self.store).prompt_snapshot(task['project_id'], include_defaults=True),
+            prompts=pinned or SettingsService(self.store).prompt_snapshot(task['project_id'], include_defaults=True),
             commands=commands,
             counts={},clean={},signals=[],review_choice={},merge=merge,
             brief_policy=limits, scope_review=True)
+        if policy:
+            state.update(factory=policy,prior_fixes=[] if policy.get("isolated_history") else prior_fixes)
+        if isolated_tests:
+            state["isolated_tests"]=True
+        if any(p in phases and cfg["phases"][p]["settings"]["use_kb"] for p in ("enrich","architect")):
+            from .knowledge import snapshot
+            state["knowledge"] = snapshot(project["path"], workspace)
         with tx(self.store) as db:
             try:
                 db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(run_id,task_id,project['id'],
                     str(Path(workspace).resolve()),base_sha,None,None,'running',0,dump(cfg),dump(state),now(),now()))
             except sqlite3.IntegrityError as exc:
                 raise DecisionConflict('Task already running') from exc
+            if policy:
+                from .factory_journal import manifest, SOURCE
+                if not policy.get("isolated_history"):
+                    state["incident_refs"]=[row[0] for row in db.execute(
+                        SOURCE+" SELECT DISTINCT incident FROM linked WHERE task_id=?2",(project["id"],task_id))]
+                db.execute("INSERT INTO journal_manifests VALUES(?,?)",(run_id,dump(manifest(state,cfg))))
             record(db,run_id,state,'started',{'phases':phases})
-        self._launch(run_id)
+        self._safe_launch(run_id)
         return run_id
 
     def state(self,run_id):
@@ -225,18 +348,24 @@ class Engine:
                     result["activity"]["active_tool"] = last[2]
         if s.get('brief_policy') and s.get('queue') and s['queue'][0]['phase']=='enrich':
             questions = s['queue'][0].get('data',{}).get('interview',[])
-            result['brief_progress'] = dict(s['brief_policy'], total=len(questions), done=sum('answer' in q for q in questions))
-        result.update(pending_control=request[0] if request else None, git_branch=binding[0] if binding else None,
+            policy = {k:v for k,v in s["brief_policy"].items() if k in ("questions","rounds")}
+            result['brief_progress'] = dict(policy, total=len(questions), done=sum('answer' in q for q in questions))
+        if s.get("factory"):
+            result.update(factory=s["factory"],routing=s.get("routing"),prior_fixes=s.get("prior_fixes",[]),snapshot=s.get("snapshot"))
+        result.update(findings=s.get("findings", []), pending_control=request[0] if request else None, git_branch=binding[0] if binding else None,
                       worktree_count=int(bool(binding) and row['status'] in ('running','waiting')),
                       map_progress=_map_progress(s),
                       decision=offer(s, db), stories=s['stories'], config=json.loads(row['config_json']),
-                      artifacts=[{'story_id':sid or None,'name':k,'path':v} for sid,a in s['artifacts'].items()
-                                 for k,v in a.items()],delivery=s.get('delivery'))
+                      artifacts=[{'story_id':sid or None,'name':k,'path':v,
+                                  **({'version':s.get('map_versions',{}).get(sid)} if k=='test_paths.md' else {})}
+                                 for sid,a in s['artifacts'].items()
+                                 for k,v in a.items()] + s.get('prior_route_files',[]),delivery=s.get('delivery'))
         # A defect consumes the Story's shared Build allowance. Rejection at the
         # output gate consumes a separate retry on this particular phase attempt.
         if s.get('queue') and row['status'] in ('running', 'waiting'):
             step = s['queue'][0]
-            if 'result' not in step and previous_output(s, step):
+            editing = (result.get('decision') or {}).get('kind') == 'context_edit'
+            if ('result' not in step or editing) and previous_output(s, step):
                 result['revision_target'] = OUTPUTS[step['phase']][0]
                 if not step.get('revision_of') or not result['map_progress'].get('stage'):
                     result['map_progress'].update(stage='revision',reviewer=None)
@@ -297,16 +426,24 @@ class Engine:
                 raise KeyError(run_id)
             rows = db.execute("""
                 SELECT e.id, e.phase, e.story_id, e.kind,
-                    CASE e.kind
-                        WHEN 'waiting' THEN json_object('kind',json_extract(e.payload,'$.kind'))
-                        WHEN 'decision' THEN json_object(
+                    CASE
+                        WHEN e.kind='transition' THEN json_object('return_from',json_extract(e.payload,'$.return_from'))
+                        WHEN e.kind IN ('build_route','verify_route','review_route') THEN json_object(
+                            'route',json_extract(e.payload,'$.route'),
+                            'actor',json_extract(e.payload,'$.actor'),
+                            'review_enabled',json_extract(e.payload,'$.review_enabled'),
+                            'reason',substr(json_extract(e.payload,'$.reason'),1,480))
+                        WHEN e.kind='waiting' THEN json_object('kind',json_extract(e.payload,'$.kind'))
+                        WHEN e.kind='decision' THEN json_object(
                             'action',json_extract(e.payload,'$.action'),
                             'args',json_object(
                                 'story_ids',json_extract(e.payload,'$.args.story_ids'),
                                 'return_phases',json_extract(e.payload,'$.args.return_phases'),
+                                'feedback',CASE WHEN json_extract(e.payload,'$.action')='rework'
+                                    THEN substr(json_extract(e.payload,'$.args.feedback'),1,480) END,
                                 'phase',json_extract(e.payload,'$.args.phase'),
                                 'retry_measurement',json_extract(e.payload,'$.args.retry_measurement')))
-                        WHEN 'call_started' THEN json_object(
+                        WHEN e.kind='call_started' THEN json_object(
                             'stage',coalesce(json_extract(e.payload,'$.request.stage'),
                                 CASE WHEN json_extract(e.payload,'$.request.recipient') LIKE 'gate:%'
                                     THEN 'gate' ELSE e.phase END),
@@ -316,6 +453,7 @@ class Engine:
                     AND c.call_id=json_extract(e.payload,'$.call_id') AND c.run_id=e.run_id
                 WHERE e.run_id=? AND e.id>? AND e.kind IN
                     ('phase_started','phase_completed','phase_rejected','transition','waiting',
+                     'build_route','verify_route','review_route',
                      'decision','phase_output','call_started','call_completed','review_deferred')
                 ORDER BY e.id LIMIT 1000""", (run_id, int(after)))
             events = []
@@ -335,6 +473,7 @@ class Engine:
             rows = db.execute("""
                 SELECT json_extract(e.payload,'$.request.summary_ids') AS summary_ids, e.id, e.run_id, e.task_id, e.story_id, e.phase, e.kind, e.created_at,
                        CASE WHEN e.kind='call_started' THEN json_remove(e.payload,'$.request')
+                            WHEN e.kind='story_note' THEN json_remove(e.payload,'$.text','$.title')
                             ELSE e.payload END AS payload,
                        json_extract(e.payload,'$.request.stage') AS stage,
                        json_extract(e.payload,'$.request.recipient') AS recipient,
@@ -436,6 +575,11 @@ class Engine:
                 raise DecisionConflict('Stale decision')
             if action not in d['actions']:
                 raise ValueError('Unavailable decision action')
+            if action!="stop" and s.get("factory",{}).get("release_waiting"):
+                opts=json.loads(db.execute("SELECT options FROM factory_settings WHERE project_id=?",(row["project_id"],)).fetchone()[0])
+                count=db.execute("SELECT COUNT(*) FROM runs WHERE project_id=? AND status='running'",(row["project_id"],)).fetchone()[0]
+                if count>=opts["parallel"]:
+                    raise DecisionConflict("Все места заняты. Повторите решение после освобождения места.")
             step = s['queue'][0]
             if action in ("replace_measurement", "compare_mutations"):
                 from .measurement_recovery import replace
@@ -474,7 +618,14 @@ class Engine:
             db.execute('UPDATE engine_decisions SET action=?,args=? WHERE decision_id=?',(action,dump(args),decision_id))
             key = s.pop('answer_key')
             s.pop('decision')
-            if key == 'manual_pause':
+            if action == "review_route":
+                from .factory_route import reopen
+                reopen(s,d)
+            elif action == "recheck_ocr":
+                from .ocr_gate import recheck
+                recheck(step)
+                s["status"] = "running"
+            elif key == 'manual_pause':
                 if "review_evidence" in args:
                     note = args["review_evidence"]
                     tree = (s.get("snapshot") or {}).get("tree")
@@ -510,13 +661,23 @@ class Engine:
                         from .verify_scope import select
                         step['verify_scope'] = select(RunContext(self, row, s), args['verify_scope'])
                     if d['kind'] == 'operation_failed' and step['phase'] == 'build' and action == 'retry':
-                        if "retry_measurement" in args:
+                        from .verify_routing import restorable, restore
+                        if restorable(s) and "retry_measurement" not in args:
+                            restore(RunContext(self, row, s))
+                            step = s["queue"][0]
+                            record(db, run_id, s, "verify_restored", {
+                                "text":"Verify анализирует ранее сохранённые результаты на той же версии файлов.",
+                                "revision_of":step["revision_of"]})
+                        elif "retry_measurement" in args:
                             from .verify_scope import retry_measurement
                             retry_measurement(RunContext(self, row, s), args["retry_measurement"])
                         note = args.get("note", "")
                         if not isinstance(note, str) or len(note) > 4000:
                             raise ValueError("Ожидался комментарий до 4000 символов.")
-                        step["build_retry_note"] = note.strip()
+                        if step["phase"] == "verify":
+                            step["feedback"] = note.strip()
+                        else:
+                            step["build_retry_note"] = note.strip()
                     if 'local_checks' in args:
                         from .verify_scope import local_check
                         checks = args['local_checks']
@@ -565,17 +726,55 @@ class Engine:
                             for entry in s["results"]:
                                 if entry["attempt_id"] == step["id"]:
                                     entry["hierarchy_advice"] = step["hierarchy_advice"]
+                if d["kind"] == "approve":
+                    step["approval_recommendations"] = d["details"].get("recommendations", [])
                 step.setdefault('answers',{})[key]={'action':action,'args':args}
                 if d['kind'].startswith('register_') and action=='reject':
                     step['rejected_registration'] = key
                 s['status']='running'
             record(db,run_id,s,'decision',{'decision_id':decision_id,'action':action,'args':args})
         if s['status']=='running':
-            self._launch(run_id)
+            self._safe_launch(run_id)
         elif s['status']=='failed' and self.browser:
             for story in s['stories']:
                 self.browser.close_story(run_id, story['id'])
         return self.state(run_id)
+
+    def _safe_launch(self,run_id):
+        try:
+            self._launch(run_id)
+        except Exception as exc:
+            self.lost_worker(run_id,type(exc).__name__)
+
+    def lost_worker(self,run_id,reason=""):
+        with tx(self.store) as db:
+            row,state=load_run(db,run_id)
+            if state["status"]!="running":
+                return
+            pending=state["queue"][0].get("pending_write")
+            self._pause(db,row,state,"recovery","interrupted","Исполнитель не запущен или прервался. "+reason,
+                        ["stop"] if pending else ["retry","stop"],{"pending_write":pending})
+            db.execute("UPDATE calls SET status='interrupted',finished_at=? WHERE run_id=? AND status='running'",
+                       (now(),run_id))
+
+    def recover_reads(self):
+        # Only unentered, read-only steps with no in-flight model or filesystem operation.
+        with closing(self.store.connect()) as db:
+            rows=db.execute("""SELECT run_id,state_json FROM runs WHERE status='waiting'
+                AND phase IN ('enrich','plan','architect','review') AND NOT EXISTS
+                (SELECT 1 FROM calls WHERE calls.run_id=runs.run_id AND status='interrupted')""").fetchall()
+        for rid,raw in rows:
+            state=json.loads(raw)
+            step=state["queue"][0]
+            d=state.get("decision",{})
+            if (state.get("factory",{}).get("recover_reads") and d.get("kind")=="interrupted"
+                    and "retry" in d["actions"] and not step.get("pending_write")
+                    and not step.get("answers") and not step.get("proposal")
+                    and not step.get("result") and not step.get("calls")):
+                try:
+                    self.decide(rid,d["decision_id"],d["revision"],"retry")
+                except ValueError:
+                    continue
 
     def _launch(self,run_id):
         threading.Thread(target=self._drive,args=(run_id,),daemon=True,name='wf-'+run_id[:8]).start()
@@ -598,6 +797,8 @@ class Engine:
         raise Suspend()
 
     def _drive(self,run_id):
+        # Shared only by the readers of this run. Pause, stop and exit release it.
+        ocr_cache = {}
         while True:
             with tx(self.store) as db:
                 row,state=load_run(db,run_id)
@@ -613,6 +814,7 @@ class Engine:
                     self._close_browsers(run_id, state)
                 return
             ctx=RunContext(self,row,state)
+            ctx.ocr_cache = ocr_cache
             try:
                 ctx.check_phase_workspace()
                 next_steps=self._step(ctx)
@@ -628,10 +830,16 @@ class Engine:
                 with tx(self.store) as db:
                     retry = any(n.get("revision_of") == ctx.item["id"] for n in next_steps)
                     event = 'phase_rejected' if retry or ctx.item.get('result',{}).get('defect') and 'build' in state['phases'] else 'phase_completed'
+                    if ctx.phase == "build" and next_steps and ctx.item.get("transition_event") == "phase_rejected" and ctx.item.get("build_choice"):
+                        record(db, run_id, state, "build_route", dict(ctx.item["build_choice"],
+                               story_id=ctx.sid, attempt_id=ctx.item["id"]))
                     record(db,run_id,state,ctx.item.get('transition_event',event),{'attempt_id':ctx.item['id']})
                     state['queue'][:1]=next_steps
                     if not state['queue']:
                         state['status']='done'
+                        if state.get("factory"):
+                            from .factory_ledger import save_fix
+                            save_fix(db,run_id,state)
                         db.execute("DELETE FROM run_requests WHERE run_id=?", (run_id,))
                     record(db,run_id,state,'transition' if state['queue'] else 'done')
                 if not state['queue']:
@@ -648,15 +856,20 @@ class Engine:
                            f'{exc} {prompt}', ['retry', 'stop'], {'snapshot': state.get('snapshot')})
                 return
             except Exception as exc:
-                if isinstance(exc, PiTimeout):
+                if getattr(exc,"code",None)=="base_changed" and state.get("factory"):
+                    self._wait(ctx,"recovery","base_changed",str(exc),["retry","stop"],
+                               {"commit":state.get("delivery",{}).get("commit")})
+                    return
+                if isinstance(exc, (PiTimeout, PiContextInterrupted)):
+                    reason = "timeout" if isinstance(exc, PiTimeout) else "context"
                     try:
                         with tx(self.store) as db:
                             saved, persisted = load_run(db,run_id)
                             recovery = RunContext(self,saved,persisted)
-                            if resume_timeout(recovery, db):
-                                record(db,run_id,persisted,"timeout_resumed",{
+                            if resume_interrupted(recovery, db, reason):
+                                record(db,run_id,persisted,reason + "_resumed",{
                                     "stage":recovery.item.get("active_stage"),
-                                    "attempt":recovery.item["timeout_resumes"], "error":str(exc)})
+                                    "attempt":recovery.item[reason + "_resumes"], "error":str(exc)})
                                 continue
                     except Exception as inspection:
                         exc = RuntimeError(f"{exc} {inspection}")
@@ -692,7 +905,7 @@ class Engine:
         state.pop('verified_snapshot', None)
         state['results'] = [r for r in state['results'] if r['phase'] not in ('verify','review')]
         for sid in built:
-            for name in ('verify.json','review.json'):
+            for name in ('verify.json','verify-decision.json','branch-report.json','review.json'):
                 state['artifacts'].get(sid, {}).pop(name, None)
 
     def _step(self,ctx):
@@ -723,6 +936,9 @@ class Engine:
             ctx.checkpoint('phase_started',{'attempt_id':step['id'],'feedback':step.get('feedback',''),
                                             'revision_of':step.get('revision_of')})
         if p=='complete':
+            if s.get("factory") and not s.get("delivery"):
+                from .factory_context import confirm_late_evidence
+                confirm_late_evidence(ctx)
             finish(ctx)
             return []
         if p=='approve':
@@ -731,7 +947,14 @@ class Engine:
             if p in ('enrich','architect','plan'):
                 result={'text':execute_content(ctx,p)}
             else:
-                result=execute_quality(ctx,{'test_first':'Test-First','build':'Build','verify':'Verify','review':'Review'}[p]) or {}
+                result=execute_quality(ctx,{'test_first':'Test-First','build':'Build','verify':'Verify','review':'Review'}[p],
+                                       prepare_environment=p in ('test_first','build','verify')) or {}
+            if p == 'verify':
+                from .verify_routing import analyze
+                result = analyze(ctx, result)
+            if p == 'review' and 'build' in s['phases']:
+                from .review_routing import analyze
+                result = analyze(ctx, result)
             step['result']=result
             s['results'].append(dict(phase=p,story_id=ctx.sid,result=result,attempt_id=step['id'],
                                      snapshot=s.get('snapshot'), outcome='pending'))
@@ -741,20 +964,53 @@ class Engine:
                     s['signals'].append(trigger)
             ctx.checkpoint('phase_output',{'attempt_id':step['id']})
         result=step['result']
-        if result.get('defect') and 'build' in s['phases']:
-            decide_output(ctx, 'rejected', result.get('feedback',''))
-            return self._correction(ctx,result.get('feedback',''))
+        if p == "enrich" and ctx.sid is None and s.get("no_defect"):
+            if s.get("factory"):
+                from .factory_context import confirm_late_evidence
+                confirm_late_evidence(ctx)
+            from .phase_delivery import report
+            decide_output(ctx,"accepted","Дефект не подтверждён")
+            s["delivery"]=dict(status="no_defect",commit=None,merged=False)
+            report(ctx)
+            s["queue"][1:]=[]
+            return []
+        if p in ("verify", "review") and "build" in s["phases"] and "decision" not in result:
+            # Upgrade a previously paused phase using its recorded evidence. An old
+            # gate answer cannot approve a route which did not yet exist.
+            from . import review_routing, verify_routing
+            routing = verify_routing if p == "verify" else review_routing
+            result = step["result"] = routing.analyze(ctx, result)
+            for entry in s["results"]:
+                if entry["attempt_id"] == step["id"]:
+                    entry["result"] = result
+            step.pop("gate_accepted", None)
+            ctx.checkpoint("phase_output", {"attempt_id":step["id"]})
         if not step.get('gate_accepted'):
+            issues.revised(ctx, "gate")
             feedback=self._gate(ctx,result)
             if feedback is not None:
                 retry=self._rejected(ctx,feedback)
                 if retry is not None:
+                    if p == "build" and step.get("build_choice"):
+                        build_routing.applied(ctx, retry)
                     decide_output(ctx, 'rejected', feedback)
                     return retry
-            decide_output(ctx, 'accepted', feedback or '')
+            if p in ("verify", "review") and result.get("defect") and "build" in s["phases"]:
+                decide_output(ctx, "rejected", result["decision"]["reason"])
+                issues.quality_failure(ctx, result)
+            else:
+                decide_output(ctx, 'accepted', feedback or '')
+                if not result.get("defect"):
+                    issues.quality_pass(ctx, result)
             step['gate_accepted']=True
-        if p == 'verify':
-            s['verified_snapshot'] = s['snapshot']
+        if p == 'enrich' and ctx.sid is None:
+            from . import factory_route
+            if factory_route.enabled(s):
+                factory_route.choose(ctx)
+        if p in ("verify", "review") and "build" in s["phases"]:
+            steps = self._apply_quality(ctx, result)
+            if steps is not None:
+                return steps
         if p=='plan' and not ctx.sid and not s['hierarchical']:
             settings = ctx.config['phases']['plan']['settings']
             if settings.get('decomposition_mode') == 'manual':
@@ -778,7 +1034,14 @@ class Engine:
                     if changed:
                         step['owns_draft'] = False
                     actions, details = self._proposal_options(step, current, changed=changed)
-                ctx.ask('hierarchy','Accept the proposed stories or edit the proposal.', actions, details)
+                if (s.get("factory",{}).get("auto_slice") and not changed and step.get("owns_draft")
+                        and not step.get("hierarchy_advice") and not any(i.get("requires_approval") for i in flatten(step["proposal"]))):
+                    with tx(self.store) as db:
+                        accepted=self.hierarchy.update_in_transaction(db,ctx.task["id"],"accept",step["proposal"],step["hierarchy_revision"])
+                        step["resolved_hierarchy"]=accepted["accepted"]
+                        record(db,ctx.run_id,s,"hierarchy_accepted_auto")
+                else:
+                    ctx.ask('hierarchy','Accept the proposed stories or edit the proposal.', actions, details)
             stories = flatten(step.get('resolved_hierarchy', []))
             if stories:
                 s['stories']=stories
@@ -800,6 +1063,48 @@ class Engine:
             if n < required:
                 return [item('review',ctx.sid)]
         return []
+
+    def _apply_quality(self, ctx, result):
+        from .verify_routing import accepted
+        s, sid, source = ctx.state, ctx.sid, ctx.phase
+        route, feedback = result["decision"]["route"], result["decision"]["reason"]
+        ctx.check_workspace()
+        accepted(ctx, result)
+        if source == "verify" and route == "review":
+            s["verified_snapshot"] = s["snapshot"]
+            return []
+        if source == "review" and route == "approve":
+            return None  # Continue through the configured clean rounds.
+        if not (source == "review" and route == "human"):
+            s.pop("verified_snapshot", None)
+        s["clean"][sid] = 0
+        if route in ("enrich", "architect", "plan", "build"):
+            return self._correction(ctx, feedback, start=route)
+        # Keep the existing tail and subsequent Stories intact. Only an explicit
+        # measurement retry may discard the check cache, never a gate rejection.
+        counts = s.setdefault("quality_retries", {})
+        key = str(sid) + ":" + source
+        if route == "human" or counts.get(key, 0) >= 2:
+            response = ctx.ask("quality_intervention", feedback, ["answer", "retry"] if route == "human" else ["retry"],
+                               {"phase": source if route == "human" else route, "result": result["decision"]})
+            if response["action"] == "answer":
+                return [item(source, sid, return_from=source, revision_of=ctx.item["id"],
+                             feedback="Ответ пользователя · " + response["args"]["answer"])]
+            counts[key] = 0
+        counts[key] = counts.get(key, 0) + 1
+        steps = []
+        if route == "test_first":
+            steps.append(item("test_first", sid, revise=True, feedback=feedback))
+        if "verify" in s["phases"] and not (source == "review" and route == "human"):
+            options = {}
+            if route != "test_first":
+                from .verify_routing import check_options
+                options = check_options(ctx)
+            steps.append(item("verify", sid, recheck=True, feedback=feedback, **options))
+        if source == "review":
+            steps.append(item("review", sid, feedback=feedback))
+        steps[0]["return_from"] = source
+        return steps
 
     def _route_review(self,ctx):
         state, step = ctx.state, ctx.item
@@ -845,61 +1150,131 @@ class Engine:
         return []
 
     def _review_output(self,ctx,result,reviewer,*,stage=None,focus=None):
-        prompt = output_prompt(ctx, reviewer, dump(result))
+        routes = build_routing.for_review(ctx, reviewer, stage)
+        if stage == "ocr_gate":
+            from .ocr_gate import prompt as diagnosis_prompt
+            prompt = diagnosis_prompt(reviewer, result)
+        else:
+            if ctx.phase == "approve":
+                from .approval_evidence import compact
+                result = compact(ctx, result)
+            if ctx.phase == "verify" and result.get("decision", {}).get("follow_ups"):
+                from .factory_followups import CHECK
+                focus = CHECK + ("\n" + focus if focus else "")
+            prompt = output_prompt(ctx, reviewer, dump(result), allow_scope=stage is None, build_routes=routes)
         if focus:
             prompt = Prompt([*prompt.parts, part("Границы проверки", "Судья", focus)])
-        answer=ctx.call(prompt,role='reviewer',reviewer=reviewer,stage=stage)
+        options = route_reasoning.clarification(ctx, routes, reviewer=True) if routes else {}
+        if not routes and stage in (None, "build_route_gate") and ctx.phase in ("enrich","architect","plan","test_first","build","verify","review"):
+            options = route_reasoning.clarification(ctx, (), reviewer=True, gate=True)
+        answer=ctx.call(prompt,role='reviewer',reviewer=reviewer,stage=stage,**options)
         try:
-            verdict=json.loads(answer.strip().removeprefix('```json').removesuffix('```').strip())
+            from .text_formats import handoff
+            verdict=handoff(answer,"feedback")
             if verdict['verdict'] not in ('pass','reject'):
                 raise ValueError()
         except (KeyError,ValueError,TypeError):
             raise ValueError('Reviewer returned an invalid verdict') from None
-        return verdict
+        return review_findings.details(verdict)
 
     def _gate(self,ctx,result):
         cfg=ctx.config['phases'][ctx.phase]['gate']
         mode=cfg['mode']
         feedback=None
         findings=False
+        if ctx.phase == "verify":
+            from .verify_routing import compact
+            result = dict(compact(result), analysis=result["analysis"]) if mode == "human" else compact(result)
         if ctx.phase == 'build' and mode != 'off':
             result = dict(result, **{'implementation.md': ctx.read('implementation.md')})
             evidence = ctx.item.get("review_evidence")
             if evidence and evidence["tree"] == (ctx.state.get("snapshot") or {}).get("tree"):
                 result["operator_observations_before_verify"] = evidence
         if mode in ('agent','hybrid'):
-            ctx.item['reviews'] = []
-            for reviewer in cfg['reviewers'] or ['judge']:
-                if ctx.phase == "enrich" and reviewer == "judge" and scope_review.enabled(ctx):
+            settings = ctx.config["phases"][ctx.phase]["settings"]
+            diagnosis = ctx.data.get("ocr_gate", {}).get("reviews", [])
+            ctx.item['reviews'] = list(diagnosis)
+            # A bare diagnosis has already been checked before the OCR decision.
+            # A new context pack (including an owner edit) needs its own review.
+            unchanged = (diagnosis and not settings["briefing"] and not settings["code_research"]
+                         and settings.get("cause_analysis", "off") == "off"
+                         and "owner_context" not in ctx.item)
+            reviewers = [] if unchanged else (cfg['reviewers'] or ['judge'])
+            if "judge" in reviewers and build_routing.for_review(ctx, "judge", None):
+                reviewers = ["judge", *(name for name in reviewers if name != "judge")]
+            for reviewer in reviewers:
+                if ctx.phase in scope_review.DOCUMENTS and reviewer == "judge" and scope_review.enabled(ctx):
                     verdict = ctx.item.get("scope_verdict")
                     if verdict is None:
-                        verdict = self._review_output(ctx, result, reviewer)
-                        if verdict["verdict"] == "pass":
+                        verdict = review_findings.checked(ctx, result, reviewer)
+                        if verdict["verdict"] == "pass" and isinstance(result.get("text"), str):
                             scope_review.resolve_requirements(ctx, result, verdict)
+                    verdict = scope_review.recheck(ctx, result, verdict)
                 else:
-                    verdict=self._review_output(ctx,result,reviewer)
+                    verdict=review_findings.checked(ctx, result, reviewer)
+                if verdict["verdict"]=="reject" and build_routing.for_review(ctx, reviewer, None):
+                    verdict = build_routing.check_proposal(ctx, result, verdict, reviewers)
+                issues.review(ctx, "gate", reviewer, verdict, iteration=ctx.item.get("edit_round", 0))
                 ctx.item['reviews'].append(dict(verdict, reviewer=reviewer))
                 findings=findings or bool(verdict.get('findings'))
                 if verdict['verdict']=='reject':
+                    if build_routing.for_review(ctx, reviewer, None):
+                        return build_routing.rejection(ctx, verdict, mode)
                     feedback=str(verdict.get('feedback') or 'Reviewer rejected this output')
                     break
+            if (feedback is None and ctx.phase == "enrich" and settings["enrichment"] == "human_edit"
+                    and "owner_context" not in ctx.item):
+                from .phase_content import edit_context
+                edited = edit_context(ctx, result["text"])
+                if edited != result["text"]:
+                    result["text"] = edited
+                    for entry in ctx.state["results"]:
+                        if entry["attempt_id"] == ctx.item["id"]:
+                            entry["result"] = result
+                    ctx.item.pop("scope_verdict", None)
+                    ctx.item.pop("scope_recheck", None)
+                    ctx.item["edit_round"] = ctx.item.get("edit_round", 0) + 1
+                    issues.revised(ctx, "gate", iteration=ctx.item["edit_round"])
+                    ctx.artifact("context_pack.md", edited)
+                    return self._gate(ctx, result)
         if feedback is None and mode in ('human','hybrid') and (
             ctx.phase!='architect' or cfg.get('human_condition','always')=='always' or findings or mode=='human'):
-            d=ctx.ask('gate','Accept output from '+ctx.phase+'?', ['accept','reject'],{'result':result})
+            question = 'Accept output from '+ctx.phase+'?'
+            if ctx.phase in ("verify", "review") and result.get("decision"):
+                question = f'Подтвердить решение {ctx.phase.capitalize()} → {result["decision"]["route"]}?'
+            d=ctx.ask('gate',question, ['accept','reject'],{'result':result})
+            issues.review(ctx, "gate", "human", dict(verdict=d["action"] if d["action"]=="reject" else "pass",
+                          feedback=d["args"].get("feedback")), iteration=ctx.item.get("edit_round", 0))
             if d['action']=='reject':
                 feedback=d['args'].get('feedback') or 'Human rejected this output'
+            else:
+                issues.waive(ctx, "gate")
         return feedback
 
     def _rejected(self,ctx,feedback):
         step=ctx.item
+        if ctx.phase == "build" and (choice := step.get("build_choice")) and choice["route"] != "build":
+            ctx.check_workspace()
+            ctx.state.pop("verified_snapshot", None)
+            return self._correction(ctx, feedback, start=choice["route"])
         if ctx.phase=='review':
             ctx.state['clean'][ctx.sid or '']=0
         cfg=ctx.config['phases'][ctx.phase]['gate']
         left=step.get('retries',cfg['max_retries'])
         result=step['result']
         def revise(remaining):
-            return [item(ctx.phase, ctx.sid, feedback=feedback, retries=remaining,
-                         return_from=ctx.phase, revision_of=step['id'])]
+            replacement = item(ctx.phase, ctx.sid, feedback=feedback, retries=remaining,
+                               return_from=ctx.phase, revision_of=step['id'])
+            if "correction_decision" in step:
+                replacement["correction_decision"] = step["correction_decision"]
+            from .journal_tools import origin
+            if original := origin(ctx):
+                replacement["origin_attempt"] = original["attempt_id"]
+            if ctx.phase == "enrich" and "ocr_report" in ctx.data:
+                # A context revision neither reruns nor discards the independently reviewed diagnosis.
+                replacement["data"] = {k:ctx.data[k] for k in ("ocr_report","ocr_gate","ocr_limits",
+                                       "ocr_coverage","ocr_review_calls","knowledge_reads") if k in ctx.data}
+            return [replacement]
         if left:
             return revise(left-1)
         actions=['accept','extend']
@@ -923,17 +1298,19 @@ class Engine:
                         output['attempt_id']=next_attempt['id']
             if next_attempt:
                 return [next_attempt]
+        issues.waive(ctx, 'gate')
         return None
 
-    def _correction(self,ctx,feedback):
+    def _correction(self,ctx,feedback,*,start='build'):
         s=ctx.state
         initial=ctx.config['phases']['build']['settings']['max_corrections']
         left=s['counts'].get(ctx.sid,initial)
-        start='build'
+        decision=None
         if left<=0:
             actions=['extend']+(['architect'] if 'architect' in s['phases'] else [])
             d=ctx.ask('correction_limit','Correction allowance exhausted.',actions,
                       {'default_attempts':initial,'feedback':feedback})
+            decision=d['action']
             if d['action']=='architect':
                 start='architect'
                 left=initial
@@ -944,19 +1321,29 @@ class Engine:
         # Replace only the remainder of this story's cycle.
         while len(s['queue'])>1 and s['queue'][1]['story_id']==ctx.sid:
             del s['queue'][1]
-        return _return_steps(s['phases'], ctx.sid, start, ctx.phase, feedback)
+        steps = _return_steps(s['phases'], ctx.sid, start, ctx.phase, feedback)
+        if decision:
+            steps[0]["correction_decision"] = decision
+        for followup in steps:
+            if followup["phase"] in ("build","test_first",start):
+                followup["origin_attempt"] = ctx.item["id"]
+        return steps
 
     def _approve(self,ctx):
+        from . import approval_evidence
         s=ctx.state
         settings=ctx.config['phases']['approve']['settings']
         reasons = [signal for signal in s['signals'] if signal in settings['triggers']]
-        if not s.get('rework') and settings['condition']=='any_trigger' and not reasons:
+        unresolved = any(r["result"].get("proof_warning") for r in current_outputs(s))
+        if (not unresolved and not s.get('rework') and settings['condition']=='any_trigger' and not reasons
+                and s.get("factory",{}).get("automation")!="auto"):
             return []
         phases=[p for p in s['phases'] if p in ('enrich','architect','plan','build')]
         ids=[story['id'] for story in s['stories']]
         details={'phases':phases,'stories':ids,'reasons':reasons,'results':current_outputs(s)}
         gate=ctx.config['phases']['approve']['gate']
-        recommendations=[]
+        recommendations=ctx.item.get("approval_recommendations", []) if ctx.item.get("answers") else []
+        issues.revised(ctx, "approval")
         # A recorded final decision also covers approvals opened by older engines.
         # Never dispatch a reviewer after the person has answered this attempt.
         if gate['mode'] in ('agent','hybrid') and not ctx.item.get('answers'):
@@ -965,23 +1352,44 @@ class Engine:
                 reason=verdict.get('feedback')
                 if not isinstance(reason,str) or not reason.strip():
                     raise ValueError('Approval recommendation from '+reviewer+' needs a reason in feedback')
+                issues.review(ctx, "approval", reviewer, verdict)
                 recommendations.append({
                     'reviewer':reviewer,
                     'model':gate['reviewer_models'].get(reviewer) or gate['model'],
                     'verdict':verdict['verdict'],
                     'feedback':reason.strip(),
                 })
+        ctx.item["approval_recommendations"] = recommendations
         details['recommendations']=recommendations
+        if (not unresolved and s.get("factory",{}).get("automation")=="auto" and not reasons and not s.get("signals")
+                and not s.get("rework") and gate["mode"] not in ("human","hybrid")
+                and not issues.has_blockers(s)
+                and all(r["verdict"]=="pass" for r in recommendations)
+                and s.get("snapshot") and s.get("verified_snapshot")==s["snapshot"]
+                and any(r["phase"]=="verify" and r["snapshot"]==s["snapshot"] and
+                        r["result"].get("checks") and all(c.get("exit_code")==0 for c in r["result"]["checks"])
+                        for r in current_outputs(s))
+                and any(r["phase"]=="review" and r["snapshot"]==s["snapshot"] and not r["result"].get("defect")
+                        and r["result"].get("judgments") and all(j["verdict"]=="pass" for j in r["result"]["judgments"])
+                        for r in current_outputs(s))):
+            approval_evidence.save(ctx, "accept", "auto", recommendations)
+            ctx.checkpoint("auto_approved",{"text":"Проверки и Review пройдены на текущем дереве"})
+            return []
         d=ctx.ask('approve','Accept the combined result of all stories?', ['accept','rework'],details)
+        approval_evidence.save(ctx, d["action"], "human", recommendations, d.get("args"))
         if d['action']=='accept':
+            issues.review(ctx, "approval", "human", {"verdict":"pass"})
+            issues.waive(ctx, "approval")
             return []
         args=d['args']
+        issues.review(ctx, "approval", "human", dict(verdict="reject",feedback=args.get("feedback")))
         targets=args.get('story_ids',ids)
         phase=args.get('phase','build')
+        feedback=approval_evidence.rework_feedback(args, recommendations)
         steps=[]
         for sid in targets:
             start=args.get('return_phases',{}).get(sid,phase)
-            steps.extend(_return_steps(s['phases'], sid, start, 'approve', args.get('feedback','')))
+            steps.extend(_return_steps(s['phases'], sid, start, 'approve', feedback))
             s['counts'].pop(sid,None)
             s['clean'].pop(sid,None)
             s['review_choice'].pop(sid,None)
@@ -990,6 +1398,8 @@ class Engine:
 
 def _validate(d,action,args):
     details=d['details']
+    if action=="investigate" and (not isinstance(args.get("note",""),str) or len(args.get("note",""))>1200):
+        raise ValueError("Уточнение до 1200 символов.")
     if action == "resolve_scope":
         choices = args.get("choices")
         if (not isinstance(choices, list) or len(choices) != len(details["items"])

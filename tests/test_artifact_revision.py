@@ -24,6 +24,25 @@ def calls(c, rid):
     return [e["call"]["stage"] for e in c.engine.events(rid) if e["kind"]=="call_started"]
 
 
+@pytest.mark.parametrize("policy", [None, {"questions":8, "rounds":2, "tokens":1, "seconds":1}])
+def test_enrich_usage_does_not_suspend_before_review(case, policy):
+    case.enable("enrich")
+    spec=case.cfg["phases"]["enrich"]
+    spec["settings"].update(briefing=False,code_research=True,enrichment="human_edit")
+    spec["gate"].update(mode="agent",reviewers=["judge"])
+    outputs=iter(["Research", '{"verdict":"pass","feedback":"checked"}'])
+    case.engine.runner=lambda **kwargs:dict(status="ok",text=next(outputs),
+        input_tokens=700000,cached_input_tokens=650000,output_tokens=42)
+    rid=case.start(brief_policy=policy)
+    waiting=case.wait(rid,"waiting","context_edit")
+    assert calls(case,rid)==["research","gate"]
+    progress=waiting["brief_progress"]
+    assert "seconds" not in progress and "tokens" not in progress
+    assert progress["questions"]==(8 if policy else 24)
+    case.decide(rid,waiting,"accept")
+    case.wait(rid,"done")
+
+
 def test_rejected_enrich_uses_approved_context_and_saved_brief_after_restart(case):
     c = case
     c.enable("enrich")
@@ -31,7 +50,7 @@ def test_rejected_enrich_uses_approved_context_and_saved_brief_after_restart(cas
     phase["settings"].update(briefing=True,respondent="ai_panel",depth="short",
                              code_research=True,enrichment="human_edit")
     phase["gate"].update(mode="agent",max_retries=1)
-    responses=iter(['["Q1"]',"PM","Engineer","QA","First consensus","Draft",
+    responses=iter(['["Q1"]',"PM","Engineer","QA","First consensus","Draft",'{"verdict":"pass"}',
                     '{"verdict":"reject","feedback":"Add retry rules"}',"Updated context",'{"verdict":"pass"}'])
     prompts=[]
     def runner(**kwargs):
@@ -40,24 +59,26 @@ def test_rejected_enrich_uses_approved_context_and_saved_brief_after_restart(cas
     c.engine.runner=runner
     rid=c.start()
     first=c.wait(rid,"waiting","context_edit")
+    assert calls(c,rid)[-1]=="gate" and "Draft" in prompts[-1]
     c.decide(rid,first,"edit",{"text":"Owner approved version"})
     current=c.wait(rid,"waiting","context_edit")
     assert current["decision"]["details"]["text"]=="Updated context"
+    assert calls(c,rid)[-2:]==["revision","gate"] and "Updated context" in prompts[-1]
     assert current["revision_target"]=="context_pack.md"
     c.engine=Engine(c.store,runner=runner)
     c.decide(rid,current,"accept")
     final=c.wait(rid,"done")
     assert calls(c,rid)==["briefing","panel_product_owner","panel_engineer","panel_tester",
-                          "synthesis","research","gate","revision","gate"]
+                          "synthesis","research","gate","gate","revision","gate"]
     for fragment in ("Owner approved version","First consensus","Add retry rules"):
-        assert prompts[7].count(fragment)==1
+        assert prompts[8].count(fragment)==1
     events = [e for e in c.engine.events(rid) if e["kind"] == "call_started"]
-    revision = recorded_request(c.store, rid, "enrich", events[7]["payload"]["call_id"])["request"]
+    revision = recorded_request(c.store, rid, "enrich", events[8]["payload"]["call_id"])["request"]
     assert revision["revision_of"] == next(e["payload"]["attempt_id"] for e in c.engine.events(rid)
                                            if e["kind"] == "phase_started")
-    assert prompts[7].count(c.task["prompt"]) == 1
-    assert "Interview the task owner" not in prompts[7]
-    assert "Updated context" in prompts[8] and "Owner approved version" not in prompts[8]
+    assert prompts[8].count(c.task["prompt"]) == 1
+    assert "Interview the task owner" not in prompts[8]
+    assert "Updated context" in prompts[9] and "Owner approved version" not in prompts[9]
     root=Path(final["workspace"])/".wf-composer"/"runs"/rid
     assert len(list(root.rglob("brief.md")))==1
     assert {p.read_text("utf8") for p in root.rglob("context_pack.md")}=={"Owner approved version","Updated context"}
@@ -201,12 +222,19 @@ def test_defect_patches_build_reuses_tests_and_measures_new_code(case):
         if "Write runnable tests" in kwargs["prompt"]:
             Path(kwargs["workspace"],"test_file.py").write_text("def test_ok(): assert True")
             return dict(status="ok", text="Tests added")
+        if "Review · анализ заключений" in kwargs["prompt"]:
+            assert "Missing guard" in kwargs["prompt"]
+            return dict(status="ok", text='{"route":"build","reason":"Missing guard"}')
         if "Review the current story changes" in kwargs["prompt"] and counter.read_text() == "x":
             return dict(status="ok", text='{"verdict":"reject","feedback":"Missing guard"}')
         return c.run_model(**kwargs)
     c.engine.runner = runner
     rid = c.start(init_git=True, allow_empty_commit=True, commands=[command])
     c.wait(rid, "done")
+    issue, = c.engine.state(rid)["findings"]
+    assert issue["phase"] == "review" and issue["reviewer"] == "correctness"
+    assert [(h["phase"],h["status"]) for h in issue["history"]] == [
+        ("review","open"),("build","fixed"),("review","confirmed")]
     assert counter.read_text() == "xx"
     assert calls(c, rid).count("tests") == 1
     assert calls(c, rid).count("review") == 2

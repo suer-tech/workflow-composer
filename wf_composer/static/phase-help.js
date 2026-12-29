@@ -1,11 +1,13 @@
 // Both the route and the expanded editor use the same component keys.
 const steps = {
   use_glossary: "Добавляет термины из глоссария проекта, чтобы агент одинаково понимал названия и понятия в задаче.",
+  ocr_agent: "Для задач из уведомлений агент запрашивает данные обработки по ID и сверяет документ, поля модели, валидатор и итог. Если включён судья, он может самостоятельно запросить обработку, распознанный текст и трассировку до решения человека или автозакрытия.",
   briefing: "Уточняет требования до начала работы. Можно выбрать глубину опроса и того, кто отвечает на вопросы.",
-  use_kb: "Добавляет архитектурные правила проекта, чтобы решение учитывало принятые ограничения.",
+  use_kb: "Enrich разделяет требования, текущее поведение и рекомендации. В контекст попадают только выводы по задаче со ссылками на источники. Отбор входит в исследование кода или диагностику OCR. Без них для непустой базы потребуется отдельный запрос.",
   code_research: "Агент изучает существующий код и отмечает, какие части проекта затронет задача.",
+  cause_analysis:"Исполнитель сверяет причину, альтернативы и риски с источниками. Во втором режиме отдельная сессия даёт независимое заключение до первого диагноза. Исполнитель сопоставляет оба вывода.",
   enrichment: "Объединяет постановку и собранные сведения в контекст для следующих фаз. Черновик можно отдать человеку на правку.",
-  design: "Описывает техническое решение, связи между компонентами и ограничения до составления плана.",
+  design: "Использует контекст Enrich для проектирования. Если данных недостаточно, агент может запросить отдельные правила.",
   mermaid: "Добавляет в технический дизайн схему Mermaid, чтобы показать связи между компонентами.",
   engine: "Определяет, по какой методике агент подготовит план реализации задачи.",
   decomposition_mode: "Планировщик задаёт формат плана. Если у задачи уже есть утверждённые Story, используются они. Иначе здесь можно выбрать автоматическое предложение, ручное разбиение или выполнение задачи целиком.",
@@ -16,20 +18,23 @@ const steps = {
   tests: "Агент пишет тесты до реализации Story. Они фиксируют ожидаемое поведение кода.",
   implementation: "Агент реализует текущую Story в рабочем дереве задачи и исправляет найденные дефекты.",
   classification: "Определяет, какие части проекта затронули изменения. От этого может зависеть участие человека в приёмке.",
+  verify_scope: "Агент изучает журнал Story, изменения и зависимости. Для каждой проверки выбирает новый запуск или применимый результат из журнала. Для тестов и линтера может выбрать файлы. Обоснование и источники сохраняются в check-scope.json.",
+  update_map: "Verify обновляет единую карту Story test_paths.md по коду и замечаниям Review. Если карты ещё нет, создаёт её. После проверок связывает доступные измерения переходов с этой же картой. Предыдущие версии остаются в журнале Story.",
   post_code: "Агент пишет тесты по готовой реализации. Шаг выполняется только при выключенной фазе Test-First.",
   language: "Определяет, какие команды проекта использовать для выбранных проверок.",
   "check:test": "Запускает тесты проекта, чтобы проверить поведение кода после изменений.",
   "check:lint": "Линтер ищет ошибки и нарушения правил оформления кода.",
   "check:mutation": "Проверяет, заметят ли тесты намеренно внесённые изменения в код.",
-  "check:sast": "Ищет возможные проблемы безопасности в исходном коде. Результаты поступают в Review.",
-  "check:dast": "Проверяет поведение работающего приложения на проблемы безопасности. Результаты поступают в Review.",
+  "check:sast": "Ищет возможные проблемы безопасности в исходном коде. Исполнитель Verify учитывает сигналы при анализе.",
+  "check:dast": "Проверяет безопасность работающего приложения. Исполнитель Verify учитывает сигналы при анализе.",
   "check:complexity": "Собирает показатели сложности кода для сравнения с порогами в Review.",
   "check:coverage": "Измеряет, какую часть кода затрагивают тесты. Помогает увидеть непроверенные участки.",
-  results: "Сводит результаты команд. Если проверка не прошла, Story может вернуться в Build для исправления.",
+  incident_replay: "Включите вручную для разбора ошибки. Отдельный агент Verify сверяет исходный случай с результатом после исправления и отмечает, что не удалось проверить. Для РТК‑2 и РТК‑3 доступен локальный повтор на сохранённых ответах моделей в изолированном окружении OCR.",
+  verify_analysis: "Исполнитель сверяет результаты команд с задачей и обосновывает следующий шаг. Он может передать Story дальше по карте, вернуть её в одну из предыдущих фаз, уточнить зависимости и повторить проверки или запросить решение человека.",
   trigger: "Определяет, когда запускать ревью кода. Можно выбрать проверку сразу после реализации, перед коммитом или вручную.",
   adversarial: "Отдельный агент перепроверяет замечания ревьюеров по коду и отсеивает ложные срабатывания.",
   thresholds: "Сравнивает метрики из Verify с заданными пределами. Пустое поле отключает соответствующий порог.",
-  verdict: "Объединяет замечания ревьюеров, результаты проверок и метрики, чтобы решить, нужны ли исправления в Build.",
+  verdict: "При отклонении или разногласиях исполнитель Review анализирует заключения и результаты проверок. Он обосновывает дальнейший маршрут, включая возможный возврат в одну из предыдущих фаз.",
   clean_runs_required: "Задаёт число успешных раундов Review подряд. Автоматический режим допускает один раунд для небольшого проверенного изменения. При замечаниях отсчёт начинается заново.",
   condition: "Определяет, когда нужна приёмка человеком. Её можно запрашивать всегда или при срабатывании выбранных условий.",
   gate: "Общие настройки проверки результата фазы. Индивидуальные настройки ревьюера имеют приоритет.",
@@ -50,7 +55,7 @@ const settings = {
   depth: "Определяет, насколько подробно агент будет уточнять требования во время брифинга.",
   respondent: "Выберите, кто отвечает на вопросы брифинга — человек или группа ИИ-агентов.",
   browser_tool: "Разрешает агенту использовать браузер в Build, чтобы проверить поведение интерфейса.",
-  max_corrections: "Общий лимит возвратов из Verify и Review в Build для одной Story. При исчерпании попыток решение принимает человек.",
+  max_corrections: "Общий лимит исправлений из Verify и Review для одной Story. При исчерпании попыток решение принимает человек.",
   max_retries: "Сколько раз повторить эту же фазу при отклонении её результата. Ноль сразу передаёт решение человеку.",
   human_condition: "После проверки агентами можно запрашивать решение человека всегда или только при замечаниях.",
   threshold_verdict: "Определяет, продолжать ли работу при превышении порога или вернуть Story на исправление.",
@@ -63,7 +68,8 @@ const settings = {
   contract: "Запрашивает приёмку, если изменился внешний контракт проекта.",
 };
 
-function stepHelp(phase, key, projectReview = false) {
+function stepHelp(phase, key = "", projectReview = false) {
+  if (phase==="enrich" && key==="route") return "Здесь выбирают, кто определит следующий шаг после проверки судьи. Дополнительное исследование проходит в Enrich.";
   if (projectReview && key === "trigger") return "Начать ревью проекта сразу или дождаться подтверждения. Git не требуется.";
   if (projectReview && key === "verdict") return "Результаты ревью проекта сохраняются в отчёте. Код остаётся без изменений.";
   if (projectReview && key === "clean_runs_required") return "Сколько успешных раундов провести подряд. При замечаниях проверка завершается с отчётом.";
@@ -71,9 +77,10 @@ function stepHelp(phase, key, projectReview = false) {
   if (phase === "approve" && key === "gate") return "Здесь можно задать общую модель и инструкцию для агентов, которые дают рекомендации перед приёмкой.";
   if (key.startsWith("threshold:")) return settings[key.slice(10)];
   if (key.startsWith("role:") || key.startsWith("reviewer:")) {
-    if (key === "reviewer:judge" && phase === "enrich") return "Судья проверяет, откуда взялись новые требования. В его настройках выберите, кто решает спорные вопросы.";
+    if (key === "reviewer:judge" && phase === "enrich") return "Судья сверяет вывод с источниками, объясняет значимость пробелов и при повторной проверке оценивает новые факты.";
     if (key === "reviewer:judge" && phase === "plan") return "Судья проверяет план и отдельно оценивает автоматически предложенные Story перед согласованием.";
     if (key === "reviewer:judge" && phase === "test_first") return "Если включена карта ветвлений, Судья проверит её до записи тестов. Затем оценит готовые тесты.";
+    if (key === "reviewer:judge" && phase === "verify") return "Судья сверяет вывод исполнителя с результатами проверок и оценивает обоснованность выбранного маршрута. При замечаниях исполнитель уточняет анализ.";
     const role = key.slice(key.indexOf(":") + 1);
     const action = Object.hasOwn(roles, role) ? roles[role] : "оценивает результат по инструкции для этой роли";
     if (key.startsWith("role:")) return (projectReview ? "При ревью проекта агент " : "При ревью изменений Story агент ") + action + ".";
@@ -120,7 +127,8 @@ export function mountPhaseHelp(route) {
   }
   function show(target, anchor) {
     if (!route.contains(target)) return;
-    tooltip.classList.toggle("marker-tip",anchor.classList.contains("run-marker"));
+    tooltip.classList.toggle("marker-tip",anchor.matches(".run-marker,.return-link"));
+    tooltip.classList.toggle("return-tip",anchor.matches(".return-link"));
     tooltip.dataset.status = anchor.dataset.status || "";
     const {detail, help} = anchor.dataset;
     if (detail) {
@@ -129,7 +137,8 @@ export function mountPhaseHelp(route) {
       tooltip.replaceChildren(heading, help.slice(detail.length).trimStart());
     } else tooltip.textContent = help;
     (anchor.closest("dialog") || document.body).append(tooltip);
-    const box = (anchor.classList.contains("run-marker") ? anchor.parentElement : anchor).getBoundingClientRect();
+    const box = (anchor.matches(".return-link") ? anchor.querySelector("rect") || anchor :
+      anchor.matches(".run-marker:not(.flow-chip)") ? anchor.parentElement : anchor).getBoundingClientRect();
     const {width, height} = tooltip.getBoundingClientRect();
     const gap = 10;
     const clamp = (value, size, limit) => Math.max(gap, Math.min(value, limit - size - gap));
@@ -184,7 +193,7 @@ export function mountPhaseHelp(route) {
   route.addEventListener("focusout", leave, options);
   document.addEventListener("pointerdown", event => {
     if (tooltip.contains(event.target)) return;
-    const anchor=event.target.closest(".run-marker");
+    const anchor=event.target.closest(".run-marker,.return-link");
     const toggle=active!==anchor;
     hide();
     if (anchor && route.contains(anchor) && toggle && event.pointerType==="touch") {
@@ -209,12 +218,11 @@ export function mountPhaseHelp(route) {
         const stage = title.parentElement.dataset.stage;
         if (stage === "gate") title.dataset.help = phase === "approve" ? stepHelp(phase, "gate") :
           "Отметьте агентов и при необходимости добавьте решение человека. Если снять все флажки, фаза завершится без проверки на выходе.";
-        if (stage === "finish") title.dataset.help = stepHelp(phase, {plan:"decomposition_mode", review:"clean_runs_required", approve:"human"}[phase], projectReview);
+        if (stage === "finish") title.dataset.help = stepHelp(phase, {enrich:"route", plan:"decomposition_mode", review:"clean_runs_required", approve:"human"}[phase], projectReview);
       }
       for (const bar of lane.querySelectorAll("[data-step]")) {
         const description = stepHelp(phase, bar.dataset.step, projectReview);
-        const explanation = [description, bar.dataset.limitHint].filter(Boolean).join(" ");
-        bar.dataset.help = [bar.dataset.detail, explanation].filter(Boolean).join("\n");
+        bar.dataset.help = [bar.dataset.detail, description].filter(Boolean).join("\n");
         if (bar.closest(".lane-content")) {
           bar.setAttribute("role","button");
           bar.setAttribute("aria-haspopup","dialog");

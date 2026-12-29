@@ -1,3 +1,5 @@
+import {storyReadRequiresArtifact,storyTools} from "./story-tools.js";
+
 const levels = {off:"Off", minimal:"Minimal", low:"Low", medium:"Medium", high:"High", xhigh:"XHigh", max:"Max"};
 const recommendations = {enrich:"medium", architect:"xhigh", plan:"high", test_first:"high",
   build:"high", review:"high", verify:"medium", approve:"medium"};
@@ -11,12 +13,20 @@ function element(tag, cls, text) {
 
 function allowedTools(phases, id, reviewer) {
   const tools = ["read","ls","find","grep"];
-  if (!reviewer && (["build","test_first"].includes(id) ||
-    (id === "verify" && phases.verify.settings.post_code && !phases.test_first.enabled))) tools.push("edit","write");
-  if (phases.build.enabled && ["build","verify","review","approve"].includes(id)) tools.push("project_diff");
-  if (id !== "enrich" || reviewer) tools.push("read_artifact");
-  if (id === "build" && !reviewer && phases.verify.enabled &&
+  const quality = ["test_first","build","verify","review","approve"].includes(id);
+  if (["build","test_first"].includes(id) ||
+    (id === "verify" && phases.verify.settings.post_code && !phases.test_first.enabled)) tools.push("edit","write");
+  if (phases.build.enabled && quality && (reviewer || id !== "test_first")) tools.push("project_diff");
+  tools.push("read_artifact",...Object.keys(storyTools));
+  if ((["test_first","build","verify","review"].includes(id) || reviewer && quality) && phases.build.enabled && phases.verify.enabled &&
     phases.verify.settings.checks.some(key => ["test","lint"].includes(key))) tools.push("run_check");
+  if (phases.enrich.enabled && phases.enrich.settings.ocr_agent && (["enrich","verify","review"].includes(id) || reviewer))
+    tools.push("get_processing","get_document","get_trace","get_model_calls","get_validation","get_attempts","find_similar");
+  else if (phases.enrich.enabled && phases.enrich.settings.ocr_agent && ["test_first","build"].includes(id))
+    tools.push("get_model_calls");
+  const source = id==="architect" ? phases.architect : phases.enrich;
+  if ((reviewer || ["enrich","architect","verify","review"].includes(id)) && source.enabled && source.settings.use_kb)
+    tools.push("read_knowledge");
   return tools;
 }
 
@@ -71,7 +81,6 @@ export function modelSettings({select, phases, id, recipient, role, catalog, upd
       if (!model.startsWith("pi/openai-codex/")) save("transport",null);
       if (!pi) {save("network_retries",null); save("idle_timeout",null);}
       if (pi && !caps.temperature) save("temperature",null);
-      if (pi && (!caps.max_tokens || params.max_tokens > caps.max_tokens)) save("max_tokens",null);
     }
     const values = phase.model_options?.[recipient] || {};
     fields.replaceChildren();
@@ -93,8 +102,15 @@ export function modelSettings({select, phases, id, recipient, role, catalog, upd
       "Auto сохраняет настройку среды." + (supported.includes(recommended) ? " Рекомендация для этой роли — " + levels[recommended] + "." : "");
     effort.title = "Уровень рассуждений. " + hint;
     effort.parentElement.dataset.help = effort.title;
-    const session = choice(fields,"session","Сессия",{"":"Авто",fresh:"Новая",continue:"Продолжать"});
-    session.title = "Авто продолжает сессию исполнителя Story. Для ревьюера продолжение действует в рамках его роли и фазы.";
+    const verifyTests=id==="verify" && !role && phase.settings.post_code && !phases.test_first.enabled;
+    if (id==="verify") fields.append(element("small",null,role ? "Проверка результата начинается в новой сессии." :
+      "Анализ результатов начинается в новой сессии. Исполнитель не меняет файлы при анализе."));
+    if (id==="review" && !role) fields.append(element("small",null,"Анализ заключений начинается в новой сессии."));
+    if ((role || !["enrich","review"].includes(id)) && (id!=="verify" || verifyTests)) {
+      const session = choice(fields,"session",verifyTests ? "Сессия написания тестов" : "Сессия",{"":"Авто",fresh:"Новая",continue:"Продолжать"});
+      session.title = "Авто начинает новую сессию при каждом входе в фазу. Внутри одной попытки агент продолжает свою сессию. У проверяющих отдельные сессии.";
+      fields.append(element("small",null,session.title));
+    }
     function number(key,title,min,max,step = 1) {
       const input = field(fields,title,element("input"));
       Object.assign(input,{type:"number",min,max,step,placeholder:"Авто",value:values[key] ?? ""});
@@ -111,14 +127,14 @@ export function modelSettings({select, phases, id, recipient, role, catalog, upd
       number("idle_timeout","Без активности, с",1,86400);
       const idle = fields.lastElementChild.querySelector("input");
       idle.placeholder = "90";
-      idle.title = "По умолчанию 90 секунд без данных Pi. Пока Composer выполняет run_check, действует только общий лимит вызова Pi.";
+      idle.title = "По умолчанию 90 секунд без данных Pi. Пока Composer выполняет run_check, действует только общий тайм-аут вызова Pi.";
       fields.append(element("small",null,"При тайм-ауте Composer проверит сохранённую работу и попробует продолжить до двух раз за этап."));
 
       if (model.startsWith("pi/openai-codex/")) {
         const mode=choice(fields,"transport","Транспорт Codex",{"":"Авто",websocket:"WebSocket в приоритете",sse:"SSE"});
         mode.title="В режиме «Авто» после обрыва WebSocket сетевой повтор использует SSE.";
       }
-      if (!allowedTools(phases,id,role).includes("write")) {
+      if (role || !allowedTools(phases,id,role).includes("write")) {
         number("network_retries","Сетевые повторы",0,3);
         const retries=fields.lastElementChild.querySelector("input");
         retries.placeholder="1 по умолчанию";
@@ -126,13 +142,39 @@ export function modelSettings({select, phases, id, recipient, role, catalog, upd
       } else {
         fields.append(element("small",null,"Автоповтор отключён для вызовов с правом записи."));
       }
-      if (caps.max_tokens) number("max_tokens","Токены ответа",16,caps.max_tokens);
       number("iterations","Лимит обращений",1,1000);
       if (caps.temperature) number("temperature","Температура",0,2,"any");
       const tools = element("div","model-tools");
       tools.append(element("span",null,"Инструменты Pi"));
+      function syncModelCalls() {
+        const disabled = phase.model_options?.[recipient]?.disabled_tools || [];
+        for(const button of tools.querySelectorAll("[data-journal-read]")) {
+          const tool=button.dataset.journalRead;
+          button.disabled=disabled.includes("read_artifact");
+          button.title=button.disabled ? "Для чтения журнала включите read_artifact." : storyTools[tool];
+          button.setAttribute("aria-pressed",String(!button.disabled && !disabled.includes(tool)));
+        }
+        const button = tools.querySelector("[data-model-calls]");
+        if (!button) return;
+        const muted = phase.model_options?.[recipient]?.disabled_tools || [];
+        const writer = !role && ["test_first","build"].includes(id);
+        const source = phases.enrich.model_options?.executor?.disabled_tools || [];
+        const blocked = ["get_document","get_trace","get_processing"];
+        button.disabled = blocked.some(key=>muted.includes(key)) || (writer &&
+          (muted.includes("read") || [...blocked,"read","get_model_calls"].some(key=>source.includes(key))));
+        button.setAttribute("aria-pressed",String(!button.disabled && !muted.includes("get_model_calls")));
+        button.title = button.disabled && writer ? "Проверьте доступ к чтению и трассировке в Enrich и текущей фазе." :
+          button.disabled ? "Нужны get_document, get_trace и get_processing." :
+          writer ? "Только запросы и ответы моделей по исходной обработке после сбора данных OCR в Enrich." :
+          "Список вызовов моделей OCR. По номеру вызова доступны запрос и ответ без технических секретов.";
+      }
       for (const name of allowedTools(phases,id,role)) {
-        const button = element("button",null,name);
+        const draft = role && ["write","edit"].includes(name);
+        const button = element("button",null,draft ? name+" · черновик" : name);
+        if (name==="get_model_calls") button.dataset.modelCalls="";
+        if (storyTools[name]) button.title=storyTools[name];
+        if (storyReadRequiresArtifact(name)) button.dataset.journalRead=name;
+        if (draft) button.title = "Временные правки видны только проверяющему. Проверки выполняются на исходном коде.";
         button.type = "button";
         button.setAttribute("aria-pressed",String(!values.disabled_tools?.includes(name)));
         button.addEventListener("click",()=>{
@@ -140,14 +182,16 @@ export function modelSettings({select, phases, id, recipient, role, catalog, upd
           if (!disabled.delete(name)) disabled.add(name);
           button.setAttribute("aria-pressed",String(!disabled.has(name)));
           save("disabled_tools",disabled.size ? [...disabled] : null);
+          syncModelCalls();
           update(true);
         });
         tools.append(button);
       }
+      syncModelCalls();
       fields.append(tools);
     }
     fields.append(element("small",null,hint + (pi ? (caps.temperature ? "" : " Температура недоступна для этой модели.") :
-      " Инструментами и лимитами генерации управляет Codex CLI.")));
+      " Инструментами управляет Codex CLI.")));
   }
   refresh();
   return refresh;

@@ -139,7 +139,7 @@ def test_replace_without_replaying_build_or_tests(case, manual, monkeypatch):
     artifact=next(a for a in done["artifacts"] if a["name"]=="verify.json")
     report=json.loads((Path(done["workspace"])/artifact["path"]).read_text("utf8"))
     assert [r["purpose"] for r in report["checks"]]==["test","mutation"]
-    assert not report["defect"] and report["metrics"]["mutants_killed"]==5
+    assert not report["observations"] and report["metrics"]["mutants_killed"]==5
     assert len(calls)==(2 if manual else 1)
     assert len([c for c in case.calls if c.get("writable")])==1
     assert projects.list_commands(case.store,case.project["id"])[0]["argv"]==MISSING
@@ -175,9 +175,13 @@ def test_ui_verify_recovery(graph_browser):
         p["enabled"]=name in ("build","verify")
     cfg["phases"]["verify"]["settings"].update(post_code=False,checks=["test","mutation"])
     def run(**kwargs):
+        if "Подготовка окружения. Ты исполнитель" in kwargs["prompt"]:
+            return dict(text='{"action":"ready","reason":"Fixture environment reviewed"}', status="ok")
         if kwargs["writable"]:
             fixture_files(Path(kwargs["workspace"]))
             return dict(text="Implemented",status="ok")
+        if "Verify · анализ результатов" in kwargs["prompt"]:
+            return dict(text='{"route":"review","reason":"Mutations checked"}', status="ok")
         return dict(text='{"core_changed":false,"contract_changed":false}',status="ok")
     app.engine.runner=run
     projects.set_command(app.store,pid,"python","mutation",MISSING)

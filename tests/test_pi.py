@@ -17,6 +17,24 @@ requires_pi = pytest.mark.skipif(not shutil.which("node") or not (SDK/"node_modu
                                  reason="Install the optional Pi SDK with python -m wf_composer --install-pi")
 
 
+@pytest.mark.parametrize("model", ["pi/fixture/test", "cli/default"])
+def test_legacy_token_limit_does_not_reach_either_adapter(tmp_path, monkeypatch, model):
+    runner = PiRunner(tmp_path)
+    runner.catalog = {"fixture": ["test"]}
+    sent = []
+
+    def capture(body, event=None):
+        sent.append(body["parameters"])
+        return {"status": "ok", "text": "done"}
+
+    monkeypatch.setattr(runner, "_invoke", capture)
+    monkeypatch.setattr("wf_composer.pi_runner.run_codex", lambda **kwargs: capture(kwargs))
+    legacy = {"max_tokens": 512, "thinking": "high"}
+    runner(workspace=tmp_path, prompt="Review", model=model, parameters=legacy)
+    assert sent == [{"thinking": "high"}]
+    assert legacy == {"max_tokens": 512, "thinking": "high"}
+
+
 def test_preview_cache_tracks_project_instructions(tmp_path, monkeypatch):
     runner = PiRunner(tmp_path)
     calls = []
@@ -53,6 +71,7 @@ def test_api_connection_and_selection(graph_browser, tmp_path):
     page, app, _, tid = graph_browser
     app.pi.home = tmp_path / "private"
     app.pi.file = app.pi.home / "connections.json"
+    page.get_by_role("button", name="Настройки", exact=True).click()
     button = page.get_by_role("button",name="Модели",exact=True)
     button.click()
     panel = page.get_by_role("dialog",name="Модели и подключения")
@@ -207,7 +226,7 @@ def test_pi_turns_in_transition_panel(graph_browser, monkeypatch):
     expect(panel.locator("pre")).to_contain_text("Fixture file")
     expect(panel.locator("pre button")).to_have_count(0)
     close_phase(page,"enrich")
-    page.get_by_role("button",name="Журнал",exact=True).click()
+    page.get_by_role("button",name="Logs",exact=True).click()
     log = page.locator(".mon-live-log")
     log.get_by_text("Запрос и ответ",exact=True).click()
     expect(log.locator(".journal-body")).to_contain_text("context_pack.md · целиком")
@@ -265,6 +284,7 @@ def test_pipeline_pi_scopes_and_artifacts(tmp_path, monkeypatch):
         assert log[2]["resumed"] and not log[3]["resumed"]
         assert "plan.md" in requests[1]["artifacts"]
         assert requests[-1]["parameters"] == {"thinking":"high","disabled_tools":["ls"]}
+        assert "first.txt" in requests[2]["observed_diff"] and "sensitive_change" in requests[2]["prompt"]
         assert "first.txt" in requests[-1]["observed_diff"]
         assert "implementation.md" in requests[-1]["artifacts"]
         actual = recorded_request(c.store, rid, "build")["request"]

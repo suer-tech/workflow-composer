@@ -43,6 +43,16 @@ class ContentTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_no_interview_depth_forces_an_invented_question(self):
+        for depth in ("short", "medium", "edge_cases", "adaptive"):
+            with self.subTest(depth=depth):
+                ctx = Context(self.root, "enrich", {"depth": depth, "respondent": "ai_panel",
+                              "code_research": False}, ["[]"], [])
+                execute_content(ctx, "enrich")
+                self.assertEqual(len(ctx.prompts), 1)
+                self.assertIn("Return []", ctx.prompts[0])
+                self.assertFalse(ctx.requests)
+
     def test_deep_interview_reopens_unresolved_edge(self):
         questions = ['Concurrent edits?', 'Repeated submission?']
         responses = [json.dumps(questions), '["Which duplicate wins?"]', '[]']
@@ -52,6 +62,7 @@ class ContentTests(unittest.TestCase):
         self.assertEqual([r[1] for r in ctx.requests], questions + ["Which duplicate wins?"])
         self.assertIn("Which duplicate wins?\n\nfirst", ctx.files["context_pack.md"])
         self.assertIn("unsure", ctx.prompts[1])
+        self.assertIn("Do not invent scenarios", ctx.prompts[1])
 
     def test_disabled_interview_keeps_glossary_and_research(self):
         metadata = self.root / ".wf-composer"
@@ -66,8 +77,16 @@ class ContentTests(unittest.TestCase):
         self.assertIn(ctx.task["prompt"], ctx.prompts[0])
         self.assertEqual(ctx.requests, [])
 
+    def test_medium_interview_accepts_only_the_material_questions(self):
+        questions = ["Which format?", "Who approves?", "Which profile?", "Which version?"]
+        answers = [{"action": "answer", "args": {"answer": "Confirmed"}} for _ in questions]
+        ctx = Context(self.root, "enrich", {"depth": "medium", "respondent": "human"},
+                      [json.dumps(questions)], answers)
+        execute_content(ctx, "enrich")
+        self.assertEqual([request[1] for request in ctx.requests], questions)
+
     def test_invalid_finite_interview_lengths_rejected_before_answers(self):
-        for depth, count in (("short", 0), ("short", 4), ("medium", 4), ("medium", 8)):
+        for depth, count in (("short", 4), ("medium", 8), ("adaptive", 4)):
             with self.subTest(depth=depth, count=count):
                 response = json.dumps([str(i) for i in range(count)])
                 ctx = Context(self.root, "enrich", {"depth": depth, "respondent": "human"}, [response])
@@ -109,7 +128,8 @@ class ContentTests(unittest.TestCase):
             with self.subTest(design=design):
                 if valid:
                     self.assertEqual(design, execute_content(ctx, "architect"))
-                    self.assertIn("immutable IDs", ctx.prompts[0])
+                    self.assertNotIn("immutable IDs", ctx.prompts[0])
+                    self.assertIn("read_knowledge",ctx.prompts[0])
                 else:
                     with self.assertRaisesRegex(ValueError, "Mermaid"):
                         execute_content(ctx, "architect")

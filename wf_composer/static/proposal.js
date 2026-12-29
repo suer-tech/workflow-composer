@@ -1,3 +1,6 @@
+import {appendDescription} from "./workspace-description.js";
+import {words} from "./text-format.js";
+
 // An editable copy is tied to one engine decision. Polling cannot change the active fields.
 function el(tag, text, cls) {
   const x = document.createElement(tag);
@@ -32,28 +35,7 @@ export function executionOrder(tree) {
   return order;
 }
 function prose(parent,text) {
-  function paragraph(target,value){
-    const p=el("p");
-    const tokens=value.split(/(\b(?:S\d{2}[ab]?|T\d{2}|AC-\d{2}|R\d{2})\b|\x60[^\x60]+\x60)/g);
-    tokens.forEach((v,i)=>p.append(i%2?el("code",v.replaceAll("\x60","")):document.createTextNode(v)));
-    if(value.trim())target.append(p);
-  }
-  for(const block of (text || "").split(/\n+|(?<=\.\s)(?=Файлы:|Зависимост(?:ь|и):|Критерии приёмки|Проверка |Риски:|Результат:|Условия допуска:|R\d{2}(?:–R\d{2})?[: ,]|S14\.\d )/u)) {
-    const source=block.trim();
-    if(!source || /^Зависимост(?:ь|и):\s*(?:отсутствуют|нет)\.?$/i.test(source))continue;
-    const files=source.match(/^Файлы:\s*(.+?)(?:\.\s+(?=[А-ЯЁA-Z])|$)/u);
-    if(files) {
-      const fileList=el("details",null,"proposal-files");
-      fileList.append(el("summary","Файлы и материалы"));
-      for(const path of files[1].split(/,\s+/))fileList.append(el("div",path));
-      parent.append(fileList);
-      paragraph(parent,source.slice(files[0].length));
-    } else {
-      if(/^Проверка |^Критерии приёмки/.test(source))parent.append(el("small","КАК ПРОВЕРИТЬ","proposal-label"));
-      if(/^R\d\d/.test(source))parent.append(el("small","ОТКРЫТЫЕ РЕШЕНИЯ","proposal-label"));
-      paragraph(parent,source);
-    }
-  }
+  appendDescription(el,parent,text || "",true);
 }
 export function proposalView(ctx,path,d,refresh) {
   const box=el("section",null,"mon-panel proposal"), info=d.details;
@@ -120,7 +102,7 @@ export function proposalView(ctx,path,d,refresh) {
     if(!n.stories) {
       const deps=el("label","Выполнить после · ID через запятую"), input=el("input");
       input.value=list(n).join(", ");
-      input.oninput=()=>{n.depends_on=[...new Set(input.value.split(/[\s,]+/).filter(Boolean))];persist();};
+      input.oninput=()=>{n.depends_on=[...new Set(words(input.value.replaceAll(","," ")))];persist();};
       const picker=el("div",null,"proposal-deps");
       for(const item of tree.flatMap(e=>e.stories).filter(s=>s!==n)){
         const chip=btn(item.id,()=>{

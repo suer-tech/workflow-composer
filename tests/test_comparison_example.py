@@ -19,6 +19,8 @@ def test_comparison_through_all_phases(case):
     def simulate(**kw):
         root=Path(kw["workspace"])
         prompt=kw["prompt"]
+        if "Verify · анализ результатов" in prompt:
+            return dict(text=json.dumps(dict(route="review",reason="Boundary checks passed")),status="ok")
         if "Assess this phase output" in prompt or "Review the current story changes" in prompt:
             assert not kw["writable"]
             text=json.dumps(dict(verdict="pass",feedback="OK",scope=[]))
@@ -62,10 +64,11 @@ def test_comparison_through_all_phases(case):
     art=next(a for a in last["artifacts"] if a["name"]=="verify.json")
     verified=json.loads((Path(last["workspace"])/art["path"]).read_text("utf8"))
     check,=verified["checks"]
-    assert check["exit_code"]==0 and "Ran 1 test" in check["output"]
+    log = (Path(last["workspace"]) / check["output"]["path"]).read_text("utf8")
+    assert check["exit_code"]==0 and "Ran 1 test" in log
     assert calls(case,rid)==["research","gate","architect","plan","gate","decomposition",
                             "scope_hierarchy","cfg","scope_graph","tests","gate",
-                            "build","classification","gate","review"]
+                            "build","classification","gate","verify_analysis","review"]
     case.decide(rid,last,"accept")
     case.wait(rid,"done")
     assert [e["phase"] for e in case.engine.events(rid) if e["kind"]=="phase_started"]==[*PHASES,"complete"]

@@ -260,7 +260,7 @@ export function openWorkspaceDetails(host, task, hierarchy, groups, target, {el,
     saveButton.setAttribute("form", form.id);
     function readFields() {
       if (!form.reportValidity()) return false;
-      const key = id.input.value.trim(), name = title.input.value.replace(/\r?\n/g," ").trim();
+      const key = id.input.value.trim(), name = title.input.value.replaceAll("\r\n","\n").replaceAll("\n"," ").trim();
       if (!key || !name) {
         error.textContent = "Заполните ID и название.";
         return false;

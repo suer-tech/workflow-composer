@@ -123,13 +123,16 @@ def test_review_without_evidence_requires_a_real_decision(case):
     review = c.cfg['phases']['review']
     review['settings'].update(roles=[], thresholds={}, clean_runs_required=2)
     review['gate']['mode'] = 'off'
+    analyses = []
+    def run(**kwargs):
+        if 'Review · анализ заключений' in kwargs['prompt']:
+            analyses.append(kwargs)
+            return reply(dict(route="approve", reason="Reviewed the changes directly"))
+        return c.run_model(**kwargs)
+    c.engine.runner = run
     rid = build(c, 'review')
-    for completed in range(2):
-        pause = c.wait(rid, 'waiting', 'manual_review')
-        assert sum(e['kind'] == 'phase_completed' and e['phase'] == 'review'
-                   for e in c.engine.events(rid)) == completed
-        c.decide(rid, pause, 'pass')
     c.wait(rid, 'done')
+    assert len(analyses) == 2 and all(not call["writable"] for call in analyses)
 
 
 def test_security_rejection_still_requires_approval_after_correction(case):
@@ -138,6 +141,8 @@ def test_security_rejection_still_requires_approval_after_correction(case):
     c.cfg['phases']['approve']['settings'].update(condition='any_trigger', triggers=['security'])
     answers = iter(['reject', 'pass'])
     def run(**kwargs):
+        if 'Review · анализ заключений' in kwargs['prompt']:
+            return reply(dict(route="build", reason="Repair security finding"))
         if 'Review the current story changes as security' in kwargs['prompt']:
             return reply(dict(verdict=next(answers), feedback='Review finding'))
         return c.run_model(**kwargs)
@@ -215,6 +220,9 @@ def test_registered_check_is_reused_after_build_correction(case):
     c.cfg['phases']['verify']['settings'].update(checks=['lint'], post_code=False)
     argv = [sys.executable, '-c', "from pathlib import Path; assert Path('first.txt').read_text() != 'applied'"]
     def run(**kwargs):
+        if 'Verify · анализ результатов' in kwargs['prompt']:
+            failed = (Path(kwargs['workspace']) / 'first.txt').read_text() == 'applied'
+            return reply(dict(route='build' if failed else 'review', reason='Check first.txt'))
         if 'Propose the argv' in kwargs['prompt']:
             return reply(dict(argv=argv))
         return c.run_model(**kwargs)
@@ -227,12 +235,35 @@ def test_registered_check_is_reused_after_build_correction(case):
     assert sum(e['kind'] == 'waiting' for e in c.engine.events(rid)) == 1
 
 
+def test_missing_program_reaches_verify_before_any_human_decision(case):
+    observed = []
+    def judge(**kwargs):
+        if "Verify · анализ результатов" in kwargs["prompt"]:
+            observed.append(kwargs["prompt"])
+            return reply(dict(route="human", reason="Choose an installed test runner"))
+        return case.run_model(**kwargs)
+    case.engine.runner = judge
+    rid = build(case, "verify", commands=[dict(purpose="test", language="other",
+                                               argv=["missing-composer-check-program"])])
+    waiting = case.wait(rid, "waiting", "quality_intervention")
+    assert len(observed) == 1 and "missing-composer-check-program" in observed[0]
+    assert waiting["decision"]["details"]["result"]["route"] == "human"
+
+
 def test_launch_failure_retries_only_the_failed_command(case, monkeypatch):
     from wf_composer import phase_quality
     c = case
     c.cfg['phases']['build']['settings']['max_corrections'] = 0
     commands = [dict(purpose='test', language='python', argv=[sys.executable, '-c', 'print(1)']),
                 dict(purpose='test', language='other', argv=['missing-composer-check-program'])]
+    # A missing executable now yields an observation for Verify. Simulate an
+    # infrastructure exception before the runner can return any observation.
+    invoke = phase_quality._run
+    def interrupted(root, argv, timeout):
+        if argv == commands[1]['argv']:
+            raise OSError('Runner interrupted for ' + argv[0])
+        return invoke(root, argv, timeout)
+    monkeypatch.setattr(phase_quality, '_run', interrupted)
     rid = build(c, 'verify', commands=commands)
     failed = c.wait(rid, 'waiting', 'operation_failed')
     assert 'missing-composer-check-program' in failed['decision']['prompt']

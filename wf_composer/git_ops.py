@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 import ntpath
 import os
 from pathlib import Path, PureWindowsPath
-import re
 import subprocess
 import tempfile
 
@@ -120,10 +119,10 @@ def _check_binding(project, binding):
     return head
 
 
-def prepare_worktree(store, task_id, base_branch=None, *, init_git=False, allow_empty_commit=False, run_id=None):
+def prepare_worktree(store, task_id, base_branch=None, *, init_git=False, allow_empty_commit=False, run_id=None, accepted=None):
     """Prepare a fresh run or verify the exact binding on retry."""
     key = "" if run_id is None else run_id
-    with store.transaction() as db:
+    with closing(store.connect()) as db:
         task = _task(db, task_id)
         project = Path(task["project_path"])
         known = _binding(db, task, key)
@@ -148,6 +147,8 @@ def prepare_worktree(store, task_id, base_branch=None, *, init_git=False, allow_
                                                       codes=(0, 1)).returncode:
             raise ValueError("Select a local base branch.")
         sha = _line(project, "rev-parse", "--verify", "refs/heads/" + base + "^{commit}")
+        if accepted:
+            sha = next_base(project,sha,accepted)
         wt, branch = _paths(store, task_id, key, project)
         if wt.parent.resolve() != wt.parent:
             raise ValueError("Linked worktree parent is forbidden.")
@@ -157,9 +158,10 @@ def prepare_worktree(store, task_id, base_branch=None, *, init_git=False, allow_
             raise GitDecisionRequired("worktree_mismatch", "Unrecorded task branch or worktree exists; inspect it.")
         _git(project, "worktree", "add", "-b", branch, str(wt), sha)
         args = (base, sha, branch, str(wt))
-        db.execute("INSERT INTO task_worktrees(base_branch,base_sha,branch,worktree,task_id,run_id) "
-                   "VALUES(?,?,?,?,?,?)", (*args, task_id, key))
-        db.execute("UPDATE tasks SET base_branch=?,base_sha=?,branch=?,worktree=? WHERE id=?", (*args, task_id))
+        with store.transaction() as writer:
+            writer.execute("INSERT INTO task_worktrees(base_branch,base_sha,branch,worktree,task_id,run_id) "
+                       "VALUES(?,?,?,?,?,?)", (*args, task_id, key))
+            writer.execute("UPDATE tasks SET base_branch=?,base_sha=?,branch=?,worktree=? WHERE id=?", (*args, task_id))
         return dict(base_branch=base, base_sha=sha, branch=branch, worktree=str(wt))
 
 
@@ -302,28 +304,37 @@ def _can_merge(root, sha, task):
     return True
 
 
-def _merge_into(root, sha, task):
+def _merge_into(root, sha, task, expected=None):
+    if expected:
+        head = _line(root,"rev-parse","HEAD")
+        if head == sha:
+            return
+        if head != expected:
+            raise GitDecisionRequired("base_changed","База изменилась после проверки. Ветка сохранена. Проверьте изменения на новой базе.")
     if not _can_merge(root, sha, task):
         raise GitDecisionRequired("merge_blocked", "Destination has local changes. Commit, move or ignore untracked files before merging.")
+    if expected:
+        _git(root,"merge","--ff-only","--no-overwrite-ignore",sha)
+        return
     if _git(root, "merge-tree", "--write-tree", "HEAD", sha, codes=(0, 1)).returncode:
         raise GitDecisionRequired("merge_conflict", "Merge conflicts with the destination branch. Task changes are preserved.")
     _git(root, "merge", "--no-edit", "--no-overwrite-ignore", sha)
 
 
-def _merge(task, base, sha):
+def _merge(task, base, sha, expected=None):
     project = task["project_path"]
     entries = _git(project, "worktree", "list", "--porcelain", "-z").stdout.split(b"\0\0")
     for entry in entries:
         fields = entry.split(b"\0")
         if b"branch refs/heads/" + base.encode() in fields:
             root = Path(os.fsdecode(fields[0].removeprefix(b"worktree ")))
-            _merge_into(root, sha, task)
+            _merge_into(root, sha, task, expected)
             return
     with tempfile.TemporaryDirectory() as temp:
         wt = Path(temp) / "destination"
         _git(project, "worktree", "add", str(wt), base)
         try:
-            _merge_into(wt, sha, task)
+            _merge_into(wt, sha, task, expected)
         finally:
             _git(project, "worktree", "remove", str(wt))
 
@@ -386,12 +397,28 @@ def _sync_delivery_index(wt, sha):
         _git(wt, "update-index", "-z", "--index-info", data=b"".join(changes))
 
 
+def valid_subject(subject):
+    header, separator, body = subject.partition(": ")
+    if not separator or not body or body[0].isspace() or "\n" in subject or "\r" in subject:
+        return False
+    kind, bracket, scope = header.removesuffix("!").partition("(")
+    if bracket and (len(scope) < 2 or not scope.endswith(")") or "(" in scope or ")" in scope[:-1]):
+        return False
+    return kind.isascii() and kind.isalpha() and kind.islower()
+
+
+def _sensitive_name(path):
+    name = path.name.casefold()
+    return (name == ".env" or name.startswith((".env.", "id_rsa", "credentials", "secret"))
+            or name.endswith((".pem", ".pfx", ".key")))
+
+
 def finish_delivery(store, task_id, *, success, auto_commit, merge=False, message=None, run_id=None,
-                    expected_snapshot=None):
+                    expected_snapshot=None, strict_base=False):
     if success is not True or auto_commit is not True:
         return dict(status="not_accepted" if success is not True else "disabled", commit=None, merged=False)
     subject = message or f"feat: complete {task_id}"
-    if not re.fullmatch(r"[a-z]+(?:\([^()\r\n]+\))?!?: [^\r\n]+", subject.partition("\n")[0]):
+    if not valid_subject(subject.partition("\n")[0]):
         raise ValueError("Expected a Conventional Commit subject.")
     with store.transaction() as db:
         task = _task(db, task_id)
@@ -431,6 +458,66 @@ def finish_delivery(store, task_id, *, success, auto_commit, merge=False, messag
             if commit and sha != commit:
                 raise GitDecisionRequired("worktree_mismatch", "Delivery commit changed before merge.")
             if sha != binding["base_sha"]:
-                _merge(task, binding["base_branch"], sha)
+                _merge(task, binding["base_branch"], sha, binding["base_sha"] if strict_base else None)
                 merged = True
     return dict(status="committed" if commit else "empty", commit=commit, merged=merged)
+
+def next_base(project, head, accepted):
+    """Use the accepted local tip even before it is integrated into the main branch."""
+    if head==accepted or not _git(project,"merge-base","--is-ancestor",accepted,head,codes=(0,1)).returncode:
+        return head
+    if not _git(project,"merge-base","--is-ancestor",head,accepted,codes=(0,1)).returncode:
+        return accepted
+    raise GitDecisionRequired("base_changed","База разошлась с последним исправлением "+accepted[:10]+
+                              ". Объедините ветки и повторите запуск.")
+
+
+def initial_files(project):
+    from .projects import default_scaffold
+    root=Path(project["path"])
+    defaults=default_scaffold(project)
+    candidates,excluded=[],[]
+    if not repo_initialized(root):
+        paths=[]
+        for folder,dirs,files in os.walk(root,followlinks=False):
+            dirs[:]=[d for d in dirs if d not in (".git",".wf-composer","node_modules",".venv","__pycache__")
+                     and (Path(folder)/d).resolve()==(Path(folder)/d)]
+            paths.extend((Path(folder)/file).relative_to(root).as_posix() for file in files)
+    else:
+        paths=_names(root,"ls-files","-z","--cached","--others","--exclude-standard")
+    for name in sorted(set(paths)):
+        path=root/name
+        if name.startswith(".wf-composer/") or not path.is_file():
+            continue
+        if name in defaults and path.read_bytes()==defaults[name]:
+            continue
+        if (path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) or
+                _sensitive_name(path)):
+            excluded.append(name)
+        else:
+            candidates.append(name)
+    return candidates,excluded
+
+
+def initial_commit(project,paths):
+    root=Path(project["path"])
+    if repo_status(root)["head"] or not paths or not isinstance(paths,list):
+        raise ValueError("Выберите файлы для первого коммита в новом репозитории")
+    available,_=initial_files(project)
+    if not all(isinstance(p,str) and p in available for p in paths):
+        raise ValueError("Список файлов изменился. Обновите просмотр.")
+    # A private index leaves even partially staged user changes intact.
+    with tempfile.TemporaryDirectory() as temp:
+        index=Path(temp)/"index"
+        _git(root,"add","--pathspec-from-file=-","--pathspec-file-nul",
+             index=index,data=b"".join(os.fsencode(name)+b"\x00" for name in paths))
+        tree=_line(root,"write-tree",index=index)
+        sha=_line(root,"commit-tree",tree,"-m","chore: initialize selected project files")
+        _git(root,"update-ref","HEAD",sha,"0"*len(sha))
+        # Fill missing index entries only. Never replace a staged blob.
+        staged=set(_names(root,"ls-files","-z"))
+        for name in paths:
+            if name not in staged:
+                _git(root,"update-index","--add","--cacheinfo",
+                     _line(root,"ls-tree",sha,"--",name).split()[0],_line(root,"rev-parse",sha+":"+name),name)
+    return repo_status(root)

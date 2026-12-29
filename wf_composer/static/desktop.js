@@ -57,11 +57,94 @@ function setPanel(open) {
 export function closeDrawer() {
   if (compact.matches) setPanel(false);
 }
+function bindSidebarMenu(trigger,menu) {
+  menu.addEventListener("toggle",event=>{
+    if(event.newState!=="open") return;
+    if(menu.classList.contains("project-menu")) {
+      const rect=trigger.getBoundingClientRect();
+      const below=rect.bottom+4;
+      const top=below+menu.offsetHeight<=innerHeight-8 ? below : rect.top-menu.offsetHeight-4;
+      menu.style.top=Math.max(8,top)+"px";
+      menu.style.left=Math.max(8,rect.right-menu.offsetWidth)+"px";
+    }
+    if(trigger.matches(":focus-visible")) {
+      menu.querySelector("button")?.focus({preventScroll:true});
+    }
+  });
+  menu.addEventListener("click",event=>{
+    const item=event.target.closest("button,a");
+    if(item && item.id!=="theme") menu.hidePopover();
+  },true);
+  menu.addEventListener("keydown",event=>{
+    if(!["ArrowUp","ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const items=[...menu.querySelectorAll("button:not(:disabled),a:not([hidden])")];
+    const index=items.indexOf(document.activeElement);
+    items[(index+(event.key==="ArrowUp"?-1:1)+items.length)%items.length].focus();
+  });
+}
+function setupSidebarWidth() {
+  const grip=byId("sidebar-resize"), side=byId("sidebar"), shell=document.querySelector(".composer");
+  const key="composer.sidebarWidth", min=228;
+  const max=()=>Math.min(520,innerWidth-680);
+  const clamp=value=>Math.round(Math.max(min,Math.min(max(),value)));
+  let preferred=0, drag=null;
+  try { preferred=Number(localStorage.getItem(key)) || 0; } catch {}
+  function draw(width=preferred) {
+    if(width && !compact.matches) shell.style.setProperty("--side-width",clamp(width)+"px");
+    else shell.style.removeProperty("--side-width");
+    grip.setAttribute("aria-valuemin",min);
+    grip.setAttribute("aria-valuemax",Math.max(min,max()));
+    grip.setAttribute("aria-valuenow",side.offsetWidth || min);
+  }
+  function save(width) {
+    preferred=width ? clamp(width) : 0;
+    draw();
+    try {
+      if(preferred) localStorage.setItem(key,String(preferred));
+      else localStorage.removeItem(key);
+    } catch {}
+  }
+  grip.onpointerdown=e=>{
+    if(e.button!==0 || !e.isPrimary || compact.matches) return;
+    drag={id:e.pointerId,x:e.clientX,width:side.offsetWidth};
+    grip.setPointerCapture(e.pointerId);
+    grip.dataset.dragging="";
+  };
+  grip.onpointermove=e=>{
+    if(e.pointerId===drag?.id) draw(clamp(drag.width+e.clientX-drag.x));
+  };
+  grip.onpointerup=e=>{
+    if(e.pointerId===drag?.id && e.clientX!==drag.x) save(clamp(drag.width+e.clientX-drag.x));
+  };
+  grip.onlostpointercapture=()=>{
+    drag=null;
+    delete grip.dataset.dragging;
+    draw();
+  };
+  grip.ondblclick=()=>save(0);
+  grip.onkeydown=e=>{
+    const delta=e.shiftKey ? 40 : 10;
+    const widths={ArrowLeft:side.offsetWidth-delta, ArrowRight:side.offsetWidth+delta, Home:min, End:max(), Enter:0};
+    if(!Object.hasOwn(widths,e.key)) return;
+    e.preventDefault();
+    save(widths[e.key]);
+  };
+  window.addEventListener("resize",()=>draw());
+  draw();
+}
 export function setupDesktop() {
+  setupSidebarWidth();
+  byId("open-commands").title+=" · "+(/Mac|iPhone|iPad/.test(navigator.platform)?"⌘K":"Ctrl+K");
   for (const [id,glyph] of Object.entries({"collapse-sidebar":"panel-left","expand-sidebar":"panel-left",
-    "new-task":"square-pen","open-project":"folder-plus","open-commands":"search","open-connections":"boxes"})) {
+    "open-project":"folder-plus","open-commands":"search","open-settings":"settings-2","open-connections":"boxes"})) {
     byId(id).prepend(icon(glyph));
   }
+  bindSidebarMenu(byId("open-settings"),byId("settings-menu"));
+  const hideMenus=()=>byId("sidebar").querySelector(":popover-open")?.hidePopover();
+  byId("project-tree").addEventListener("scroll",hideMenus);
+  window.addEventListener("resize",hideMenus);
   byId("collapse-sidebar").onclick = () => {setPanel(false); byId("expand-sidebar").focus();};
   byId("expand-sidebar").onclick = () => {
     setPanel(true);
@@ -69,12 +152,13 @@ export function setupDesktop() {
   };
   document.querySelector(".drawer-shade").onclick = closeDrawer;
   compact.addEventListener("change",() => {
+    hideMenus();
     document.querySelector(".composer").classList.remove("drawer-open");
     document.querySelector(".app-main").inert = false;
     setPanel(!compact.matches && !document.querySelector(".composer").classList.contains("side-closed"));
   });
   document.addEventListener("keydown",event => {
-    if (event.key === "Escape" && compact.matches && !document.querySelector("dialog[open]") &&
+    if (event.key === "Escape" && compact.matches && !byId("sidebar").querySelector(":popover-open") && !document.querySelector("dialog[open]") &&
         document.querySelector(".drawer-open")) {
       closeDrawer();
       byId("expand-sidebar").focus();
@@ -88,11 +172,72 @@ export function taskSearch(projects,go) {
     label:p.name+" · "+t.id+" · "+t.prompt.split("\n")[0], action:()=>go(p.id,"tasks",t.id),
   })));
 }
-export function projectTree(projects,current,overview,tid,{api,el,btn,go,create}) {
+export function groupTasks(host, tasks, row, {el,btn,open,project,tools,active=false,selected}) {
+  const ordinary=tasks.filter(t=>!t.factory);
+  const items=tasks.filter(t=>t.factory);
+  const archive=items.filter(t=>["done","cancelled","stopped"].includes(t.status)).reverse();
+  const live=items.filter(t=>!["done","cancelled","stopped"].includes(t.status));
+  const folded=host.querySelector(".factory-children")?.hidden || false;
+  const expanded=host.querySelector(".factory-archive")?.open || archive.some(t=>t.id===selected);
+  if(!active && !items.length && project.factory_enabled===undefined) {
+    host.replaceChildren(...ordinary.map(row));
+    return;
+  }
+  const heading=el("div",null,"factory-nav");
+  const link=btn("",open,"factory-link");
+  link.title=project.factory_name || "Фабрика";
+  link.append(icon("activity"),el("span",link.title));
+  if(live.length) link.append(el("small",String(live.length)));
+  link.setAttribute("aria-pressed",String(active));
+  const children=el("div",null,"factory-children");
+  children.hidden=folded;
+  const toggle=btn("",()=>{children.hidden=!children.hidden;sync();},"factory-fold");
+  function sync(){
+    toggle.setAttribute("aria-expanded",String(!children.hidden));
+    toggle.setAttribute("aria-label",children.hidden?"Развернуть задачи фабрики":"Свернуть задачи фабрики");
+    toggle.replaceChildren(icon("chevron-right"));
+  }
+  sync();
+  toggle.hidden=!items.length;
+  heading.append(link,toggle);
+  const more=btn("",tools,"icon-button factory-tools");
+  more.title="Инструменты фабрики · "+link.title;
+  more.setAttribute("aria-label",more.title);
+  more.setAttribute("aria-haspopup","dialog");
+  more.append(icon("ellipsis"));
+  heading.append(more);
+  function card(t) {
+    const button=row(t);
+    const title=button.querySelector("strong");
+    title.textContent="#"+t.number+"  "+title.textContent;
+    return button;
+  }
+  children.append(...live.slice(0,40).map(card));
+  if(live.length>40){
+    let size=40;
+    const expand=btn("Показать ещё",()=>{
+      expand.before(...live.slice(size,size+40).map(card));
+      size+=40;if(size>=live.length)expand.remove();
+    });
+    children.append(expand);
+  }
+  if(archive.length){
+    const details=el("details",null,"factory-archive");
+    details.append(el("summary","Archive · "+archive.length));
+    function fill(){if(details.open && details.children.length===1) details.append(...archive.map(card));}
+    details.ontoggle=fill;
+    details.open=expanded;
+    fill();
+    children.append(details);
+  }
+  host.replaceChildren(heading,children);
+  if(items.length && ordinary.length) host.append(el("small","Standalone tasks","factory-others"));
+  host.append(...ordinary.map(row));
+}
+
+export function projectTree(projects,current,overview,tid,{api,el,btn,go,create,projectLinks,factoryBoard,factoryTools,board}) {
   const tree = byId("project-tree"), scroll = tree.scrollTop;
   tree.replaceChildren();
-  byId("new-task").hidden = !current;
-  byId("new-task").onclick = () => create(current);
   let slot;
   for (const project of projects) {
     const active = project.id === current?.id;
@@ -105,7 +250,8 @@ export function projectTree(projects,current,overview,tid,{api,el,btn,go,create}
       if (!list.hidden && !list.childElementCount) load();
     },"folder-toggle");
     const add = btn("",()=>create(project),"icon-button");
-    add.title = "Создать задачу в "+project.name;
+    add.title = "Создать задачу или фабрику в "+project.name;
+    add.setAttribute("aria-haspopup","dialog");
     add.setAttribute("aria-label",add.title);
     add.append(icon("plus"));
     toggle.title = project.path;
@@ -115,8 +261,9 @@ export function projectTree(projects,current,overview,tid,{api,el,btn,go,create}
       toggle.replaceChildren(icon(list.hidden?"folder":"folder-open"),el("span",project.name));
     }
     function draw(tasks) {
-      list.replaceChildren(...tasks.map(task => sideTask(task,active && task.id===tid,
-        ()=>go(project.id,"tasks",task.id),{el,btn})));
+      groupTasks(list,tasks,task=>sideTask(task,active && task.id===tid,
+        ()=>go(project.id,"tasks",task.id),{el,btn}),{el,btn,selected:active && tid,
+          project,open:()=>factoryBoard(project),tools:()=>factoryTools(project),active:board && active});
       if(!tasks.length) list.append(btn("Открыть проект",()=>go(project.id,"tasks"),"empty-folder"));
     }
     async function load() {
@@ -132,10 +279,24 @@ export function projectTree(projects,current,overview,tid,{api,el,btn,go,create}
     }
     if (active) folded.delete(project.id);
     reflect();
-    header.append(toggle,add);
+    const menu=el("nav",undefined,"project-menu");
+    menu.id="project-menu-"+project.id;
+    menu.popover="auto";
+    const more=el("button",undefined,"icon-button project-menu-trigger");
+    more.type="button";
+    more.title="Разделы проекта · "+project.name;
+    more.setAttribute("aria-label",more.title);
+    menu.setAttribute("aria-label",more.title);
+    more.setAttribute("popovertarget",menu.id);
+    more.append(icon("ellipsis"));
+    projectLinks(project,menu);
+    bindSidebarMenu(more,menu);
+    header.append(toggle,add,more,menu);
     group.append(header,list);
     tree.append(group);
-    if(active && overview) slot=list;
+    if(active && board) {
+      slot=draw;
+    } else if(active && overview) slot=list;
     else {
       if(taskIndex.has(project.id)) draw(taskIndex.get(project.id));
       load();
@@ -145,20 +306,22 @@ export function projectTree(projects,current,overview,tid,{api,el,btn,go,create}
   return slot;
 }
 
-export function desktopTabs({el,btn,board,graph,journal,reports},current) {
+export function desktopTabs({el,btn,board,graph,journal,reports,ledger},current) {
   const bar=el("nav",undefined,"desktop-tabs");
-  bar.setAttribute("aria-label","Рабочая область задачи");
+  bar.setAttribute("aria-label",board?"Рабочая область задачи":"Рабочая область фабрики");
   for (const [id,label,glyph,action] of [
-    ["board","Канбан","columns-3",board],["graph","Карта фаз","workflow",graph],["log","Журнал","scroll-text",journal],
-    ["reports","Отчёты","folder-open",reports],
+    ["board","Kanban","columns-3",board],["graph","Workflow","workflow",graph],
+    ["journal","Journal","layers",ledger],["log","Logs","scroll-text",journal],
+    ["reports","Results","folder-open",reports],
   ]) {
+    if(!action) continue;
     const tab=btn(label,action,"desktop-tab");
     tab.prepend(icon(glyph));
     tab.dataset.view=id;
     if(id===current) tab.setAttribute("aria-current","page");
-    if(id==="board" && current!=="board") tab.setAttribute("aria-label","Все задачи · Канбан");
+    if(id==="board" && current!=="board") tab.setAttribute("aria-label","Все задачи · Kanban");
     if(id==="graph" && current==="board") {
-      tab.setAttribute("aria-label","Карта фаз · Открыть пульт");
+      tab.setAttribute("aria-label","Workflow · Открыть пульт");
       tab.title="Открыть пульт и настроить фазы";
     }
     bar.append(tab);

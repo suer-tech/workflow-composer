@@ -73,7 +73,12 @@ function dialog(title,fields,submitLabel,onSubmit) {
   f.onsubmit=async e=>{
     e.preventDefault(); if($("submit").disabled) return;
     $("submit").disabled=true; $("cancel").disabled=true;
-    try { const after=await onSubmit(); d.close(); if(after) await after(); }
+    try {
+      const after=await onSubmit();
+      if(after===false) return;
+      d.close();
+      if(after) await after();
+    }
     catch(err){ if(d.open) $("dialog-error").textContent=err.message; else notice(err.message); }
     finally { $("submit").disabled=false; $("cancel").disabled=false; }
   };
@@ -108,7 +113,7 @@ function projectDialog(){
   text.append(title,subtitle);
   function showSelection() {
     const value=path.input.value.trim();
-    title.textContent=value ? value.split(/[\\/]/).filter(Boolean).pop() || value : "Выбрать папку";
+    title.textContent=value ? value.replaceAll("\\","/").split("/").filter(Boolean).pop() || value : "Выбрать папку";
     subtitle.textContent=value || "Открыть системный проводник";
     browse.dataset.selected=String(Boolean(value));
     browse.setAttribute("aria-label",value ? "Изменить папку: "+value : "Выбрать папку");
@@ -148,16 +153,59 @@ function gitDialog(p){
   });
 }
 $("open-project").onclick=projectDialog;
-function taskDialog(p){
+function createDialog(p, factory=false) {
   const title=field("Название","text",{required:true});
-  const description=field("Описание","textarea",{placeholder:"Какой результат должен получить пользователь?"});
-  dialog("Новая задача",[title.wrap,description.wrap],"Создать задачу",async()=>{
-    const name=title.input.value.trim();
-    if(!name) throw new Error("Введите название задачи.");
-    const prompt=[name,description.input.value.trim()].filter(Boolean).join("\n\n");
-    const task=await api("/projects/"+esc(p.id)+"/tasks",{prompt});
+  const description=field("Описание","textarea");
+  const kind=el("div",null,"create-kind");
+  kind.setAttribute("role","group");
+  kind.setAttribute("aria-label","Что создать");
+  const taskButton=btn("Задача",()=>select(false));
+  const factoryButton=btn("Фабрика",()=>select(true));
+  taskButton.prepend(icon("square-pen"));
+  factoryButton.prepend(icon("activity"));
+  kind.append(taskButton,factoryButton);
+  const hint=el("p",null,"create-hint");
+  const exists=p.factory_enabled!==undefined;
+  function select(isFactory) {
+    if($("submit").disabled) return;
+    factory=isFactory;
+    const existing=factory && exists;
+    taskButton.setAttribute("aria-pressed",String(!factory));
+    factoryButton.setAttribute("aria-pressed",String(factory));
+    $("dialog-title").textContent=existing?"Фабрика проекта":factory?"Новая фабрика":"Новая задача";
+    $("submit").textContent=existing?"Открыть фабрику":factory?"Создать фабрику":"Создать задачу";
+    $("dialog-error").textContent="";
+    title.wrap.hidden=description.wrap.hidden=existing;
+    title.input.disabled=description.input.disabled=existing;
+    title.input.placeholder=factory?"Например, проверка документов OCR":"Название задачи";
+    description.input.placeholder=factory?"Какие задачи должна обрабатывать фабрика?":"Какой результат должен получить пользователь?";
+    hint.hidden=!factory;
+    hint.textContent=existing?"В проекте уже есть фабрика «"+(p.factory_name || "Фабрика")+"». Для каждого проекта доступна одна фабрика.":
+      "Настройте уведомления или периодические проверки в Intake. Приём начнётся по кнопке «Запуск».";
+  }
+  dialog("",[kind,title.wrap,description.wrap,hint],"",async()=>{
+    if(factory && exists) {
+      if(hasDraft($("dialog")) && !await confirmDiscard($("dialog"))) return false;
+      return ()=>factoryBoard(p);
+    }
+    const name=title.input.value.trim(), details=description.input.value.trim();
+    if(!name) throw new Error(factory?"Введите название фабрики.":"Введите название задачи.");
+    const path="/projects/"+esc(p.id);
+    if(factory) {
+      const result=await api(path+"/factory",{create_only:true,options:{
+        name,description:details,phase_enabled:true,enabled:false,notifications:true,source:"project",
+        intake:"single",parallel:1,mode:"launch"
+      }});
+      p.factory_enabled=result.options.phase_enabled;
+      p.factory_name=result.options.name;
+      return ()=>go(p.id,"factory");
+    }
+    const prompt=[name,details].filter(Boolean).join("\n\n");
+    const task=await api(path+"/tasks",{prompt});
     return ()=>go(p.id,"graph",task.id,"",{setup:"1"},task);
   });
+  select(factory);
+  if(!title.input.disabled) title.input.focus();
 }
 function hashFor(p,view,t="",r="") {
   return new URLSearchParams(Object.entries({p,v:view,t,r}).filter(([,v])=>v)).toString();
@@ -182,9 +230,29 @@ async function go(p,view,t="",r="",options={},createdTask=null) {
   window.scrollTo(0,0);
   await render(createdTask);
 }
+async function openFactory(p,{step=null,tools=false}={}) {
+  const params=new URLSearchParams(location.hash.slice(1));
+  const owner=params.get("p")===p.id ? graph : null;
+  await owner?.flush();
+  const {showFactory}=await import("./factory.js");
+  await showFactory({project:p,api,demo,el,field,step,tools,graph:owner});
+}
+function factoryBoard(p) {
+  return p.factory_enabled===undefined ? createDialog(p,true) : go(p.id,"factory");
+}
+function factoryTools(project) { return openFactory(project,{tools:true}); }
 function sidebar(p, view, tid) {
+  const commands=[{label:"Открыть или создать проект",action:projectDialog}];
+  function projectLinks(project,menu) {
+    const current=project.id===p?.id;
+    section(menu,nav.tasks,navIcons.tasks,()=>go(project.id,"tasks"),current && view==="tasks",current);
+    section(menu,"Командный центр","layers",async()=>{
+      const last=recentTasks.get(project.id) ?? (await api("/projects/"+esc(project.id)+"/tasks")).at(-1)?.id;
+      await go(project.id,last?"graph":"tasks",last);
+    },current && taskViews.has(view) && !!tid,current);
+  }
   const slot=projectTree(projects,p,view==="tasks" || (!tid && taskViews.has(view)),tid,{
-    el,btn,api,go,create:taskDialog,
+    el,btn,api,go,projectLinks,create:createDialog,factoryBoard,factoryTools,board:view==="factory",
   });
   const settingsShortcut=$("compact-settings");
   settingsShortcut.hidden=!p;
@@ -192,28 +260,25 @@ function sidebar(p, view, tid) {
   settingsShortcut.onclick=()=>document.querySelector('#nav [aria-label="Настройки проекта"]')?.click();
   const rail=$("nav");
   rail.replaceChildren();
-  const commands=[{label:"Открыть или создать проект",action:projectDialog}];
-  function section(label, glyph, action, active) {
-    const button=btn("",action,"rail-button"+(active?" active":""));
+  function section(group, label, glyph, action, active, register=true) {
+    const button=btn("",action,"side-link");
     button.title=label; button.setAttribute("aria-label",label);
     if(active) button.setAttribute("aria-current","page");
-    button.append(icon(glyph));
-    if(label===nav.settings || label===nav.analytics) button.append(label===nav.settings?"Настройки":label);
-    rail.append(button);
-    commands.push({label,action});
+    button.append(icon(glyph),label);
+    if(active) button.append(icon("check"));
+    group.append(button);
+    if(register) commands.push({label,action});
   }
   if(p){
-    section("Командный центр","layers",async()=>{
-      const last=recentTasks.get(p.id) ?? (await api("/projects/"+esc(p.id)+"/tasks")).at(-1)?.id;
-      await go(p.id,last?"graph":"tasks",last);
-    },Boolean(taskViews.has(view) && tid));
-    for(const [key,label] of Object.entries(nav)) {
-      const overlay=tid && taskViews.has(view) && ["analytics","settings"].includes(key);
-      section(label,navIcons[key],overlay?()=>projectTool(p,key):()=>go(p.id,key),view===key);
+    for(const key of ["settings","analytics"]) {
+      const overlay=view==="factory" || tid && taskViews.has(view);
+      section(rail,nav[key],navIcons[key],overlay?()=>projectTool(p,key):()=>go(p.id,key),view===key);
     }
-    commands.push({label:"Новая задача",action:()=>taskDialog(p)});
+    commands.push({label:p.factory_enabled===undefined?"Создать фабрику":"Открыть фабрику",action:()=>factoryBoard(p)});
+    commands.push({label:"Новая задача",action:()=>createDialog(p)});
   }
   commands.push({label:"Горячие клавиши",action:()=>$("open-help").click()});
+  commands.push({label:"Модели",action:()=>$("open-connections").click()});
   commands.push({label:"Сменить тему",action:()=>$("theme").click()});
   updateCommands(()=>[...commands,...taskCommands(),...taskSearch(projects,go)]);
   return slot;
@@ -251,7 +316,8 @@ async function render(createdTask=null) {
   notice(""); const params=new URLSearchParams(location.hash.slice(1));
   const p=projects.find(x=>x.id===params.get("p")) || projects[0];
   const requested=params.get("v");
-  const view=requested==="board" ? "tasks" : requested || "tasks", tid=params.get("t");
+  const newFactory=requested==="factory" && p && p.factory_enabled===undefined;
+  const view=requested==="board" || newFactory ? "tasks" : requested || "tasks", tid=params.get("t");
   const rid=params.get("r");
   if(p && taskViews.has(view) && history.state?.overview) overviewHashes.set(p.id,history.state.overview);
   current=hashFor(p?.id,view,tid,rid);
@@ -272,10 +338,24 @@ async function render(createdTask=null) {
       cleanup=graph.destroy;
       return;
     }
+    if(view==="factory") {
+      const {mountFactoryBoard}=await import("./factory-board.js");
+      if(id!==generation) return;
+      const release=await mountFactoryBoard(root,{el,btn,api,project:p,go,demo,drawSidebar:slot,
+        openFactory:step=>openFactory(p,{step}),setGraph:g=>{if(id===generation) graph=g;}});
+      if(id===generation) cleanup=release; else release();
+      return;
+    }
     if(view==="settings"){ await settingsView(root,p); return; }
     if(view==="tasks" || (!tid && taskViews.has(view))) {
       const release=await taskList(root,p,slot);
-      if(id===generation) cleanup=release; else release();
+      if(id===generation) {
+        cleanup=release;
+        if(newFactory || (params.get("factory")==="1" && params.get("p")===p.id)) {
+          history.replaceState(history.state,"","#"+current);
+          return factoryBoard(p);
+        }
+      } else release();
       return;
     }
     if(view==="analytics"){
@@ -322,6 +402,8 @@ async function render(createdTask=null) {
     const tabs=desktopTabs({el,btn,
       board:()=>go(p.id,"tasks",previousTask===tid?"":tid),
       graph:()=>selectSection("graph"),
+      ledger:task.factory_version!=null?()=>go(p.id,"factory","","",{section:"journal",fj_task:tid,
+        ...(params.get("r")?{fj_run:params.get("r")}:{})}):null,
       journal:()=>selectSection("log"),
       reports:()=>selectSection("reports"),
     },initial);
@@ -336,6 +418,7 @@ async function render(createdTask=null) {
       project:p,task,view,runId:rid,api,el,btn,field,notice,demo,tabs,fresh,
       showSection:selectSection,section:()=>root.dataset.section,onView:fn=>{onView=fn;},
       live:()=>id===generation && root.isConnected,
+      openTask:id=>go(p.id,"graph",id),
       selectRun:(run,section="graph")=>go(p.id,"graph",tid,run,{section}),
       launch:()=>launchDialog(p,task),
       taskUsage:()=>projectTool(p,"analytics",task.id),
@@ -353,11 +436,12 @@ async function taskList(root,p,slot){
   const {mountProjectWorkspace}=await import("./project-workspace.js");
   if(!location.hash && root.isConnected) history.replaceState(null,"","#"+hashFor(p.id,"tasks"));
   return mountProjectWorkspace(root,p,{el,btn,api,dialog,field,slot,demo,
+    openFactoryBoard:()=>factoryBoard(p),openFactoryTools:()=>factoryTools(p),
     openTask:(task,view,options)=>go(p.id,view,task.id,"",options),
     onSelect:task=>{
       if(task) recentTasks.set(p.id,task.id);
     },
-    createTask:()=>taskDialog(p)});
+    createTask:()=>createDialog(p)});
 }
 async function launchDialog(p,t){
   if(demo) {
@@ -399,34 +483,53 @@ async function launchDialog(p,t){
     const adaptive=s.adaptive_rounds && usesBuild && phases.verify.enabled && s.clean_runs_required>1;
     nodes.push(el("p","Review · чистых раундов подряд "+(adaptive?"1 или "+s.clean_runs_required+" в зависимости от риска":s.clean_runs_required)));
   }
-  const budget={};
+  const briefingOptions={};
   if(phases.enrich.enabled && phases.enrich.settings.briefing && phases.enrich.settings.respondent==="ai_panel"){
     const details=el("details"), group=el("div",null,"stack");
-    details.append(el("summary","Брифинг · лимиты и расход Enrich"),group);
+    details.append(el("summary","Брифинг · вопросы и раунды"),group);
     if(phases.enrich.settings.depth==="adaptive") group.append(el("p","Авто · один вызов на поиск существенных вопросов. Если вопросов нет, группа экспертов не запускается."));
     group.append(el("p","Обычно 5 вызовов на первый раунд · вопросы, три эксперта и общая сводка. Уточнения и длинные ответы потребуют дополнительных вызовов. Новый раунд только по согласованию."));
-    for(const [key,label,value,max] of [["questions","Вопросов в раунде",24,100],["rounds","Максимум раундов",3,10],["tokens","Токенов до запроса продления",500000,100000000],["seconds","Время вызовов до продления, с",1200,86400]]){
+    for(const [key,label,value,max] of [["questions","Вопросов в раунде",24,100],["rounds","Максимум раундов",3,10]]){
       const f=field(label,"number",{value});
       f.input.type="number";f.input.min="1";f.input.max=String(max);f.input.value=String(value);
-      group.append(f.wrap);budget[key]=f.input;
+      group.append(f.wrap);briefingOptions[key]=f.input;
     }
-    group.append(el("small","Время и расход проверяются между вызовами агента. Уже начатый вызов может превысить бюджет."));
     nodes.push(details);
   }
   const merge=field("Слить изменения в базовую ветку после автокоммита","checkbox");
   if(usesBuild && completion.auto_commit) nodes.push(merge.wrap);
   const init=usesBuild&&!git.initialized, first=usesBuild&&!git.head;
   if(init) nodes.push(el("p","Для отдельного рабочего дерева потребуется инициализировать Git."));
-  if(first)nodes.push(el("p","В репозитории нет коммитов. При запуске будет создан пустой начальный коммит."));
+  const selected=[];
+  let initialFiles=false;
+  if(first){
+    const files=await api("/projects/"+esc(p.id)+"/initial-files");
+    initialFiles=!!(files.files.length || files.excluded.length);
+    if(initialFiles){
+      nodes.push(el("p","Выберите исходные файлы первого локального коммита. Остальные файлы останутся только в основной папке."));
+      for(const name of files.files){
+        const f=field(name,"checkbox");
+        selected.push([name,f.input]);nodes.push(f.wrap);
+      }
+      if(files.excluded.length)nodes.push(el("small","Исключены · "+files.excluded.join(", ")));
+    }else nodes.push(el("p","В пустом проекте будет создан начальный коммит."));
+  }
   if(!usesBuild) {
     nodes.push(el("p",phases.review.enabled
       ? "Review проверит текущие файлы проекта. Замечания сохранятся в отчёте без автоматических исправлений."
       : "Задача запустится с сохранёнными настройками фаз без Build."));
-    if(phases.test_first.enabled) nodes.push(el("p","Включён Test-First. Он запишет тесты в папку проекта."));
+    if(phases.test_first.enabled) nodes.push(el("p","Test-First использует отдельную рабочую копию при наличии коммита Git. Без него запись в проект выполняется по одной задаче."));
   }
   dialog("Запуск задачи",nodes,init?"Инициализировать Git и запустить":first?"Создать коммит и запустить":"Запустить",async()=>{
     await editor.flush();
-    const res=await api("/tasks/"+esc(t.id)+"/runs",{config:editor.getConfig(),brief_policy:Object.fromEntries(Object.entries(budget).map(([k,input])=>[k,Number(input.value)])),base_branch:branch.input.value||null,merge:merge.input.checked,init_git:init,allow_empty_commit:first});
+    if(initialFiles)await api("/projects/"+esc(p.id)+"/initial-files",{paths:selected.filter(([,input])=>input.checked).map(([name])=>name)});
+    let res;
+    try{res=await api("/tasks/"+esc(t.id)+"/runs",{config:editor.getConfig(),brief_policy:Object.fromEntries(Object.entries(briefingOptions).map(([k,input])=>[k,Number(input.value)])),base_branch:branch.input.value||null,merge:merge.input.checked,init_git:init,allow_empty_commit:first && !initialFiles});}
+    catch(e){
+      if(e.status!==409)throw e;
+      res=(await api("/tasks/"+esc(t.id)+"/runs")).find(r=>["running","waiting"].includes(r.status));
+      if(!res)throw e;
+    }
     return ()=>go(p.id,"graph",t.id,res.run_id);
   });
 }
@@ -452,7 +555,7 @@ async function settingsView(root,p){
     };
     purpose.input.onchange=explainPurpose;explainPurpose();
     dialog("Команда проверки",[lang.wrap,purpose.wrap,args.wrap],"Сохранить команду",async()=>{
-      await api(prefix+"/commands",{language:lang.input.value.trim(),purpose:purpose.input.value,argv:args.input.value.replace(/\r/g,"").split("\n")});
+      await api(prefix+"/commands",{language:lang.input.value.trim(),purpose:purpose.input.value,argv:args.input.value.replaceAll("\r","").split("\n")});
       return refreshCommands;
     });
   }
@@ -465,7 +568,7 @@ async function settingsView(root,p){
       const label=row.language+" · "+(purposes[row.purpose]||row.purpose);
       const card=row.detected ? el("div",undefined,"item auto-check") : btn("",()=>editCommand(row),"item");
       card.append(el("small",label+(row.detected?" · Авто":" · Сохранено")),
-        el("code",row.argv.map(arg=>/\s/.test(arg)?JSON.stringify(arg):arg).join(" ")));
+        el("code",row.argv.map(arg=>[...arg].some(c=>!c.trim())?JSON.stringify(arg):arg).join(" ")));
       if(row.detected) card.append(el("small",(row.cwd==="."?"":row.cwd+" · ")+row.detected+
         (row.script_revision?" · потребуется подтверждение":"")));
       commands.append(card);
@@ -489,7 +592,7 @@ async function settingsView(root,p){
     ["reviewer:judge","Судья"],["reviewer:security","Безопасность"],
     ["reviewer:correctness","Корректность"],["reviewer:architecture_compliance","Соответствие архитектуре"],
     ["reviewer:test_completeness","Полнота тестов"],
-    ["reviewer:adversarial","Оппонент"],
+    ["reviewer:adversarial","Арбитр"],
   ]});
   const hist=field("Сохранённая версия","select");
   const prompt=field("Текст промпта","textarea",{hint:"Сохранённая версия действует со следующего запуска. Общий промпт заменяет встроенные инструкции всех ревьюеров фазы, кроме тех, у кого есть своя версия."});
@@ -597,17 +700,16 @@ async function init(){
     label.lastElementChild.textContent = demo ? "ДЕМО · В ПАМЯТИ" : "Локально";
     label.classList.toggle("demo-session", demo);
     label.title = demo ? "Демоданные хранятся до перезагрузки страницы" : "Локальный Python-сервер";
-    const switcher = $("switch-session");
-    switcher.hidden = hostedDemo;
+    $("switch-session").hidden = !demo || hostedDemo;
     if (demo) {
-      switcher.href = "/";
-      switcher.textContent = "Мои проекты";
       api = await (await import("./demo-api.js")).createDemoApi();
     } else {
       token = (await localApi("/session")).token;
     }
     projects = await api("/projects");
     if (demo) await migratePreviewLink();
+    else if(!location.hash && projects[0]?.factory_enabled)
+      history.replaceState(null,"","#"+hashFor(projects[0].id,"factory"));
     await render();
   }catch(e){notice(e.message);$("content").replaceChildren(btn("Подключиться повторно",init));}
 }
