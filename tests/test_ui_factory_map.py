@@ -7,6 +7,51 @@ from test_ui_workspace_demo import demo_page
 from wf_composer.config import factory_preset
 
 
+def assert_factory_dashboards(scene):
+    assert scene.evaluate("""map => {
+        const canvas = map.querySelector("canvas").getBoundingClientRect();
+        const side = map.querySelector(".df-side").getBoundingClientRect();
+        const charts = map.querySelector(".df-dashboard").getBoundingClientRect();
+        return Math.abs(side.left - canvas.right) < 1 && Math.abs(charts.top - canvas.bottom) < 1
+            && Math.abs(charts.left - canvas.left) < 1 && Math.abs(charts.right - side.right) < 1;
+    }""")
+
+
+def assert_right_dashboard(scene):
+    rail = scene.locator(".df-rail")
+    expect(rail).to_be_visible()
+    assert scene.evaluate("""map => {
+        const canvas = map.querySelector("canvas").getBoundingClientRect();
+        const rail = map.querySelector(".df-rail");
+        const box = rail.getBoundingClientRect();
+        return Math.abs(box.left - canvas.right) < 1 && Math.abs(box.top - canvas.top) < 1
+            && Math.abs(box.bottom - canvas.bottom) < 1 && rail.scrollWidth <= rail.clientWidth
+            && [...map.querySelectorAll(".df-panel")].every(panel => rail.contains(panel));
+    }""")
+
+
+def test_command_tabs_below_title_and_launch(graph_browser):
+    page, *_ = graph_browser
+    for selector in (".page-head", ".flow-head"):
+        if selector == ".flow-head":
+            page.mouse.move(900, 400)
+            create_factory(page)
+        head = page.locator(".command-center > " + selector)
+        tabs = page.locator(".command-center > .desktop-tabs")
+        expect(tabs.get_by_role("button", name="Шаблоны")).to_be_visible()
+        for width in (1280, 1000, 390):
+            page.set_viewport_size({"width":width, "height":900})
+            header = head.bounding_box()
+            nav = tabs.bounding_box()
+            assert nav["y"] >= header["y"] + header["height"] - 1
+            assert abs(tabs.locator(".desktop-tab").first.bounding_box()["x"] - header["x"]) < 1
+            assert tabs.evaluate("nav => nav.scrollWidth <= nav.clientWidth")
+        tabs.get_by_role("button", name="Logs").click()
+        expect(tabs.locator('[aria-current="page"]')).to_have_text("Logs")
+        tabs.get_by_role("button", name="Workflow").click()
+        page.set_viewport_size({"width":1280, "height":900})
+
+
 def test_factory_map_demo_intake(demo_page):
     page = demo_page
     page.set_default_timeout(7000)
@@ -147,6 +192,7 @@ def test_factory_dashboard_and_unbounded_map(graph_browser):
     expect(scene.locator("[data-action=expand]")).to_have_text("")
     expect(scene.locator("[data-action=expand]")).to_have_accessible_name("На всё окно")
     expect(scene.locator(".df-side .df-panel")).to_have_count(3)
+    assert_factory_dashboards(scene)
     scene.locator(".df-side .df-phase").filter(has_text="Build").click()
     expect(scene.locator(".detailtools strong")).to_have_text("Build")
     scene.locator(".back").click()
@@ -163,6 +209,7 @@ def test_factory_dashboard_and_unbounded_map(graph_browser):
     scene.locator("[data-action=dashboard]").click()
     expect(dashboard).to_be_visible()
     expect(scene.locator(".df-side")).to_be_visible()
+    assert_factory_dashboards(scene)
     scene.locator("[data-action=dashboard]").click()
     expect(dashboard).to_be_hidden()
     canvas = scene.locator("canvas")
@@ -196,6 +243,29 @@ def test_factory_dashboard_and_unbounded_map(graph_browser):
     expect(scene.locator("[data-action=expand]")).to_have_attribute("aria-pressed", "false")
     expect(dashboard).to_be_visible()
     assert not errors
+
+
+def test_task_dashboard_opens_from_right_on_phone(graph_browser):
+    page, *_ = graph_browser
+    scene = page.locator(".df-map")
+    assert_right_dashboard(scene)
+    expect(scene.locator(".df-rail")).to_contain_text("Состав маршрута")
+    page.set_viewport_size({"width":390, "height":810})
+    rail = scene.locator(".df-rail")
+    expect(rail).to_be_hidden()
+    toggle = scene.locator("[data-action=dashboard]")
+    toggle.click()
+    expect(rail).to_be_visible()
+    assert scene.evaluate("""map => {
+        const canvas = map.querySelector("canvas").getBoundingClientRect();
+        const box = map.querySelector(".df-rail").getBoundingClientRect();
+        return box.left > canvas.left && Math.abs(box.right - canvas.right) < 1
+            && Math.abs(box.top - canvas.top) < 1 && Math.abs(box.bottom - canvas.bottom) < 1;
+    }""")
+    page.keyboard.press("Escape")
+    expect(rail).to_be_hidden()
+    page.set_viewport_size({"width":1280, "height":900})
+    assert_right_dashboard(scene)
 
 
 def test_factory_map_reads_legacy_archive_and_journal(graph_browser):
@@ -279,6 +349,7 @@ def test_machine_hover_and_live_judge(graph_browser):
     expect(page.locator('.lane-content [data-step="ocr_agent"]')).to_have_text("Диагностика")
     scene = page.locator(".df-map")
     expect(scene.locator(".df-dashboard")).to_contain_text("События запуска")
+    assert_right_dashboard(scene)
     expect(scene.locator(".df-day")).to_have_count(0)
     scene.locator("[data-station=enrich]").click()
     expect(scene.locator('[data-operation="ocr_agent"]')).to_have_text("Диагностика")

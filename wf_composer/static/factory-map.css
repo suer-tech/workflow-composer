@@ -41,6 +41,7 @@
 .df-map .scene:not(.detail) .hall {
   height: max(470px, calc(100dvh - 358px));
 }
+.df-map:not(:popover-open):has(.df-rail) .scene:not(.detail) .hall,
 .df-map:not(:popover-open):has(.df-dashboard[hidden]) .scene:not(.detail) .hall {
   height: max(420px, calc(100dvh - 200px));
 }
@@ -440,12 +441,46 @@
   }
 }
 .df-map .df-layout {
+  position: relative;
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
 }
 .df-map .df-layout:has(.df-side:not(:empty):not([hidden])) {
   grid-template-columns: minmax(0, 1fr) clamp(212px, 23%, 330px);
+}
+.df-map .df-layout:has(.df-rail:not(.compact):not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) clamp(262px, 26%, 350px);
+}
+/* Task dashboards scroll as one column without changing the map height. */
+.df-map .df-rail {
+  contain: size;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+  border-left: 1px solid var(--border);
+  background: var(--card);
+}
+.df-map .df-rail:focus-visible {
+  outline: 2px solid var(--success);
+  outline-offset: -2px;
+}
+.df-map .df-rail.compact {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 4;
+  width: min(340px, 90%);
+  box-shadow: -8px 0 24px #0004;
+}
+.df-map .df-rail .df-panel {
+  height: auto;
+  border-bottom: 1px solid var(--border);
+}
+.df-map .df-rail .df-scroll {
+  max-height: none;
 }
 .df-map .df-side {
   display: grid;
@@ -484,7 +519,7 @@
   flex: 1;
 }
 .df-map .phase-strip,
-.df-map .df-dashboard {
+.df-map .df-dashboard:not(.df-rail) {
   grid-column: 1/-1;
 }
 .df-map .df-layout:has(.scene.detail) {
@@ -686,7 +721,7 @@
   }
 }
 
-.df-map .df-dashboard {
+.df-map .df-dashboard:not(.df-rail) {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   background: var(--border);
@@ -890,12 +925,12 @@
   }
 }
 @container (min-width:642px) and (max-width:846px) {
-  .df-map .df-dashboard {
+  .df-map .df-dashboard:not(.df-rail) {
     grid-template-columns: 1fr 1fr;
   }
 }
 @container (max-width:425px) {
-  .df-map:popover-open .df-dashboard {
+  .df-map:popover-open .df-dashboard:not(.df-rail) {
     max-height: 40dvh;
     overflow: auto;
   }

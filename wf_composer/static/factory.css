@@ -132,7 +132,6 @@
 .flow-head button,.flow-version button { display:flex; align-items:center; gap:7px; border-radius:8px; padding:8px 12px; font:500 13px/1.35 var(--font-sans); }
 .flow-head .flow-version-btn { font:500 12px/1.35 var(--font-mono); padding:3px 7px; color:var(--subtle); border-radius:6px; }
 .flow-stats { gap:16px; margin-left:12px; color:var(--muted-foreground); font-size:13px; }
-.flow-paused { color:var(--warning); font-weight:500; }
 .factory-board[data-section=graph]:has(.df-map:not([hidden]) .df-hud:not([hidden])) .flow-stats,
 .factory-board[data-section=graph]:has(.df-map:not([hidden]) .df-side:not([hidden]) .df-issue) .flow-action[data-in-dashboard] {
   display:none;

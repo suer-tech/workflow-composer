@@ -1,4 +1,5 @@
 import {monitorContext} from "./monitor-context.js";
+import {inspectFactory} from "./factory-readiness.js";
 import {INTAKE_STEPS,enabledIntakeSteps} from "./graph.js";
 import {icon,trackDraft,hasDraft,confirmDiscard,confirmAction} from "./shell.js";
 
@@ -63,6 +64,7 @@ export async function showFactory({project,api,demo,el,field,graph,step=null,too
       about.append(el("summary",state.options.name || "Описание фабрики"),el("p",state.options.description));
       content.append(about);
     }
+    if(!demo) content.append(button("Готовность",()=>inspectFactory(dialog,{api,base,el,btn:button})));
     if(graph?.getConfig && !graph.isFactoryBoard) {
       content.append(button("Взять карту текущей задачи",async()=>{
         if(!await confirmAction(dialog,"Заменить карту проекта?","Эта карта будет применяться к новым задачам.","Заменить")) return;

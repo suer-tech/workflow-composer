@@ -54,7 +54,7 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
  <div class="df-hud"><div class="df-kpis"></div><div class="df-summaries"></div></div>
  <div class="notification" role="status"></div></div><div class="operations" hidden></div></div>
  <div class="phase-strip"></div><aside class="df-side" aria-label="Оперативная сводка"></aside>
- <section class="df-dashboard" aria-label="Дашборды фабрики"></section></div>`;
+ <section class="df-dashboard"></section></div>`;
   const q = (selector) =>
     root.querySelector(selector.startsWith("#") ? '[data-action="' + selector.slice(1) + '"]' : selector);
   const amber = getComputedStyle(root).getPropertyValue("--graphite-amber").trim();
@@ -818,10 +818,13 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
   const dashboard = q(".df-dashboard"),
     side = q(".df-side"),
     hud = q(".df-hud");
-  const dashboards = { embedded: true, expanded: false };
+  const dashboards = { embedded: true, expanded: false, compact: false };
   const expanded = () => root.matches(":popover-open");
+  const compactDashboard = () => dashboard.classList.contains("df-rail") && root.clientWidth < 740;
+  const dashboardMode = () => expanded() ? "expanded" : compactDashboard() ? "compact" : "embedded";
   function syncDashboard() {
-    const show = dashboards[expanded() ? "expanded" : "embedded"];
+    const show = dashboards[dashboardMode()];
+    dashboard.classList.toggle("compact", compactDashboard());
     side.hidden = dashboard.hidden = k >= 0 || !show;
     hud.hidden = k >= 0 || q("#metrics").getAttribute("aria-pressed") !== "true";
     q("#dashboard").setAttribute("aria-pressed", String(show));
@@ -845,7 +848,16 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
     q("#expand").focus({ preventScroll: true });
   }
   function escape(event) {
-    if (event.key !== "Escape" || !expanded()) return;
+    if (event.key !== "Escape") return;
+    if (!dashboard.hidden && compactDashboard() && root.contains(event.target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      dashboards[dashboardMode()] = false;
+      syncDashboard();
+      q("#dashboard").focus({ preventScroll: true });
+      return;
+    }
+    if (!expanded()) return;
     event.preventDefault();
     event.stopPropagation();
     if (drag) endDrag(true);
@@ -867,9 +879,10 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
       render();
     }
     if (id === "dashboard") {
-      const mode = expanded() ? "expanded" : "embedded";
+      const mode = dashboardMode();
       dashboards[mode] = !dashboards[mode];
       syncDashboard();
+      if (!dashboard.hidden && compactDashboard()) dashboard.focus({ preventScroll: true });
     }
   });
   function startPan(e) {
@@ -1296,6 +1309,9 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
   function update(next, data) {
     if (data) {
       root.dataset.intake = data.board?.runtime.status ?? "";
+      dashboard.classList.toggle("df-rail", !data.board);
+      dashboard.setAttribute("aria-label", data.board ? "Дашборды фабрики" : "Дашборды задачи");
+      dashboard.tabIndex = data.board ? -1 : 0;
       renderDashboard({ dashboard, side, hud }, next, data, inspect);
     }
     if (drag) {

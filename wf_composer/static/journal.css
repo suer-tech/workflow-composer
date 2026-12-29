@@ -1,5 +1,5 @@
 /* A different run may be selected in Logs. Keep live task prompts on Workflow. */
-.factory-board[data-section=log] .flow-alerts > :is(.flow-action,.flow-map-notice,small) { display:none }
+.factory-board[data-section=log] .flow-alerts > :is(.flow-action,small) { display:none }
 .factory-board[data-section=log] .flow-alerts { padding-block:0 }
 .command-center[data-section=log] .mon-decisions { order:1 }
 .command-center .mon-command-workspace[data-whole-task]:not([data-filtered]):has(.mon-live-log:not([hidden])) { grid-template-columns:minmax(0,1fr) }

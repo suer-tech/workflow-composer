@@ -1,4 +1,3 @@
-import {inspectFactory} from "./factory-readiness.js";
 import {mountGraph} from "./graph.js";
 import {activeStep,preparingEnvironment,preparationBar} from "./run-markers.js";
 import {confirmAction,icon} from "./shell.js";
@@ -221,16 +220,6 @@ export async function mountFactoryBoard(root,{el,btn,api,project,go,demo,drawSid
       stat.dataset.status=target?.status || "done";
       stat.append(el("strong",String(n)));stats.append(stat);
     }
-    if(!demo){
-      const inspect=btn("Готовность",()=>inspectFactory(root,{api,base,el,btn}));
-      actions.append(inspect);
-      if(data.tasks.some(t=>["done","cancelled","stopped"].includes(t.status)))actions.append(btn("История",archive));
-    }
-    if(version && !demo && (queued || r.queue_paused)) {
-      const pause=btn(r.queue_paused?"Возобновить очередь":"Пауза очереди",()=>control(r.queue_paused?"resume_queue":"pause_queue"));
-      pause.title=r.queue_paused?"Разрешить запуск следующих задач":"Отложить запуск следующих задач. Текущие продолжат работу.";
-      actions.append(pause);
-    }
     if(o.phase_enabled && !demo) {
       if(r.receiving) {
         const pause=btn("Пауза приёма",()=>control("pause"));
@@ -256,13 +245,6 @@ export async function mountFactoryBoard(root,{el,btn,api,project,go,demo,drawSid
     if(o.phase_enabled && !o.notifications && !o.enabled && !o.watch_fixes) notices.push("Включите в Intake приём уведомлений, мониторинг или контроль исправлений.");
     if(queued && !r.queue_paused && (r.available===0 || r.available==null && data.occupied>=o.parallel)) notices.push("Очередь ждёт свободного места · занято "+data.occupied+" из "+o.parallel+".");
     alerts.textContent=notices.join(" ");
-    if(r.queue_paused) {
-      const pause=el("span","Автозапуск на паузе.","flow-paused");
-      alerts.append(notices.length?" ":"",pause);
-      if(running) alerts.append(" Текущие задачи продолжают работу.");
-    }
-    if(live.some(t=>t.version && t.version!==version))
-      alerts.append(el("span"," Есть задачи прежних версий. Их этапы показаны по совпадающим фазам.","flow-map-notice"));
     const needs=live.filter(t=>["waiting","failed"].includes(t.status));
     nextReminder=Infinity;
     for(const t of needs.slice(0,4)){

@@ -251,6 +251,11 @@ main,main:has(.project-workspace) { padding:0 var(--gutter) 22px }
 .command-telemetry .command-preset:not(:empty)::before { content:"Пресет · " }
 .command-telemetry .graph-delivery { margin:0 }
 .command-center .graph-map { border-color:transparent; overflow:clip }
+.command-center .workflow-track { margin-top:12px; border-radius:10px; overflow:clip; background:var(--card) }
+.command-center .workflow-track :is(.timeline-viewport,.workflow-canvas,.workflow-lane h4) { background-color:var(--card) }
+.command-center .workflow-canvas .lane-content [data-step]:not([data-run-state],[data-progress],[data-intake],:hover) {
+  background-color:var(--surface-deep)
+}
 .command-center .workflow-canvas { padding:8px 6px 18px }
 .command-center .workflow-lane h4 { padding:6px 4px; border-bottom-width:3px; align-items:center; align-content:center }
 .command-center .workflow-lane h4:not(.graph-node) { display:flex; font:550 14px var(--font-sans) }

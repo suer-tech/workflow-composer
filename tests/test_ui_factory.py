@@ -406,8 +406,15 @@ def test_live_factory_board_and_archive(graph_browser):
     queue.get_by_text("Пауза очереди").click()
     expect(queue.get_by_text("Возобновить очередь")).to_be_visible()
     page.locator("dialog.factory .factory-close").click()
-    header.get_by_text("Возобновить очередь").click()
+    page.reload()
+    expect(header.locator(".flow-version-btn")).to_be_visible()
+    assert f.state(pid)["queue_paused"]
     expect(header.get_by_text("Возобновить очередь")).to_have_count(0)
+    expect(root.locator(".flow-alerts")).to_be_empty()
+    root.locator("[data-step=intake_action]").click()
+    queue.get_by_text("Возобновить очередь").click()
+    expect(queue.get_by_text("Пауза очереди")).to_be_visible()
+    page.locator("dialog.factory .factory-close").click()
     start=header.get_by_role("button",name="Запуск",exact=True)
     start.click()
     expect(page.locator("dialog[open]")).to_have_count(0)
@@ -437,19 +444,46 @@ def test_live_factory_board_and_archive(graph_browser):
     expect(root.locator(".flow-status")).to_have_text("Ожидает уведомления")
     f.notify(pid,"/trace 00000000-0000-4000-8000-000000000034")
     expect(root.locator(".flow-chip[data-status=queued]")).to_have_count(1,timeout=8000)
-    root.get_by_text("Пауза очереди",exact=True).click()
-    expect(root.get_by_text("Возобновить очередь",exact=True)).to_be_visible()
+    expect(header.get_by_text("Пауза очереди",exact=True)).to_have_count(0)
+    root.locator("[data-step=intake_action]").click()
+    queue.get_by_text("Пауза очереди").click()
+    expect(queue.get_by_text("Возобновить очередь")).to_be_visible()
+    page.locator("dialog.factory .factory-close").click()
     root.locator(".flow-version-btn").click()
     expect(page.locator("dialog.flow-versions")).to_contain_text("Применить к ожидающим · 1")
     page.locator("dialog.flow-versions").get_by_text("Закрыть").click()
     with app.store.transaction() as db:
         db.execute("UPDATE runs SET status='done' WHERE run_id=?", (first["run_id"],))
     expect(page.locator(".factory-archive")).to_contain_text("Archive · 1",timeout=8000)
+    expect(header.get_by_role("button",name="История",exact=True)).to_have_count(0)
+    expect(header.get_by_text("Возобновить очередь")).to_have_count(0)
     page.set_viewport_size({"width":390,"height":810})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     root.locator(".flow-chip").click()
     expect(page.locator(".command-center .task-id")).to_have_count(1)
     assert not errors
+
+
+def test_factory_header_stays_compact_with_paused_queue_and_older_task(graph_browser):
+    from wf_composer.config import factory_preset
+
+    page, app, pid, _ = graph_browser
+    app.settings.save_project_workflow(pid, factory_preset("review"))
+    factory = app.factory
+    factory.save(pid, dict(options=dict(notifications=True, mode="create")))
+    factory.control(pid, dict(action="start"))
+    factory.control(pid, dict(action="pause_queue"))
+    factory.notify(pid, "Manual notification")
+    app.settings.save_prompt(pid, "review", "executor", "Updated instruction")
+    open_board(page)
+    board = page.locator(".factory-board")
+    expect(board.locator(".flow-version-btn")).to_have_text("v2")
+    task = board.locator(".flow-chip[data-status=created]")
+    expect(task).to_contain_text("v1")
+    expect(board.locator(".flow-alerts")).to_be_empty()
+    expect(board.locator(".flow-actions button")).to_have_text(["Пауза приёма"])
+    task.click()
+    expect(page.get_by_role("button", name="Запустить задачу")).to_be_enabled()
 
 
 def test_factory_setup_highlight_moves_to_tests_without_reload(graph_browser):
@@ -583,10 +617,13 @@ def test_policy_is_explicit_and_queued_task_detects_start(graph_browser):
     app.settings.save_project_workflow(pid,factory_preset("review"))
     f.save(pid,dict(options=dict(notifications=True)))
     open_board(page)
-    page.get_by_role("button",name="Готовность",exact=True).click()
+    expect(page.locator(".flow-head").get_by_text("Готовность",exact=True)).to_have_count(0)
+    tools=factory_tools(page)
+    tools.get_by_role("button",name="Готовность",exact=True).click()
     panel=page.get_by_role("dialog",name="Готовность фабрики")
     expect(panel).to_contain_text("Исполнители")
     panel.get_by_role("button",name="Закрыть").click()
+    tools.get_by_label("Закрыть инструменты фабрики").click()
     step=page.locator("[data-lane=monitoring] .phase-title")
     step.click()
     dialog=page.locator("dialog.factory")
