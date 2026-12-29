@@ -816,8 +816,10 @@ def test_graph_template_is_independent_and_survives_reload(graph_browser):
     picker.click()
     template.click()
     expect(page.locator(".preset-preview [data-lane=build]")).to_be_visible()
+    expect(page.locator(".preset-preview [data-station=build]")).to_be_visible()
     page.get_by_role("button", name="Отмена", exact=True).click()
     expect(page.locator("[data-lane=build]")).to_have_count(0)
+    expect(page.locator("[data-station=build]")).to_have_count(0)
     assert not app.settings.get_workflow(tid)["phases"]["build"]["enabled"]
     choose_preset(page, "t/Проверка <UI>")
     expect(page.locator(".graph-toolbar [role=status]")).to_have_text("Сохранено")

@@ -7,13 +7,29 @@ from test_ui_workspace_demo import demo_page
 from wf_composer.config import factory_preset
 
 
+def assert_map_controls(scene):
+    toggle = scene.get_by_role("button", name="Дашборды", exact=True)
+    expect(toggle).to_have_text("")
+    expect(toggle.locator("svg")).to_be_visible()
+    assert scene.evaluate("""map => {
+        const box = s => map.querySelector(s).getBoundingClientRect();
+        const canvas = box("canvas"), bar = box(".mapbar"), stats = box(".df-kpis");
+        return bar.top >= canvas.top && bar.top - canvas.top <= 12
+            && bar.left >= canvas.left && bar.right <= canvas.right && canvas.right - bar.right <= 12
+            && (stats.right <= bar.left + 1 || stats.top >= bar.bottom);
+    }""")
+
+
 def assert_factory_dashboards(scene):
     assert scene.evaluate("""map => {
         const canvas = map.querySelector("canvas").getBoundingClientRect();
         const side = map.querySelector(".df-side").getBoundingClientRect();
-        const charts = map.querySelector(".df-dashboard").getBoundingClientRect();
-        return Math.abs(side.left - canvas.right) < 1 && Math.abs(charts.top - canvas.bottom) < 1
-            && Math.abs(charts.left - canvas.left) < 1 && Math.abs(charts.right - side.right) < 1;
+        const totals = map.querySelector(".df-dashboard").getBoundingClientRect();
+        const rows = [...map.querySelectorAll(".df-breakdown .df-reading")];
+        return Math.abs(side.left - canvas.right) < 1 && Math.abs(side.bottom - canvas.bottom) < 1
+            && Math.abs(totals.top - canvas.bottom) < 1 && Math.abs(totals.left - canvas.left) < 1
+            && Math.abs(totals.right - side.right) < 1 && totals.height < 60 && rows.length >= 6
+            && rows.every(r => r.offsetTop === rows[0].offsetTop && r.getBoundingClientRect().right <= totals.right);
     }""")
 
 
@@ -50,6 +66,49 @@ def test_command_tabs_below_title_and_launch(graph_browser):
         expect(tabs.locator('[aria-current="page"]')).to_have_text("Logs")
         tabs.get_by_role("button", name="Workflow").click()
         page.set_viewport_size({"width":1280, "height":900})
+
+
+def test_template_preview_shows_both_maps_and_keeps_saved_layout(graph_browser):
+    page, *_ = graph_browser
+    page.set_default_timeout(7000)
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    create_factory(page)
+    scene = page.locator(".df-map")
+    picker = page.get_by_role("button", name="Шаблоны", exact=True)
+    zoom = page.locator('.mapbar:visible [data-action="lens-plus"]')
+    level = page.locator(".mapbar:visible output")
+    zoom.click()
+    expect(level).to_have_text("120%")
+    original = scene.locator(".room").count()
+    picker.click()
+    for preset in ("review", "deep", "review"):
+        page.locator(f'[data-source="p/{preset}"]').click()
+        preview = page.locator(".preset-preview")
+        expect(preview.locator(".df-map canvas")).to_be_visible()
+        expect(preview.locator(".timeline-viewport")).to_be_visible()
+        lanes = preview.locator(".workflow-lane").evaluate_all("els=>els.map(e=>e.dataset.lane)")
+        assert preview.locator(".room").evaluate_all("els=>els.map(e=>e.dataset.station)") == lanes
+        if preset == "review":
+            assert lanes == ["monitoring", "review"]
+        else:
+            assert "test_first" in lanes
+    zoom.click()
+    expect(level).to_have_text("120%")
+    page.get_by_role("button", name="Отмена", exact=True).click()
+    expect(scene.locator(".room")).to_have_count(original)
+    expect(level).to_have_text("120%")
+    picker.click()
+    page.locator('[data-source="p/review"]').click()
+    expect(level).to_have_text("100%")
+    page.get_by_role("button", name="Применить к проекту").click()
+    expect(page.locator(".preset-preview")).to_have_count(0)
+    expect(scene.locator(".room")).to_have_count(2)
+    expect(page.locator(".mapbar")).to_have_count(1)
+    page.reload()
+    expect(scene.locator(".room")).to_have_count(2)
+    expect(page.locator(".workflow-lane")).to_have_count(2)
+    assert not errors
 
 
 def test_factory_map_demo_intake(demo_page):
@@ -136,8 +195,11 @@ def test_factory_map_view(graph_browser):
     timeline = page.locator(".timeline-viewport")
     expect(timeline).to_be_visible()
     expect(scene).to_be_visible()
-    expect(scene.locator(".mapbar")).to_have_css("border-bottom-width", "0px")
-    expect(scene.locator(".mapbar")).to_have_css("border-top-width", "0px")
+    controls = scene.locator(".mapbar")
+    expect(controls).to_be_visible()
+    expect(page.locator("[data-action=keep-plan], [data-action=my-plan], [data-action=restore-map]")).to_have_count(0)
+    assert scene.locator("canvas").bounding_box()["y"] == scene.bounding_box()["y"]
+    assert_map_controls(scene)
     assert scene.evaluate("e=>e.getBoundingClientRect().bottom <= document.querySelector('.timeline-viewport').getBoundingClientRect().top")
     scene.locator("[data-station=enrich]").click()
     expect(scene.locator('[data-operation="reviewer:judge"]')).to_have_count(1)
@@ -166,13 +228,63 @@ def test_factory_map_view(graph_browser):
     expect(row).to_have_count(initial)
     assert scene.locator("canvas").screenshot() == before
     scene.locator(".back").click()
-    scene.locator('[data-action="lens-plus"]').click()
-    expect(scene.locator("output")).to_have_text("120%")
-    scene.locator('[data-action="keep-plan"]').click()
+    controls.locator('[data-action="lens-plus"]').click()
+    expect(controls.locator("output")).to_have_text("120%")
     page.reload()
-    expect(scene.locator("output")).to_have_text("120%")
+    expect(controls.locator("output")).to_have_text("120%")
     expect(timeline).to_be_visible()
     assert not errors
+
+
+def test_factory_map_remembers_drag_pan_and_keyboard_moves(graph_browser):
+    page, *_ = graph_browser
+    create_factory(page)
+    room = page.locator('.df-map [data-station="review"]')
+    canvas = page.locator(".df-map canvas")
+
+    def position():
+        return room.evaluate("""el => {
+            const box = el.getBoundingClientRect();
+            const floor = el.closest(".hall").getBoundingClientRect();
+            return [Math.round(box.left - floor.left), Math.round(box.top - floor.top)];
+        }""")
+
+    def move(dx, dy, cancel=False):
+        box = room.bounding_box()
+        x, y = box["x"] + box["width"]/2, box["y"] + box["height"]/2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + dx, y + dy, steps=6)
+        if cancel:
+            page.keyboard.press("Escape")
+        page.mouse.up()
+
+    original = position()
+    move(58, 60)
+    placed = position()
+    assert placed != original
+    page.reload()
+    expect(room).to_be_visible()
+    assert position() == placed
+    move(-58, -60, cancel=True)
+    page.reload()
+    expect(room).to_be_visible()
+    assert position() == placed
+    room.press("ArrowRight")
+    adjusted = position()
+    assert adjusted != placed
+    page.reload()
+    expect(room).to_be_visible()
+    assert position() == adjusted
+    box = canvas.bounding_box()
+    x, y = box["x"] + 30, box["y"] + 130
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 24, y + 18, steps=5)
+    page.mouse.up()
+    page.reload()
+    expect(room).to_be_visible()
+    assert position() == [adjusted[0] + 24, adjusted[1] + 18]
 
 
 def test_factory_dashboard_and_unbounded_map(graph_browser):
@@ -183,22 +295,27 @@ def test_factory_dashboard_and_unbounded_map(graph_browser):
     create_factory(page)
     scene = page.locator(".df-map")
     dashboard = scene.locator(".df-dashboard")
-    expect(dashboard.locator(".df-panel")).to_have_count(4)
-    expect(dashboard.locator(".df-plot .df-day")).to_have_count(7)
-    expect(dashboard.locator(".df-trend")).to_have_count(2)
+    expect(dashboard.locator(".df-caption strong")).to_have_text(["Итоги работы"])
+    side = scene.locator(".df-side")
+    expect(side.locator(".df-caption strong")).to_have_text([
+        "Этапы по фазам", "Приём задач", "Время прохождения", "Задачи с коммитом", "Задачи по дням"
+    ])
+    expect(side.locator(".df-reading span")).to_have_text(["Очередь / лимит"])
+    expect(side.locator(".df-plot .df-day")).to_have_count(7)
+    expect(side.locator(".df-trend")).to_have_count(2)
     expect(scene.locator(".df-kpis strong")).to_have_count(5)
     expect(scene.locator(".df-summaries strong")).to_have_count(4)
     expect(scene.locator(".df-corrections strong")).to_have_text(["—", "—", "—"])
-    expect(scene.locator("[data-action=expand]")).to_have_text("")
-    expect(scene.locator("[data-action=expand]")).to_have_accessible_name("На всё окно")
-    expect(scene.locator(".df-side .df-panel")).to_have_count(3)
+    expect(page.locator("[data-action=expand]")).to_have_text("")
+    expect(page.locator("[data-action=expand]")).to_have_accessible_name("На всё окно")
     assert_factory_dashboards(scene)
     scene.locator(".df-side .df-phase").filter(has_text="Build").click()
     expect(scene.locator(".detailtools strong")).to_have_text("Build")
     scene.locator(".back").click()
-    scene.locator("[data-action=expand]").click()
+    page.locator("[data-action=expand]").click()
     expect(dashboard).to_be_hidden()
     expect(scene.locator(".df-kpis")).to_be_visible()
+    assert_map_controls(scene)
     scene.locator("[data-action=metrics]").click()
     expect(scene.locator(".df-hud")).to_be_hidden()
     scene.locator("[data-action=metrics]").click()
@@ -230,7 +347,9 @@ def test_factory_dashboard_and_unbounded_map(graph_browser):
     edge = box["width"] - 55
     drag(*center(), edge, box["y"] + box["height"]/2)
     assert abs(center()[0] - edge) < 30
-    drag(edge, box["y"] + 20, 45, box["y"] + 20)
+    bar = scene.locator(".mapbar").bounding_box()
+    pan_y = bar["y"] + bar["height"] + 20
+    drag(edge, pan_y, 45, pan_y)
     expect(room).to_be_in_viewport()
     page.wait_for_function("""() => document.querySelector('[data-station=review]')
         .getBoundingClientRect().left < 120""")
@@ -240,7 +359,7 @@ def test_factory_dashboard_and_unbounded_map(graph_browser):
     for r in scene.locator(".room").all():
         expect(r).to_be_in_viewport()
     page.keyboard.press("Escape")
-    expect(scene.locator("[data-action=expand]")).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("[data-action=expand]")).to_have_attribute("aria-pressed", "false")
     expect(dashboard).to_be_visible()
     assert not errors
 
@@ -249,10 +368,12 @@ def test_task_dashboard_opens_from_right_on_phone(graph_browser):
     page, *_ = graph_browser
     scene = page.locator(".df-map")
     assert_right_dashboard(scene)
+    assert_map_controls(scene)
     expect(scene.locator(".df-rail")).to_contain_text("Состав маршрута")
     page.set_viewport_size({"width":390, "height":810})
     rail = scene.locator(".df-rail")
     expect(rail).to_be_hidden()
+    assert_map_controls(scene)
     toggle = scene.locator("[data-action=dashboard]")
     toggle.click()
     expect(rail).to_be_visible()
@@ -262,6 +383,9 @@ def test_task_dashboard_opens_from_right_on_phone(graph_browser):
         return box.left > canvas.left && Math.abs(box.right - canvas.right) < 1
             && Math.abs(box.top - canvas.top) < 1 && Math.abs(box.bottom - canvas.bottom) < 1;
     }""")
+    toggle.click()
+    expect(rail).to_be_hidden()
+    toggle.click()
     page.keyboard.press("Escape")
     expect(rail).to_be_hidden()
     page.set_viewport_size({"width":1280, "height":900})
@@ -300,8 +424,8 @@ def test_factory_map_reads_legacy_archive_and_journal(graph_browser):
     page.reload()
     expect(page.locator(".df-corrections strong")).to_have_text(["1 из 1", "2", "2"])
     expect(page.locator(".df-breakdown")).to_contain_text("Правки кода1")
-    dashboard = page.locator(".df-dashboard")
-    expect(dashboard.locator(".df-panel")).to_have_count(4)
+    dashboard = page.locator(".df-side")
+    expect(dashboard.locator(".df-panel")).to_have_count(5)
     expect(dashboard).to_contain_text("Готово 1")
     expect(dashboard).to_contain_text("Остановлено и отменено 1")
     expect(dashboard).to_contain_text("С коммитом 1")

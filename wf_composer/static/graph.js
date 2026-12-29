@@ -367,7 +367,7 @@ function modelChoices(models) {
 export function mountGraph(container, {task, config, api, onSave, projectId, run = null, runs = [], models = [], preview = false, demo = false,
   monitoring = null, factory = null, decorate = null, storiesPanel = null, onChoosing = null, libraryHost = null, completionHost = null, onSelectPhase = null,
   onSelectStory = null, onEditHierarchy = null, toolsHost = null, deliveryHost = null, showZoomReset = true,
-  factoryTasks = () => [], factoryView = {}, boardData = () => null, openTask = null}) {
+  factoryTasks = () => [], factoryView = {}, boardData = () => null, showFactoryMap = !preview}) {
   let draft = workflowDraft(config);
   let currentRun = run, runEvents = [];
   // A task keeps its own admission record even after project Intake changes.
@@ -588,19 +588,20 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
   factoryHost.hidden = true;
   const scope = (demo ? "demo:" : "local:") + (projectId ?? task?.project_id ?? taskId);
   let factoryMap = null, factoryLanes = [];
-  if (!preview) {
+  if (showFactoryMap) {
     factoryHost.setAttribute("role","region");
     factoryHost.setAttribute("aria-label","Фабрика");
     diagram.prepend(factoryHost);
   }
   function syncFactoryView() {
-    if (preview) return;
+    if (!showFactoryMap) return;
     factoryHost.hidden = !factoryLanes.length;
     if (factoryHost.hidden) return;
-    factoryMap ??= mountFactoryMap(factoryHost, scope, id => id === "monitoring" ? openMonitoring() : selectPhase(id), factoryView);
+    factoryMap ??= mountFactoryMap(factoryHost, scope, id => id === "monitoring" ? openMonitoring() : selectPhase(id),
+      factoryView, {preview});
     const tasks = factoryTasks();
     factoryMap.update(factoryStations(factoryLanes, draft, currentRun, tasks), {
-      board:boardData(), tasks, openTask, run:currentRun, events:runEvents, returns:returnHistory, demo
+      board:boardData(), tasks, run:currentRun, events:runEvents, returns:returnHistory, demo
     });
   }
   resetZoom.dataset.unscaled="";
@@ -1411,7 +1412,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       }
       if (id==="enrich" && hasRoute()) visibleSteps.push(positionStep(timelineBar("Выбор маршрута",routeHint),"route",19));
       // Share the enabled steps before the timeline adds markers and task-specific links.
-      if (!preview) factoryLanes.push({id, title, steps:visibleSteps.map(step=>({
+      if (showFactoryMap) factoryLanes.push({id, title, steps:visibleSteps.map(step=>({
         key:step.dataset.step, label:step.textContent, detail:step.dataset.detail,
         running:step.dataset.runState==="running"
       }))});
@@ -1935,7 +1936,7 @@ export function mountGraph(container, {task, config, api, onSave, projectId, run
       layout.replaceWith(previewHost);
       mapTools.hidden = true;
       previewGraph = mountGraph(previewHost,{config:value, api, preview:true, models:modelData, monitoring, factory,
-        toolsHost, showZoomReset, completionHost:el("div")});
+        projectId:projectId ?? task?.project_id, demo, showFactoryMap:true, toolsHost, showZoomReset, completionHost:el("div")});
       candidate = value;
       const title = source.startsWith("p/") ? presetNames[key]?.split(" · ").at(-1) || "Карта проекта" : key;
       choiceStatus.textContent = "Предпросмотр · " + (title || key);

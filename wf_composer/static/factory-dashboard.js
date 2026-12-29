@@ -52,8 +52,6 @@ function capacity(board, tasks) {
   box.title = "Intake · " + (intakeNames[r.status] ?? "—");
   const waiting = tasks.filter((t) => !t.run_id && ["queued", "created"].includes(t.status)).length;
   meter(box, "Очередь / лимит", waiting, o.queue_limit, "neutral");
-  meter(box, "Свободно мест", r.available, o.sequence ? 1 : o.parallel, "");
-  reading(box, "Принято с запуска", r.accepted);
   return box;
 }
 function outcomes(days) {
@@ -85,33 +83,6 @@ function outcomes(days) {
   legend.append(item("span", "Готово " + done), item("span", "Остановлено и отменено " + other, "neutral"));
   box.title = "Текущий итог каждой задачи по дате обновления запуска · местное время сервера";
   box.append(plot, legend);
-  return box;
-}
-function attention(tasks, stations, openTask, version) {
-  const issues = tasks
-    .filter((t) => ["waiting", "failed"].includes(t.status))
-    .sort((a, b) => (a.updated_at ?? "").localeCompare(b.updated_at ?? ""));
-  const box = panel("Требуют внимания", issues.length, issues.some((t) => t.status === "failed") ? "red" : issues.length ? "gold" : "neutral");
-  if (!issues.length) {
-    box.append(item("p", "Нет задач, ожидающих решения или повторного запуска."));
-    return box;
-  }
-  const list = item("div", null, "df-scroll");
-  for (const t of issues) {
-    const btn = item("button", null, "df-issue");
-    const phase = stations.find((s) => s.id === t.phase)?.title ?? t.phase ?? "Intake";
-    const tag = t.version && t.version !== version ? " · v" + t.version : "";
-    btn.append(
-      item("b", "#" + t.number + " · " + phase + tag, statusTone(t.status)),
-      item("span", t.question || t.error || t.title),
-    );
-    const action = t.status === "waiting" ? "К решению" : "Открыть задачу";
-    btn.setAttribute("aria-label", [action, "#"+t.number, phase, t.question || t.error || t.title].join(" · "));
-    btn.title = [action, t.title, t.question, t.error].filter(Boolean).join("\n");
-    btn.onclick = () => openTask(t);
-    list.append(btn);
-  }
-  box.append(list);
   return box;
 }
 function phases(stations, inspect, events) {
@@ -373,21 +344,17 @@ function results(days) {
   return box;
 }
 export function renderDashboard({ dashboard, side, hud }, stations, data, inspect) {
-  const { board, tasks, openTask, run, events, returns } = data;
+  const { board, tasks, run, events, returns } = data;
   hudMetrics(hud, stations, data);
   const panels = [phases(stations, inspect, run ? events : null)];
   if (board) {
     const days = board.outcomes ?? [];
-    updatePanels(side, [
-      ...panels,
-      capacity(board, tasks),
-      attention(tasks, stations, openTask, board.versions[0]?.version),
-    ]);
+    panels.push(capacity(board, tasks));
     if (days.length) {
-      updatePanels(dashboard, [results(days), trend(days, true), trend(days, false), outcomes(days)]);
+      panels.push(trend(days, true), trend(days, false), outcomes(days));
+      updatePanels(dashboard, [results(days)]);
     } else {
       const notice = panel("История фабрики", "7 дней");
-      notice.style.gridColumn = "1 / -1";
       if (data.demo) {
         notice.append(item("p", "В демоверсии нет запусков фабрики. История и графики доступны в локальном Composer."));
       } else if (board.historyLoading) {
@@ -400,6 +367,7 @@ export function renderDashboard({ dashboard, side, hud }, stations, data, inspec
       }
       updatePanels(dashboard, [notice]);
     }
+    updatePanels(side, panels);
     return;
   }
   side.replaceChildren();

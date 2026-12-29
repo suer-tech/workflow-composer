@@ -5,6 +5,7 @@
   --desk-select:color-mix(in srgb,var(--foreground) 10%,var(--sidebar));
 }
 :root:not(.paper-theme) {
+  --pending-step:color-mix(in srgb,var(--foreground) 8%,var(--card));
   --background:#18191a; --foreground:#f3f4f4; --sidebar:#202123; --card:#242527;
   --popover:#242627; --secondary:#242527; --column-bg:#1e1f21; --surface-raised:#2b2c2f;
   --surface-deep:#191a1b; --border:#343639; --input:#414347; --line-soft:#303235; --meter:#393b3e;
@@ -253,8 +254,8 @@ main,main:has(.project-workspace) { padding:0 var(--gutter) 22px }
 .command-center .graph-map { border-color:transparent; overflow:clip }
 .command-center .workflow-track { margin-top:12px; border-radius:10px; overflow:clip; background:var(--card) }
 .command-center .workflow-track :is(.timeline-viewport,.workflow-canvas,.workflow-lane h4) { background-color:var(--card) }
-.command-center .workflow-canvas .lane-content [data-step]:not([data-run-state],[data-progress],[data-intake],:hover) {
-  background-color:var(--surface-deep)
+.command-center .workflow-canvas .lane-content [data-step]:not([data-run-state],[data-progress],[data-intake]) {
+  background-color:var(--pending-step,var(--surface-deep))
 }
 .command-center .workflow-canvas { padding:8px 6px 18px }
 .command-center .workflow-lane h4 { padding:6px 4px; border-bottom-width:3px; align-items:center; align-content:center }

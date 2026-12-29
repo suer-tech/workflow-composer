@@ -252,7 +252,6 @@ export async function mountFactoryBoard(root,{el,btn,api,project,go,demo,drawSid
       const overdue=Date.now()-Date.parse(t.updated_at)>3600000*(o.wait_hours || 24);
       if(!overdue && t.updated_at)nextReminder=Math.min(nextReminder,Date.parse(t.updated_at)+3600000*(o.wait_hours||24));
       if(t.status==="failed" || overdue)line.dataset.error="";
-      if(t.run_id && !overdue && t.decision!=="base_changed") line.dataset.inDashboard="";
       line.append(el("span","#"+t.number+" · "+(overdue?"Долго ждёт · ":"")+
         (t.error || t.question || t.decision || states[t.status])));
       if(t.decision==="base_changed")line.append(btn("Перезапустить на новой базе",async()=>{
@@ -276,7 +275,7 @@ export async function mountFactoryBoard(root,{el,btn,api,project,go,demo,drawSid
       panels.choosing(false);
       mapKey=key;
       editor=mountGraph(area,{config:data.config,projectId:pid,api,models,demo,monitoring:monitoring(),
-        factory:openFactory,decorate,factoryTasks:()=>live,factoryView,boardData:()=>demo?state:withHistory(state),openTask:open,
+        factory:openFactory,decorate,factoryTasks:()=>live,factoryView,boardData:()=>demo?state:withHistory(state),
         toolsHost:tools,showZoomReset:false,onSave:()=>schedule(200),
         libraryHost:library,completionHost:completion,onChoosing:panels.choosing});
       editor.isFactoryBoard=true;

@@ -28,35 +28,29 @@ function node(tag, cls, label) {
   if (tag === "button") el.type = "button";
   return el;
 }
-export function mountFactoryMap(root, project, openSettings, previous = {}) {
+export function mountFactoryMap(root, project, openSettings, previous = {}, { preview = false } = {}) {
   root.classList.add("df-map");
   // All project labels below are assigned as text, never inserted into this static template.
-  root.innerHTML = `<div class="mapwrap"><div class="mapbar" role="group" aria-label="Управление картой">
-<div class="arrange">
-<button type="button" class="map-control" data-action="keep-plan" aria-label="Сохранить расстановку и вид карты"><svg viewBox="0 0 24 24"><path d="M5 3h11l5 5v11q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM7 3v6h9V3M7 21v-8h10v8"/></svg><span>Сохранить</span></button>
-<button type="button" class="map-control" data-action="my-plan" disabled>Моя схема</button>
-<button type="button" class="map-control" data-action="restore-map" aria-label="Вернуть исходную схему">Исходная</button>
-</div>
-<div class="map-actions">
-<button type="button" class="map-control" data-action="metrics" title="Показатели на карте" aria-label="Показатели на карте" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 20V12M10 20V4M16 20V8M22 20V15"/></svg></button>
-<button type="button" class="map-control" data-action="dashboard" aria-pressed="true">Дашборды</button>
-<div class="maplens">
-<button type="button" class="map-control" data-action="lens-minus" aria-label="Отдалить карту">−</button>
-<output data-action="lens-level" aria-label="Масштаб карты">100%</output>
-<button type="button" class="map-control" data-action="lens-plus" aria-label="Приблизить карту">+</button>
-<button type="button" class="map-control" data-action="lens-fit" aria-label="Показать всю карту"><svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M8 9h8v6H8z"/></svg></button>
-</div>
-<button type="button" class="map-control" data-action="expand" aria-label="На всё окно" title="На всё окно" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg></button>
-</div></div></div>
- <div class="detailtools" hidden><button type="button" class="back">← Общая карта</button><strong></strong><button type="button" class="cutaway">В разрезе</button><button type="button" class="settings">Настройки фазы</button></div>
+  root.innerHTML = `<div class="detailtools" hidden><button type="button" class="back">← Общая карта</button><strong></strong><button type="button" class="cutaway">В разрезе</button><button type="button" class="settings">Настройки фазы</button></div>
 <div class="df-layout">
- <div class="scene"><div class="hall"><canvas aria-label="Карта фабрики"></canvas><div class="hits"></div>
+ <div class="scene">
+<div class="mapbar" role="group" aria-label="Управление картой">
+<button type="button" data-action="metrics" title="Показатели на карте" aria-label="Показатели на карте" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 20V12M10 20V4M16 20V8M22 20V15"/></svg></button>
+<button type="button" data-action="dashboard" title="Дашборды" aria-label="Дашборды" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="10" rx="1"/><rect x="14" y="3" width="7" height="6" rx="1"/><rect x="3" y="17" width="7" height="4" rx="1"/><rect x="14" y="13" width="7" height="8" rx="1"/></svg></button>
+<button type="button" data-action="lens-minus" title="Отдалить карту" aria-label="Отдалить карту">−</button>
+<output data-action="lens-level" aria-label="Масштаб карты">100%</output>
+<button type="button" data-action="lens-plus" title="Приблизить карту" aria-label="Приблизить карту">+</button>
+<button type="button" data-action="lens-fit" title="Показать всю карту" aria-label="Показать всю карту"><svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M8 9h8v6H8z"/></svg></button>
+<button type="button" data-action="expand" aria-label="На всё окно" title="На всё окно" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg></button>
+</div>
+ <div class="hall"><canvas aria-label="Карта фабрики"></canvas><div class="hits"></div>
  <div class="df-hud"><div class="df-kpis"></div><div class="df-summaries"></div></div>
  <div class="notification" role="status"></div></div><div class="operations" hidden></div></div>
  <div class="phase-strip"></div><aside class="df-side" aria-label="Оперативная сводка"></aside>
  <section class="df-dashboard"></section></div>`;
+  const controls = root.querySelector(".mapbar");
   const q = (selector) =>
-    root.querySelector(selector.startsWith("#") ? '[data-action="' + selector.slice(1) + '"]' : selector);
+    selector.startsWith("#") ? controls.querySelector('[data-action="' + selector.slice(1) + '"]') : root.querySelector(selector);
   const amber = getComputedStyle(root).getPropertyValue("--graphite-amber").trim();
   const cnv = q("canvas"),
     ctx = cnv.getContext("2d", { alpha: false });
@@ -141,7 +135,8 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
   }
   function frame(xy) {
     const [x0, y0, x1, y1] = bounds(xy);
-    const top = q(".df-kpis").offsetHeight;
+    const kpis = q(".df-kpis");
+    const top = max(controls.offsetTop + controls.offsetHeight, kpis.offsetTop + kpis.offsetHeight);
     const bottom = q(".df-summaries").offsetHeight;
     const gap = (compact === 2 ? 32 : 46) + bottom;
     const W = x1 - x0 + 76,
@@ -163,6 +158,7 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
     const { scale, cx, cy } = frame(cells.map((p) => floorPoint(...p)));
     const z = min(1, w / hall.clientWidth / scale);
     setView({ z, x: 0.5 - (z * cx) / w, y: 0.5 - (z * cy) / h });
+    remember();
   }
   function labelOffset(i) {
     const [u, v] = footprints[i],
@@ -728,14 +724,7 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
     a.length === stations.length &&
     a.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isSafeInteger(n) && abs(n) < 1e9));
   function updateBar() {
-    const key = layoutMode(),
-      saved = savedPlans[key],
-      v = lens();
-    const changed = JSON.stringify(cells) !== JSON.stringify(saved?.cells ?? initialCells());
-    const moved = ["z", "x", "y"].some((a) => abs(projectView(saved?.view ?? neutral())[a] - v[a]) > 0.0001);
-    q("#keep-plan").dataset.dirty = String(changed || moved);
-    q("#my-plan").disabled = !saved;
-    q("#restore-map").disabled = !layouts[key] && v.z === 1 && v.x === 0 && v.y === 0;
+    const v = lens();
     q("#lens-level").textContent = round(v.z * 100) + "%";
     q("#lens-minus").disabled = v.z <= minZoom;
     q("#lens-plus").disabled = v.z >= 3.2;
@@ -773,6 +762,7 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
       r = zoom / a.z;
     if (abs(zoom - a.z) < 0.00001) return;
     setView({ z: zoom, x: u - (u - a.x) * r, y: v - (v - a.y) * r });
+    remember();
   }
   function viewportPoint(e) {
     const b = cnv.getBoundingClientRect();
@@ -795,25 +785,16 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
     },
     { passive: false },
   );
-  function pinPlan() {
-    const mode = layoutMode(),
-      item = { cells: cells.map((p) => p.slice()), view: { ...lens() } };
-    savedPlans[mode] = item;
-    updateBar();
+  function remember() {
+    const mode = layoutMode();
+    layouts[mode] = cells.map((p) => p.slice());
+    if (preview) return;
+    savedPlans[mode] = { cells: layouts[mode], view: views[mode] };
     try {
       localStorage.setItem(storageKey(), JSON.stringify(savedPlans));
-      notifyMap("Схема и вид карты сохранены");
     } catch {
-      notifyMap("Хранилище браузера недоступно. Схема сохранена до закрытия карты.");
+      notifyMap("Не удалось сохранить вид карты в браузере.");
     }
-  }
-  function applyPlan(item) {
-    const mode = layoutMode();
-    layouts[mode] =
-      item && JSON.stringify(item.cells) !== JSON.stringify(initialCells()) ? item.cells.map((p) => p.slice()) : null;
-    views[mode] = item ? { ...item.view } : neutral();
-    render();
-    notifyMap(item ? "Восстановлена моя схема" : "Восстановлена исходная схема");
   }
   const dashboard = q(".df-dashboard"),
     side = q(".df-side"),
@@ -865,12 +846,9 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
     else expand(false);
   }
   document.addEventListener("keydown", escape, true);
-  q(".mapbar").addEventListener("click", (e) => {
+  controls.addEventListener("click", (e) => {
     const id = e.target.closest("button")?.dataset.action;
     if (!id || drag || k >= 0) return;
-    if (id === "keep-plan") pinPlan();
-    if (id === "my-plan" && savedPlans[layoutMode()]) applyPlan(savedPlans[layoutMode()]);
-    if (id === "restore-map") applyPlan(null);
     if (id === "lens-minus" || id === "lens-plus") zoomAt(lens().z * (id === "lens-plus" ? 1.2 : 1 / 1.2));
     if (id === "lens-fit") fit();
     if (id === "expand") expand(!expanded());
@@ -982,11 +960,6 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
       showPlan(copy);
     }
   }
-  function remember() {
-    const mode = layoutMode();
-    layouts[mode] = JSON.stringify(cells) === JSON.stringify(initialCells()) ? null : cells.map((p) => p.slice());
-    updateBar();
-  }
   let edgeFrame = 0;
   function followEdge() {
     edgeFrame = 0;
@@ -1024,8 +997,8 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
       hall.classList.remove("panning");
       if (el.hasPointerCapture(id)) el.releasePointerCapture(id);
       if (cancel) setView(view);
+      else if (moved) remember();
       skipClick = true;
-
       return;
     }
     if (el.hasPointerCapture(id)) el.releasePointerCapture(id);
@@ -1226,7 +1199,7 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
     q(".hits").replaceChildren();
     q(".hits").style.transform = "";
     q(".detailtools strong").textContent = [station.title, ...station.tasks.map((n) => "#" + n)].join(" · ");
-    q(".settings").hidden = station.id === "commit";
+    q(".settings").hidden = station.id === "commit" || (preview && station.id === "monitoring");
     q(".cutaway").hidden = station.id !== "build";
     q(".cutaway").setAttribute("aria-pressed", String(section));
     const side = q(".operations");
@@ -1282,7 +1255,7 @@ export function mountFactoryMap(root, project, openSettings, previous = {}) {
     highlight = [];
     hovered = [];
     q(".operations").hidden = q(".detailtools").hidden = k < 0;
-    q(".mapwrap").hidden = k >= 0;
+    controls.hidden = k >= 0;
     q(".scene").classList.toggle("detail", k >= 0);
     q(".phase-strip").replaceChildren(
       ...stations.map((st, i) => {
