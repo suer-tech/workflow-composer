@@ -1,6 +1,6 @@
 import {factoryStats} from "./factory-stats.js";
 import {mountJournal} from "./factory-journal.js";
-import {desktopTabs} from "./desktop.js";
+import {desktopTabs,factoryMapToggle} from "./desktop.js";
 import {icon} from "./shell.js";
 import {runReports} from "./run-reports.js";
 import {sessionJournal,runLabel} from "./session-journal.js";
@@ -21,7 +21,7 @@ export function factoryPanels(root,{el,btn,api,go,pid,demo,editor}) {
   const presets=btn("Шаблоны",()=>editor().togglePresets());
   presets.prepend(icon("layers"));
   presets.setAttribute("aria-expanded","false");
-  actions.append(tools,presets);
+  actions.append(tools,factoryMapToggle(root,btn,"board:"+pid),presets);
   tabs.append(actions);
   const library=el("div",null,"command-library"), map=el("div",null,"factory-map");
   const panel=el("section",null,"factory-panel"), filters=el("div",null,"flow-filters");

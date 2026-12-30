@@ -233,6 +233,13 @@ main,main:has(.project-workspace) { padding:0 var(--gutter) 22px }
 }
 .phase-actions button:hover:enabled,.run-actions .run-more:hover { color:var(--foreground); background:var(--desk-hover) }
 .phase-actions button[aria-expanded=true]:not(.mon-map-tools button),.phase-actions .mon-map-tools button:first-child { color:var(--success) }
+.phase-actions button.factory-map-toggle { position:relative; width:32px; height:32px; justify-content:center; color:var(--muted-foreground) }
+.phase-actions .factory-map-toggle .ui-icon { width:18px; height:18px }
+.phase-actions button.factory-map-toggle[aria-pressed=true] { color:var(--success); background:var(--accent) }
+.phase-actions .factory-map-toggle[aria-pressed=false]::after {
+  content:""; position:absolute; width:22px; height:1.6px; border-radius:2px; background:currentColor; transform:rotate(-45deg);
+}
+.command-center.phase-map-only .factory-viewport { display:none }
 .run-actions .run-indicator { font:500 13px var(--font-sans) }
 .run-indicator[data-state=stopped] { color:var(--muted-foreground) }
 .run-actions button,.command-telemetry button { font:500 13px var(--font-sans) }

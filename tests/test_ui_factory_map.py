@@ -68,6 +68,48 @@ def test_command_tabs_below_title_and_launch(graph_browser):
         page.set_viewport_size({"width":1280, "height":900})
 
 
+def test_factory_map_toggle_keeps_phase_map_and_dashboard_settings(graph_browser):
+    page, *_ = graph_browser
+    tabs = page.locator(".command-center > .desktop-tabs")
+    toggle = tabs.get_by_role("button", name="Карта фабрики", exact=True)
+    scene = page.locator(".factory-viewport")
+    phases = page.locator(".timeline-viewport")
+    for board in (False, True):
+        if board:
+            create_factory(page)
+        expect(toggle).to_have_text("")
+        expect(toggle.locator("svg")).to_be_visible()
+        assert toggle.evaluate("b=>b.nextElementSibling.textContent==='Шаблоны' && "
+                               "b.getBoundingClientRect().right <= b.nextElementSibling.getBoundingClientRect().left")
+        expect(toggle).to_have_attribute("aria-pressed", "true")
+        expect(scene.locator(".df-dashboard")).to_be_visible()
+        color = toggle.evaluate("b=>getComputedStyle(b).color")
+        scene.locator('[data-action="lens-plus"]').click()
+        top = phases.bounding_box()["y"]
+        toggle.click()
+        expect(toggle).to_have_attribute("aria-pressed", "false")
+        assert toggle.evaluate("b=>getComputedStyle(b).color") != color
+        expect(scene).to_be_hidden()
+        expect(scene.locator(".df-dashboard")).to_be_hidden()
+        expect(phases).to_be_visible()
+        assert phases.bounding_box()["y"] < top
+        tabs.get_by_role("button", name="Logs", exact=True).click()
+        tabs.get_by_role("button", name="Workflow", exact=True).click()
+        expect(scene).to_be_hidden()
+        toggle.click()
+        expect(scene.locator(".mapbar output")).to_have_text("120%")
+        expect(scene.locator(".df-dashboard")).to_be_visible()
+        toggle.click()
+        page.reload()
+        expect(toggle).to_have_attribute("aria-pressed", "false")
+        expect(scene).to_be_hidden()
+        expect(phases).to_be_visible()
+        toggle.click()
+        expect(scene.locator("canvas")).to_be_visible()
+        expect(scene.locator(".room").first).to_be_visible()
+        toggle.click()
+
+
 def test_template_preview_shows_both_maps_and_keeps_saved_layout(graph_browser):
     page, *_ = graph_browser
     page.set_default_timeout(7000)

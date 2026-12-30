@@ -306,6 +306,29 @@ export function projectTree(projects,current,overview,tid,{api,el,btn,go,create,
   return slot;
 }
 
+export function factoryMapToggle(root,btn,scope) {
+  const key="composer:factory-map-hidden:"+scope;
+  const toggle=btn("",()=>{
+    const hidden=toggle.getAttribute("aria-pressed")==="true";
+    reflect(hidden);
+    try {
+      if(hidden) localStorage.setItem(key,"1");
+      else localStorage.removeItem(key);
+    } catch { /* The toggle still works when browser storage is disabled. */ }
+  },"factory-map-toggle");
+  toggle.append(icon("factory"));
+  toggle.setAttribute("aria-label","Карта фабрики");
+  function reflect(hidden) {
+    root.classList.toggle("phase-map-only",hidden);
+    toggle.setAttribute("aria-pressed",String(!hidden));
+    toggle.title=hidden?"Показать карту фабрики и дашборды":"Скрыть карту фабрики и дашборды";
+  }
+  let hidden=false;
+  try { hidden=localStorage.getItem(key)==="1"; } catch {}
+  reflect(hidden);
+  return toggle;
+}
+
 export function desktopTabs({el,btn,board,graph,journal,reports,ledger},current) {
   const bar=el("nav",undefined,"desktop-tabs");
   bar.setAttribute("aria-label",board?"Рабочая область задачи":"Рабочая область фабрики");

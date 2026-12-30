@@ -2,7 +2,7 @@ import {mountGraph} from "./graph.js";
 import {mountMonitor,commandInspector,explorer,PANEL_NAMES} from "./monitor.js";
 import {runReports} from "./run-reports.js";
 import {icon} from "./shell.js";
-import {reflectRun} from "./desktop.js";
+import {factoryMapToggle,reflectRun} from "./desktop.js";
 
 const esc=encodeURIComponent;
 const statuses={running:"В работе",waiting:"Ожидает решения",done:"Завершён",failed:"Ошибка",stopped:"Остановлен"};
@@ -229,6 +229,7 @@ export async function mountCommandCenter(root,ctx) {
     target.focus({preventScroll:true});
   }
   let toggle;
+  tools.append(factoryMapToggle(root,ctx.btn,"task:"+project.id));
   if(!run) {
     toggle=ctx.btn("Шаблоны",()=>{
       editor.togglePresets();
